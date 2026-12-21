@@ -212,7 +212,7 @@
           '<div class="tiles-3">' +
             '<div class="tile"><div class="tile-label">运行时长</div><div class="tile-value" id="tileUptime">00:00:00</div></div>' +
             '<div class="tile"><div class="tile-label">混合端口</div><div class="tile-value" id="tilePort">—</div></div>' +
-            '<div class="tile"><div class="tile-label">代理模式</div><div class="tile-value" id="tileMode">—</div></div>' +
+            '<div class="tile tile-clickable" id="tileModeBox" title="点击切换代理模式"><div class="tile-label">代理模式 ⇅</div><div class="tile-value" id="tileMode">—</div></div>' +
           '</div>' +
         '</section>' +
 
@@ -596,6 +596,7 @@
       if (state.overview && state.overview.configs) state.overview.configs.mode = mode;
       toast('代理模式已切换为 ' + modeLabel(mode));
       renderProxies();
+      updateHome();
     } catch (e) {
       toast(e.message);
     }
@@ -1162,6 +1163,27 @@
       // 忽略
     }
   }
+  async function checkKernelUpdate() {
+    const note = el('kernelUpdateNote');
+    const btn = el('kernelUpdateBtn');
+    if (btn) btn.disabled = true;
+    if (note) note.textContent = '正在检查…';
+    try {
+      const res = await fetch('https://api.github.com/repos/chinalfg/mihomobox/releases/latest');
+      if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
+      const rel = await res.json();
+      const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
+      if (note) {
+        note.innerHTML = '最新版 ' + esc(rel.tag_name || '') +
+          (apk ? ' · <a href="' + esc(apk.browser_download_url) + '" target="_blank" rel="noopener">下载 APK</a>' : ' · 无 APK 附件');
+      }
+    } catch (e) {
+      if (note) note.textContent = e.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function renderSettings(box) {
     const ov = state.overview || {};
     const cfg = ov.configs || {};
@@ -1189,7 +1211,12 @@
     rows.forEach((r) => {
       html += '<div class="tool-row"><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + '</span></div>';
     });
-    html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section></div>';
+    html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
+      '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
+      '<div class="card-note">内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
+      '<div class="row gap-10 mt-14"><button class="btn primary" id="kernelUpdateBtn">检查更新</button>' +
+      '<span class="card-note" id="kernelUpdateNote" style="margin-top:0"></span></div></section></div>';
     box.innerHTML = html;
   }
 
@@ -1426,6 +1453,16 @@
 
     const modeBtn = target.closest('[data-mode]');
     if (modeBtn) { setMode(modeBtn.dataset.mode); return; }
+
+    if (target.closest('#tileModeBox')) {
+      const cur = (state.overview && state.overview.configs && state.overview.configs.mode) || 'rule';
+      const order = ['rule', 'global', 'direct'];
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      setMode(next);
+      return;
+    }
+
+    if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
     const testBtn = target.closest('[data-test-group]');
     if (testBtn) { testGroup(Number(testBtn.dataset.testGroup)); return; }
