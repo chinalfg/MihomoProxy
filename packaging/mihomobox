@@ -1,0 +1,46 @@
+#!/bin/sh
+# Mihomo Box launcher
+APP_DIR=$(cd "$(dirname "$0")" && pwd)
+PORT="${MIHOMO_BOX_PORT:-18080}"
+URL="http://127.0.0.1:$PORT/"
+
+if command -v curl >/dev/null 2>&1 && curl -fsS -o /dev/null --max-time 1 "$URL" 2>/dev/null; then
+  echo "Mihomo Box is already running: $URL"
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$URL" >/dev/null 2>&1 &
+  fi
+  exit 0
+fi
+
+DATA="${MIHOMO_BOX_DATA:-$HOME/.config/mihomo-box}"
+mkdir -p "$DATA"
+export MIHOMO_BOX_DATA="$DATA"
+export MIHOMO_BOX_BIN="$APP_DIR/bin/mihomo"
+export MIHOMO_CONSOLE_PORT="$PORT"
+
+"$APP_DIR/bin/mihomobox-server" &
+PID=$!
+trap 'kill "$PID" 2>/dev/null' INT TERM EXIT
+
+i=0
+while [ "$i" -lt 60 ]; do
+  kill -0 "$PID" 2>/dev/null || break
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsS -o /dev/null --max-time 1 "$URL" 2>/dev/null; then
+      break
+    fi
+    sleep 0.25
+  else
+    sleep 2
+    break
+  fi
+  i=$((i + 1))
+done
+
+echo "Mihomo Box started: $URL"
+echo "Data directory: $DATA"
+echo "Press Ctrl+C to quit."
+if command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "$URL" >/dev/null 2>&1 &
+fi
+wait "$PID"

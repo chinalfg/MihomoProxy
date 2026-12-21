@@ -1,0 +1,72 @@
+# Mihomo Box
+
+基于 [jieluojun/mihomo](https://github.com/jieluojun/mihomo)（Alpha，eBPF 增强版内核）的轻量控制面板。
+界面仿照 Mihomo Box 移动端风格：圆角卡片、底部四栏导航、支持深色模式，桌面浏览器打开时居中显示。
+
+![主页](docs/screenshot-home.png)
+
+## 下载
+
+前往 [Releases](https://github.com/chinalfg/mihomobox/releases/latest) 下载：
+
+| 文件 | 说明 |
+|---|---|
+| `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
+| `mihomo-box-0.1.0-linux-x64.tar.gz` | 免安装版，解压后执行 `./mihomobox` |
+| `mihomobox-0.1.0-source.tar.gz` | 源码包 |
+
+运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
+数据保存在 `~/.config/mihomo-box`，升级不会丢失。端口可用 `MIHOMO_BOX_PORT=18081` 修改。
+
+## 功能
+
+- **主页**：内核运行状态、PID / CPU / 内存、运行时长、混合端口、代理模式，
+  实时上下行速度与累计流量，国内 / 国外出口 IP 与位置，通用流量配额（进度条、剩余、到期）。
+- **代理**：规则 / 全局 / 直连模式切换，代理组与节点列表，点击切换，节点测速（延迟分色）。
+- **配置**：导入订阅链接或 YAML，启用、更新订阅、在线编辑 YAML、删除；支持 `subscription-userinfo` 流量信息。
+- **工具**：活动连接（可关闭全部）、规则列表、实时日志、内核启停与运行参数。
+
+## 运行（源码方式）
+
+需要 Python 3.10+。
+
+```bash
+pip install fastapi uvicorn requests pyyaml
+mkdir -p bin
+# 将编译好的 mihomo 可执行文件放到 bin/mihomo
+cp /path/to/mihomo bin/mihomo
+cp config.example.yaml config.yaml
+python3 server.py
+```
+
+浏览器打开 <http://127.0.0.1:18080>。
+
+说明：
+
+- 数据默认存放在项目目录的 `config/` 与 `profiles/`。
+- 可通过环境变量 `MIHOMO_CONSOLE_PORT` 修改监听端口，`MIHOMO_BOX_DATA` 指定数据目录，
+  `MIHOMO_BOX_BIN` 指定内核可执行文件路径。
+
+## 通用流量配额来源
+
+按优先级：
+
+1. 手动设置（主页「通用流量」卡片右上角铅笔按钮）。
+2. 订阅响应头 `subscription-userinfo`（导入/更新订阅时解析，或点刷新仅重取响应头）。
+3. 内核 Provider 的 `subscriptionInfo`（配置使用 `proxy-providers` 时）。
+
+## 打包
+
+使用 PyInstaller 将后端打成单文件，再与 mihomo 内核、启动脚本组合：
+
+```bash
+pip install pyinstaller
+python -m PyInstaller --noconfirm --clean --onefile --name mihomobox-server \
+  --add-data "web:web" --add-data "config.example.yaml:seed/config.yaml" server.py
+```
+
+具体打包脚本见 `scripts/build_app.sh`；AppImage 使用 `appimagetool` 构建。
+
+## 许可证
+
+MIT
