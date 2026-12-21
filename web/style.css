@@ -428,8 +428,8 @@ body { background: var(--bg-glow), var(--bg); background-attachment: fixed; }
 .substore-card { padding: 6px; overflow: hidden; }
 .substore-frame {
   width: 100%;
-  height: calc(100dvh - 270px);
-  min-height: 480px;
+  height: calc(100dvh - 208px);
+  min-height: 560px;
   border: 0;
   border-radius: 22px;
   background: #f2f2f2;
