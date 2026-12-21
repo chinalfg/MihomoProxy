@@ -3,6 +3,7 @@ package com.mihomobox.app;
 import android.app.Application;
 import android.content.Intent;
 import android.net.VpnService;
+import android.util.Log;
 
 import mobilebox.Callbacks;
 import mobilebox.Mobilebox;
@@ -14,24 +15,44 @@ public class VpnController implements Callbacks {
         this.app = app;
     }
 
-    @Override
-    public void startVPN() throws Exception {
-        if (VpnService.prepare(app) != null) {
-            throw new IllegalStateException("请先在应用内授予 VPN 权限");
-        }
-        if (Mobilebox.running()) {
-            return;
-        }
-        Intent intent = new Intent(app, MihomoVpnService.class);
-        intent.setAction(MihomoVpnService.ACTION_START);
-        app.startForegroundService(intent);
-        if (!waitFor(true, 8000)) {
-            throw new IllegalStateException("VPN 启动超时");
+    static void log(String level, String msg) {
+        Log.i(MihomoBoxApp.TAG, msg);
+        try {
+            Mobilebox.logLine(level, msg);
+        } catch (Throwable ignored) {
         }
     }
 
     @Override
+    public void startVPN() throws Exception {
+        Intent prepare = VpnService.prepare(app);
+        if (prepare != null) {
+            log("warning", "VPN 权限尚未授予，请在应用弹窗中允许");
+            throw new IllegalStateException("尚未授予 VPN 权限：请在应用弹窗中点击「允许」，或重新打开应用后再试");
+        }
+        if (Mobilebox.running()) {
+            log("info", "内核已在运行");
+            return;
+        }
+        log("info", "请求启动 VPN 服务");
+        Intent intent = new Intent(app, MihomoVpnService.class);
+        intent.setAction(MihomoVpnService.ACTION_START);
+        app.startForegroundService(intent);
+        if (!waitFor(true, 8000)) {
+            String err = MihomoVpnService.getLastError();
+            if (err != null && !err.isEmpty()) {
+                log("error", "VPN 启动失败: " + err);
+                throw new IllegalStateException("VPN 启动失败: " + err);
+            }
+            log("error", "VPN 启动超时");
+            throw new IllegalStateException("VPN 启动超时，请查看「工具 → 实时日志」");
+        }
+        log("info", "内核已启动");
+    }
+
+    @Override
     public void stopVPN() throws Exception {
+        log("info", "请求停止 VPN 服务");
         Intent intent = new Intent(app, MihomoVpnService.class);
         intent.setAction(MihomoVpnService.ACTION_STOP);
         try {
@@ -40,8 +61,10 @@ public class VpnController implements Callbacks {
             app.stopService(intent);
         }
         if (!waitFor(false, 5000)) {
+            log("warning", "VPN 服务停止超时，直接停止内核");
             Mobilebox.coreStop();
         }
+        log("info", "内核已停止");
     }
 
     @Override

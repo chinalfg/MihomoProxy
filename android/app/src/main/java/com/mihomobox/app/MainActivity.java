@@ -66,8 +66,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == VPN_REQUEST && resultCode != RESULT_OK) {
-            Toast.makeText(this, "未授予 VPN 权限，无法建立连接", Toast.LENGTH_LONG).show();
+        if (requestCode == VPN_REQUEST) {
+            if (resultCode == RESULT_OK) {
+                VpnController.log("info", "VPN 权限已授予");
+            } else {
+                VpnController.log("warning", "用户拒绝了 VPN 权限");
+                Toast.makeText(this, "未授予 VPN 权限，无法建立连接", Toast.LENGTH_LONG).show();
+            }
         }
     }
 

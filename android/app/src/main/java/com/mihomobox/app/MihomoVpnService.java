@@ -17,7 +17,21 @@ public class MihomoVpnService extends VpnService {
     private static final String CHANNEL_ID = "mihomobox_vpn";
     private static final int NOTIFY_ID = 1001;
 
+    private static volatile String lastError = "";
+
     private boolean started = false;
+
+    public static String getLastError() {
+        return lastError;
+    }
+
+    private static void log(String level, String msg) {
+        Log.i(MihomoBoxApp.TAG, msg);
+        try {
+            Mobilebox.logLine(level, msg);
+        } catch (Throwable ignored) {
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -49,6 +63,7 @@ public class MihomoVpnService extends VpnService {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            log("info", "VPN 服务收到停止指令");
             shutdown();
             return START_NOT_STICKY;
         }
@@ -61,8 +76,11 @@ public class MihomoVpnService extends VpnService {
             try {
                 startTunnel();
                 started = true;
+                lastError = "";
             } catch (Throwable t) {
                 Log.e(MihomoBoxApp.TAG, "startTunnel failed", t);
+                lastError = String.valueOf(t.getMessage());
+                log("error", "建立 TUN 失败: " + t);
                 shutdown();
                 return START_NOT_STICKY;
             }
@@ -71,6 +89,7 @@ public class MihomoVpnService extends VpnService {
     }
 
     private void startTunnel() throws Exception {
+        log("info", "正在建立 TUN 接口");
         Builder builder = new Builder();
         builder.addAddress("198.18.0.1", 30);
         builder.addRoute("0.0.0.0", 0);
@@ -83,13 +102,21 @@ public class MihomoVpnService extends VpnService {
             builder.addDisallowedApplication(getPackageName());
         } catch (Exception e) {
             Log.w(MihomoBoxApp.TAG, "addDisallowedApplication failed", e);
+            log("warning", "排除自身应用失败: " + e.getMessage());
         }
         ParcelFileDescriptor pfd = builder.establish();
         if (pfd == null) {
-            throw new IllegalStateException("VPN establishment was rejected");
+            throw new IllegalStateException("系统拒绝建立 VPN（establish 返回 null）");
         }
         int fd = pfd.detachFd();
-        Mobilebox.coreStart((long) fd);
+        log("info", "TUN 已建立，fd=" + fd + "，启动内核");
+        try {
+            Mobilebox.coreStart((long) fd);
+        } catch (Throwable t) {
+            Log.e(MihomoBoxApp.TAG, "coreStart failed", t);
+            throw new IllegalStateException("内核启动失败: " + t.getMessage());
+        }
+        log("info", "内核已启动");
     }
 
     private void shutdown() {
@@ -107,6 +134,7 @@ public class MihomoVpnService extends VpnService {
 
     @Override
     public void onRevoke() {
+        log("warning", "系统收回了 VPN 权限");
         shutdown();
     }
 

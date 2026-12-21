@@ -192,6 +192,15 @@ func CoreStop() {
 	st.stopCore()
 }
 
+// LogLine appends a message from the Android host to the shared log buffer so
+// it is visible in the in-app log viewer.
+func LogLine(level, msg string) {
+	if level == "" {
+		level = "info"
+	}
+	st.appendLog(level, "[app] "+msg)
+}
+
 func randomSecret() string {
 	buf := make([]byte, 18)
 	if _, err := rand.Read(buf); err != nil {
