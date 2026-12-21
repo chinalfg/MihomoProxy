@@ -213,3 +213,8 @@
   text-align: center;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* Mobile WebView: keep form controls at >=16px so the browser never auto-zooms on focus */
+@media (max-width: 640px) {
+  input, textarea, select, .input, .textarea { font-size: 16px; }
+}

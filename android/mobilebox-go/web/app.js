@@ -518,8 +518,13 @@
   }
 
   function closeModal() {
+    const active = document.activeElement;
+    if (active && active !== document.body && typeof active.blur === 'function') {
+      active.blur();
+    }
     $('#modal').classList.remove('show');
     $('#modalBody').innerHTML = '';
+    window.scrollTo(0, 0);
   }
 
   function openImportModal() {
