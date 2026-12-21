@@ -333,6 +333,11 @@ func (s *appState) startCore(fd int) error {
 		return err
 	}
 	C.SetHomeDir(s.configDir)
+	// mihomo defaults Path.Config() to the relative "config.yaml"; resolve it
+	// into the writable app data directory before config.Init touches it.
+	if !filepath.IsAbs(C.Path.Config()) {
+		C.SetConfig(filepath.Join(s.configDir, C.Path.Config()))
+	}
 	if err := config.Init(s.configDir); err != nil {
 		return err
 	}

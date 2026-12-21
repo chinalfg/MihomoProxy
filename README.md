@@ -13,7 +13,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.2.1-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.2.2-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
