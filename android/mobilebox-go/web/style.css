@@ -437,3 +437,7 @@ body { background: var(--bg-glow), var(--bg); background-attachment: fixed; }
 
 .tile-clickable { cursor: pointer; }
 .tile-clickable:active { transform: scale(.96); }
+
+.conn-item { cursor: pointer; }
+.conn-caret { float: right; color: var(--muted); font-size: 12px; }
+.conn-detail { margin-top: 8px; padding: 4px 12px; border-radius: 14px; background: var(--tile); }

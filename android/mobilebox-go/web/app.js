@@ -1096,13 +1096,35 @@
         const meta = c.metadata || {};
         const host = (meta.host || meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '');
         const chain = (c.chains || []).slice().reverse().map((n) => '<span class="chain-node">' + esc(n) + '</span>').join('<span class="arrow">›</span>');
+        const open = state.expandedConn === c.id;
         html += '<div class="conn-item" data-conn-id="' + esc(c.id) + '">' +
-          '<div class="conn-host">' + esc(host) + '</div>' +
+          '<div class="conn-host">' + esc(host) + '<span class="conn-caret">' + (open ? '▾' : '▸') + '</span></div>' +
           '<div class="conn-sub"><span class="pill blue">' + esc(meta.network || 'tcp') + '</span>' +
           '<span>' + esc(c.rule || '') + (c.rulePayload ? ' ' + esc(c.rulePayload) : '') + '</span>' +
           '<span>↓' + fmtBytes(c.download) + ' ↑' + fmtBytes(c.upload) + '</span></div>' +
-          (chain ? '<div class="conn-chain">' + chain + '</div>' : '') +
-          '</div>';
+          (chain ? '<div class="conn-chain">' + chain + '</div>' : '');
+        if (open) {
+          const rows = [
+            ['链接', host],
+            ['域名', meta.host || '—'],
+            ['目标 IP', (meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '')],
+            ['远程目标', meta.remoteDestination || '—'],
+            ['来源', (meta.sourceIP || '—') + (meta.sourcePort ? ':' + meta.sourcePort : '')],
+            ['入站', [meta.inboundName, meta.type].filter(Boolean).join(' · ') || '—'],
+            ['DNS 模式', meta.dnsMode || '—'],
+            ['嗅探域名', meta.sniffHost || '—'],
+            ['进程', meta.process || meta.processPath || '—'],
+            ['规则', (c.rule || '—') + (c.rulePayload ? ' ' + c.rulePayload : '')],
+            ['链路', (c.chains || []).slice().reverse().join(' › ') || '—'],
+            ['流量', '↓' + fmtBytes(c.download) + ' ↑' + fmtBytes(c.upload)],
+            ['开始', c.start ? new Date(c.start).toLocaleString() : '—'],
+          ];
+          html += '<div class="conn-detail">' + rows.map((r) =>
+            '<div class="tool-row"><span class="k">' + r[0] + '</span>' +
+            '<span class="mono" style="word-break:break-all;text-align:right">' + esc(String(r[1])) + '</span></div>'
+          ).join('') + '</div>';
+        }
+        html += '</div>';
       });
       html += '</section>';
       box.innerHTML = html;
@@ -1463,6 +1485,14 @@
     }
 
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
+
+    const connItem = target.closest('[data-conn-id]');
+    if (connItem) {
+      const id = connItem.dataset.connId;
+      state.expandedConn = state.expandedConn === id ? null : id;
+      renderToolsBody();
+      return;
+    }
 
     const testBtn = target.closest('[data-test-group]');
     if (testBtn) { testGroup(Number(testBtn.dataset.testGroup)); return; }
