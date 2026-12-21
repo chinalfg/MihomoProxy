@@ -61,19 +61,21 @@ type IconSet struct {
 }
 
 type ProfileResources struct {
-	AddedRules    []AddedRule        `json:"added_rules"`
-	Scripts       []ScriptItem       `json:"scripts"`
-	Proxies       string             `json:"proxies"`
-	ProxyGroups   string             `json:"proxy_groups"`
-	RuleProviders []RuleProviderItem `json:"rule_providers"`
-	Filters       []FilterItem       `json:"filters"`
-	IconSets      []IconSet          `json:"icon_sets"`
+	AddedRules          []AddedRule        `json:"added_rules"`
+	Scripts             []ScriptItem       `json:"scripts"`
+	Proxies             string             `json:"proxies"`
+	ProxyGroups         string             `json:"proxy_groups"`
+	RuleProviders       []RuleProviderItem `json:"rule_providers"`
+	Filters             []FilterItem       `json:"filters"`
+	IconSets            []IconSet          `json:"icon_sets"`
+	DisabledGlobalRules []int              `json:"disabled_global_rules"`
 }
 
 func (r ProfileResources) isEmpty() bool {
 	return len(r.AddedRules) == 0 && len(r.Scripts) == 0 &&
 		strings.TrimSpace(r.Proxies) == "" && strings.TrimSpace(r.ProxyGroups) == "" &&
-		len(r.RuleProviders) == 0 && len(r.Filters) == 0 && len(r.IconSets) == 0
+		len(r.RuleProviders) == 0 && len(r.Filters) == 0 && len(r.IconSets) == 0 &&
+		len(r.DisabledGlobalRules) == 0
 }
 
 // normalized makes sure every list encodes as [] instead of null.
@@ -94,6 +96,9 @@ func (r ProfileResources) normalized() ProfileResources {
 	if out.IconSets == nil {
 		out.IconSets = []IconSet{}
 	}
+	if out.DisabledGlobalRules == nil {
+		out.DisabledGlobalRules = []int{}
+	}
 	for i := range out.IconSets {
 		if out.IconSets[i].Icons == nil {
 			out.IconSets[i].Icons = []IconItem{}
@@ -103,8 +108,9 @@ func (r ProfileResources) normalized() ProfileResources {
 }
 
 type resourcesFile struct {
-	Version  int                         `json:"version"`
-	Profiles map[string]ProfileResources `json:"profiles"`
+	Version     int                         `json:"version"`
+	Profiles    map[string]ProfileResources `json:"profiles"`
+	GlobalRules []AddedRule                 `json:"global_rules,omitempty"`
 }
 
 // ---------------------------------------------------------------- persistence
@@ -135,6 +141,28 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
+}
+
+func loadGlobalRules() []AddedRule {
+	resMu.Lock()
+	defer resMu.Unlock()
+	out := make([]AddedRule, 0, len(resData.GlobalRules))
+	out = append(out, resData.GlobalRules...)
+	return out
+}
+
+func saveGlobalRules(rules []AddedRule) error {
+	resMu.Lock()
+	defer resMu.Unlock()
+	if resPath == "" {
+		return errors.New("资源存储尚未初始化")
+	}
+	resData.GlobalRules = rules
+	raw, err := json.MarshalIndent(resData, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(resPath, raw, 0o600)
 }
 
 func loadProfileResources(name string) ProfileResources {
@@ -206,15 +234,11 @@ func normalizeResources(in ProfileResources) ProfileResources {
 		Proxies:     strings.TrimSpace(in.Proxies),
 		ProxyGroups: strings.TrimSpace(in.ProxyGroups),
 	}
-	for _, r := range in.AddedRules {
-		r.Type = strings.ToUpper(strings.TrimSpace(r.Type))
-		r.Value = strings.TrimSpace(r.Value)
-		r.Target = strings.TrimSpace(r.Target)
-		if r.Position == "" {
-			r.Position = "prepend"
-		}
-		r.Position = strings.ToLower(strings.TrimSpace(r.Position))
-		out.AddedRules = append(out.AddedRules, r)
+	if len(in.AddedRules) > 0 {
+		out.AddedRules = normalizeAddedRules(in.AddedRules)
+	}
+	if len(in.DisabledGlobalRules) > 0 {
+		out.DisabledGlobalRules = append(out.DisabledGlobalRules, in.DisabledGlobalRules...)
 	}
 	for _, sc := range in.Scripts {
 		sc.Name = strings.TrimSpace(sc.Name)
@@ -258,17 +282,44 @@ func normalizeResources(in ProfileResources) ProfileResources {
 	return out.normalized()
 }
 
-func validateResources(res ProfileResources) error {
-	for i, r := range res.AddedRules {
+func normalizeAddedRules(in []AddedRule) []AddedRule {
+	out := make([]AddedRule, 0, len(in))
+	for _, r := range in {
+		r.Type = strings.ToUpper(strings.TrimSpace(r.Type))
+		r.Value = strings.TrimSpace(r.Value)
+		r.Target = strings.TrimSpace(r.Target)
+		if r.Position == "" {
+			r.Position = "prepend"
+		}
+		r.Position = strings.ToLower(strings.TrimSpace(r.Position))
+		out = append(out, r)
+	}
+	return out
+}
+
+// validateAddedRules checks rule items. The value may contain commas so that
+// logic rules such as AND,((NETWORK,UDP),(DST-PORT,443)),REJECT are allowed.
+func validateAddedRules(rules []AddedRule, label string) error {
+	for i, r := range rules {
 		if r.Type == "" || r.Value == "" || r.Target == "" {
-			return fmt.Errorf("第 %d 条附加规则缺少类型、内容或目标", i+1)
+			return fmt.Errorf("第 %d 条%s缺少类型、内容或目标", i+1, label)
 		}
 		if r.Position != "prepend" && r.Position != "append" {
-			return fmt.Errorf("第 %d 条附加规则的位置只能是前置或后置", i+1)
+			return fmt.Errorf("第 %d 条%s的位置只能是前置或后置", i+1, label)
 		}
-		if strings.ContainsAny(r.Type+r.Value+r.Target, ",\n") {
-			return fmt.Errorf("第 %d 条附加规则不能包含逗号或换行", i+1)
+		if strings.ContainsAny(r.Type+r.Target, ",\n") {
+			return fmt.Errorf("第 %d 条%s的类型和目标不能包含逗号或换行", i+1, label)
 		}
+		if strings.ContainsAny(r.Value, "\n") {
+			return fmt.Errorf("第 %d 条%s的内容不能包含换行", i+1, label)
+		}
+	}
+	return nil
+}
+
+func validateResources(res ProfileResources) error {
+	if err := validateAddedRules(res.AddedRules, "附加规则"); err != nil {
+		return err
 	}
 	if res.Proxies != "" {
 		if _, err := parseYAMLItems("proxies", res.Proxies); err != nil {
@@ -449,9 +500,28 @@ func defaultRuleProviderPath(name, format string) string {
 // composeConfig merges the profile resources on top of the raw profile YAML.
 // It returns the merged YAML and human readable warnings for scripts that
 // failed to run.
+func enabledGlobalRules(disabled []int) []AddedRule {
+	global := loadGlobalRules()
+	if len(global) == 0 {
+		return nil
+	}
+	skip := map[int]bool{}
+	for _, idx := range disabled {
+		skip[idx] = true
+	}
+	out := make([]AddedRule, 0, len(global))
+	for i, r := range global {
+		if !skip[i] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 	res := loadProfileResources(profileName)
-	if res.isEmpty() {
+	globalActive := enabledGlobalRules(res.DisabledGlobalRules)
+	if res.isEmpty() && len(globalActive) == 0 {
 		return raw, nil
 	}
 	var doc map[string]any
@@ -518,28 +588,6 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 		}
 	}
 
-	if len(res.AddedRules) > 0 {
-		prepend := make([]any, 0)
-		appendRules := make([]any, 0)
-		for _, r := range res.AddedRules {
-			line := r.Type + "," + r.Value + "," + r.Target
-			if r.NoResolve && ruleSupportsNoResolve(r.Type) {
-				line += ",no-resolve"
-			}
-			if r.Position == "append" {
-				appendRules = append(appendRules, line)
-			} else {
-				prepend = append(prepend, line)
-			}
-		}
-		existing, _ := doc["rules"].([]any)
-		merged := make([]any, 0, len(prepend)+len(existing)+len(appendRules))
-		merged = append(merged, prepend...)
-		merged = append(merged, existing...)
-		merged = append(merged, appendRules...)
-		doc["rules"] = merged
-	}
-
 	for i, sc := range res.Scripts {
 		if !sc.Enabled || strings.TrimSpace(sc.Content) == "" {
 			continue
@@ -554,6 +602,36 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 			continue
 		}
 		doc = out
+	}
+
+	globalRules := globalActive
+	if len(res.AddedRules) > 0 || len(globalRules) > 0 {
+		prepend := make([]any, 0)
+		appendRules := make([]any, 0)
+		for _, r := range res.AddedRules {
+			line := r.Type + "," + r.Value + "," + r.Target
+			if r.NoResolve && ruleSupportsNoResolve(r.Type) {
+				line += ",no-resolve"
+			}
+			if r.Position == "append" {
+				appendRules = append(appendRules, line)
+			} else {
+				prepend = append(prepend, line)
+			}
+		}
+		for _, r := range globalRules {
+			line := r.Type + "," + r.Value + "," + r.Target
+			if r.NoResolve && ruleSupportsNoResolve(r.Type) {
+				line += ",no-resolve"
+			}
+			prepend = append(prepend, line)
+		}
+		existing, _ := doc["rules"].([]any)
+		merged := make([]any, 0, len(prepend)+len(existing)+len(appendRules))
+		merged = append(merged, prepend...)
+		merged = append(merged, existing...)
+		merged = append(merged, appendRules...)
+		doc["rules"] = merged
 	}
 
 	mergedYAML, err := yaml.Marshal(doc)
@@ -695,6 +773,64 @@ func (s *appState) handleResources(w http.ResponseWriter, r *http.Request) {
 			"ok":        true,
 			"profile":   name,
 			"resources": res.normalized(),
+			"restarted": restarted,
+			"warnings":  warnings,
+		})
+	default:
+		writeErr(w, 405, "Method Not Allowed")
+	}
+}
+
+func (s *appState) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		name := strings.TrimSpace(r.URL.Query().Get("profile"))
+		if name == "" {
+			name = s.activeName()
+		}
+		name = strings.TrimSuffix(name, ".yaml")
+		res := loadProfileResources(name)
+		disabled := res.DisabledGlobalRules
+		if disabled == nil {
+			disabled = []int{}
+		}
+		writeJSON(w, 200, map[string]any{
+			"profile":  name,
+			"rules":    loadGlobalRules(),
+			"disabled": disabled,
+		})
+	case http.MethodPut:
+		var body struct {
+			Profile string      `json:"profile"`
+			Rules   []AddedRule `json:"rules"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		rules := normalizeAddedRules(body.Rules)
+		if err := validateAddedRules(rules, "全局附加规则"); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := saveGlobalRules(rules); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		name := strings.TrimSpace(body.Profile)
+		if name == "" {
+			name = s.activeName()
+		}
+		name = strings.TrimSuffix(name, ".yaml")
+		restarted := false
+		warnings := []string{}
+		if name != "" && s.activeName() == name {
+			restarted, warnings = s.recomposeActive(name)
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":        true,
+			"profile":   name,
+			"rules":     rules,
 			"restarted": restarted,
 			"warnings":  warnings,
 		})

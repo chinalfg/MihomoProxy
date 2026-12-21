@@ -33,6 +33,8 @@
     more: '<circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
+    preset: '<rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h5"/>',
+    updown: '<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>',
   };
 
   function svg(name, cls) {
@@ -63,8 +65,12 @@
     logsLoaded: false,
     proxyGroups: [],
     subpage: null,
+    subpageParent: null,
+    subpageStack: [],
     resources: null,
     resProfile: '',
+    extendProfile: '',
+    globalRules: null,
     proxyRes: null,
     proxyFilter: '',
     iconCache: {},
@@ -138,8 +144,10 @@
 
   const SUBPAGES = {
     resources: ['配置资源', '基础与进阶配置资源'],
+    extend: ['扩展', '脚本与附加规则'],
     'res-rules': ['附加规则', '插入到当前配置的规则列表'],
-    'res-scripts': ['脚本', '用 JS 函数改写配置'],
+    'res-scripts': ['配置脚本', '用 JS 函数改写配置'],
+    'res-globalrules': ['编辑全局规则', '控制当前配置启用的全局附加规则'],
     'res-proxies': ['代理', '自定义节点与代理组'],
     'res-providers': ['规则集', '自定义 rule-providers'],
     'res-filters': ['筛选', '代理列表快捷筛选标签'],
@@ -149,7 +157,9 @@
   function renderHeader() {
     if (state.subpage) {
       const sub = SUBPAGES[state.subpage] || ['', ''];
-      const subTitle = state.subpage === 'resources' && state.resProfile ? '当前配置 · ' + state.resProfile : sub[1];
+      let subTitle = sub[1];
+      if (state.subpage === 'resources' && state.resProfile) subTitle = '当前配置 · ' + state.resProfile;
+      if (state.subpage === 'extend' && state.resProfile) subTitle = '配置 · ' + state.resProfile;
       $('#pageHead').innerHTML =
         '<div class="head-with-back">' +
           '<button class="round-btn" data-head="back" title="返回">' + svg('back') + '</button>' +
@@ -933,7 +943,7 @@
     if (!p) { closeProfileMenu(); return; }
     const idx = m.index;
     if (act === 'edit') { closeProfileMenu(); openProfileEditModal(idx); return; }
-    if (act === 'extend') { closeProfileMenu(); openResources(p.name); return; }
+    if (act === 'extend') { closeProfileMenu(); openExtend(p.name); return; }
     if (act === 'sync') { closeProfileMenu(); handleProfileAction('refresh', idx); return; }
     if (act === 'delete') { closeProfileMenu(); handleProfileAction('delete', idx); return; }
     if (act === 'activate') { closeProfileMenu(); handleProfileAction('activate', idx); return; }
@@ -1208,6 +1218,8 @@
     closeProfileMenu();
     state.tab = tab;
     state.subpage = null;
+    state.subpageParent = null;
+    state.subpageStack = [];
     window.scrollTo(0, 0);
     render();
     if (tab === 'home') {
@@ -1224,6 +1236,24 @@
       loadToolsData();
     }
   }
+
+  document.addEventListener('change', async (ev) => {
+    const cb = ev.target && ev.target.closest ? ev.target.closest('[data-grule-toggle]') : null;
+    if (!cb) return;
+    const idx = Number(cb.dataset.gruleToggle);
+    const res = state.resources || (state.resources = {});
+    const disabled = (res.disabled_global_rules || []).map(Number);
+    const pos = disabled.indexOf(idx);
+    if (cb.checked) {
+      if (pos >= 0) disabled.splice(pos, 1);
+    } else if (pos < 0) {
+      disabled.push(idx);
+    }
+    disabled.sort((a, b) => a - b);
+    res.disabled_global_rules = disabled;
+    if (state.globalRules) state.globalRules.disabled = disabled;
+    await saveResources();
+  });
 
   document.addEventListener('click', async (ev) => {
     const target = ev.target;
@@ -1262,19 +1292,30 @@
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
       if (act === 'resources') { openResources(); return; }
       if (act === 'back') {
-        if (state.subpage && state.subpage !== 'resources') state.subpage = 'resources';
-        else state.subpage = null;
+        if (state.subpageStack && state.subpageStack.length) {
+          state.subpage = state.subpageStack.pop();
+          state.subpageParent = null;
+        } else {
+          state.subpage = null;
+          state.subpageParent = null;
+          state.resProfile = '';
+          state.extendProfile = '';
+          state.globalRules = null;
+        }
         window.scrollTo(0, 0);
         render();
+        if (state.subpage === 'extend' || state.subpage === 'res-globalrules') loadGlobalRules();
         return;
       }
     }
 
     const subBtn = target.closest('[data-subpage]');
     if (subBtn) {
+      if (state.subpage) state.subpageStack.push(state.subpage);
       state.subpage = subBtn.dataset.subpage;
       window.scrollTo(0, 0);
       render();
+      if (state.subpage === 'extend' || state.subpage === 'res-globalrules') loadGlobalRules();
       return;
     }
 
@@ -1282,10 +1323,30 @@
     if (addBtn) {
       const kind = addBtn.dataset.resAdd;
       if (kind === 'rule') openRuleModal(-1);
+      else if (kind === 'grule') openGlobalRuleModal(-1);
       else if (kind === 'script') openScriptModal(-1);
       else if (kind === 'provider') openProviderModal(-1);
       else if (kind === 'filter') openFilterModal(-1);
       else if (kind === 'icon') openIconModal();
+      return;
+    }
+
+    const extScriptBtn = target.closest('[data-ext-script]');
+    if (extScriptBtn) { openExtendScriptPicker(); return; }
+
+    const extPresetBtn = target.closest('[data-ext-preset]');
+    if (extPresetBtn) { openPresetModal(); return; }
+
+    const gdelBtn = target.closest('[data-grule-del]');
+    if (gdelBtn) {
+      const idx = Number(gdelBtn.dataset.gruleDel);
+      if (!confirm('确定删除这条全局规则吗？')) return;
+      const list = ((state.globalRules && state.globalRules.rules) || []).slice();
+      if (idx < 0 || idx >= list.length) return;
+      list.splice(idx, 1);
+      const previous = ((state.globalRules.disabled || []).map(Number))
+        .filter((d) => d !== idx).map((d) => (d > idx ? d - 1 : d));
+      await saveGlobalRules(list, previous);
       return;
     }
 
@@ -1294,6 +1355,7 @@
       const kind = editBtn.dataset.resEdit;
       const index = Number(editBtn.dataset.index);
       if (kind === 'rule') openRuleModal(index);
+      else if (kind === 'grule') openGlobalRuleModal(index);
       else if (kind === 'script') openScriptModal(index);
       else if (kind === 'provider') openProviderModal(index);
       else if (kind === 'filter') openFilterModal(index);
@@ -1390,6 +1452,7 @@
   async function openResources(profile) {
     closeProfileMenu();
     state.subpage = 'resources';
+    state.subpageStack = [];
     state.resProfile = profile || '';
     state.resources = null;
     window.scrollTo(0, 0);
@@ -1417,6 +1480,8 @@
       return;
     }
     if (state.subpage === 'resources') return renderResources();
+    if (state.subpage === 'extend') return renderExtend();
+    if (state.subpage === 'res-globalrules') return renderResGlobalRules();
     if (state.subpage === 'res-rules') return renderResRules();
     if (state.subpage === 'res-scripts') return renderResScripts();
     if (state.subpage === 'res-proxies') return renderResProxies();
@@ -1456,6 +1521,307 @@
     el('view').innerHTML = html;
   }
 
+  async function openExtend(profile) {
+    closeProfileMenu();
+    state.subpage = 'extend';
+    state.subpageParent = null;
+    state.subpageStack = [];
+    state.resProfile = profile || '';
+    state.resources = null;
+    state.globalRules = null;
+    window.scrollTo(0, 0);
+    render();
+    await loadResources();
+    await loadGlobalRules();
+  }
+
+  async function loadGlobalRules() {
+    try {
+      const q = state.resProfile ? '?profile=' + encodeURIComponent(state.resProfile) : '';
+      const data = await api('/api/global-rules' + q);
+      state.globalRules = data || { rules: [], disabled: [] };
+      if (!state.resProfile && data && data.profile) state.resProfile = data.profile;
+      if (state.subpage === 'extend' || state.subpage === 'res-globalrules') {
+        renderHeader();
+        renderSubpage();
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function enabledScriptInfo() {
+    const list = (state.resources && state.resources.scripts) || [];
+    const enabled = list.filter((s) => s.enabled);
+    if (!enabled.length) return null;
+    return { first: enabled[0], count: enabled.length };
+  }
+
+  function ruleRow(r, i) {
+    return '<button class="res-row" data-res-edit="rule" data-index="' + i + '">' +
+      '<span class="res-row-main">' +
+        '<span class="res-row-title"><span class="rule-type">' + esc(r.type) + '</span>' +
+        '<span class="res-row-value">' + esc(r.value) + '</span></span>' +
+        '<span class="res-row-sub">→ ' + esc(r.target) +
+        (r.no_resolve ? ' · no-resolve' : '') +
+        ' · ' + (r.position === 'append' ? '后置' : '前置') + '</span>' +
+      '</span>' + svg('edit', 'res-row-edit') +
+      '</button>';
+  }
+
+  function renderExtend() {
+    if (!state.resources) {
+      el('view').innerHTML = '<div class="card"><div class="empty">正在加载扩展配置…</div></div>';
+      return;
+    }
+    const r = state.resources;
+    const rules = r.added_rules || [];
+    const script = enabledScriptInfo();
+    const scriptLabel = !script ? '无' : (script.count > 1 ? script.count + ' 个脚本' : (script.first.name || '未命名脚本'));
+    let html = '<div class="stack">';
+    html += '<div class="res-section-title">脚本</div>' +
+      '<div class="card res-menu">' +
+        '<button class="res-item" data-ext-script>' +
+          '<span class="res-label">扩展脚本</span>' +
+          '<span class="ext-value">' + esc(scriptLabel) + '</span>' + svg('updown', 'ext-updown') +
+        '</button>' +
+        '<button class="res-item" data-subpage="res-scripts">' +
+          '<span class="res-label">前往配置脚本</span>' + svg('chev', 'chev') +
+        '</button>' +
+      '</div>';
+    html += '<div class="ext-section-head">' +
+        '<div class="ext-head-text"><div class="ext-title">附加规则</div>' +
+        '<div class="ext-sub">在脚本之后插入，排在配置规则前面</div></div>' +
+        '<button class="icon-btn plain" data-ext-preset title="规则预设">' + svg('preset') + '</button>' +
+        '<button class="icon-btn plain" data-res-add="rule" title="添加规则">' + svg('plus') + '</button>' +
+      '</div>';
+    if (!rules.length) {
+      html += '<div class="card"><div class="empty">还没有附加规则。点击右上角 + 添加单条规则，或使用预设快速添加。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">' + rules.map(ruleRow).join('') + '</div></section>';
+    }
+    const g = state.globalRules;
+    const total = g && Array.isArray(g.rules) ? g.rules.length : 0;
+    const disabled = g && Array.isArray(g.disabled) ? g.disabled.map(Number) : [];
+    const enabledCount = total ? g.rules.filter((_, idx) => disabled.indexOf(idx) < 0).length : 0;
+    html += '<div class="card res-menu">' +
+      '<button class="res-item" data-subpage="res-globalrules">' +
+        '<span class="res-label">控制全局附加规则</span>' +
+        (total ? '<span class="res-count">' + enabledCount + '/' + total + '</span>' : '') +
+        svg('chev', 'chev') +
+      '</button></div>';
+    html += '</div>';
+    el('view').innerHTML = html;
+  }
+
+  function openExtendScriptPicker() {
+    const scripts = state.resources.scripts || (state.resources.scripts = []);
+    const current = scripts.findIndex((s) => s.enabled);
+    let html = '<div class="pick-list">' +
+      '<button class="pick-row' + (current < 0 ? ' active' : '') + '" data-pick-script="-1">' +
+        '<span class="pick-name">无</span>' + (current < 0 ? svg('check', 'pick-check') : '') + '</button>';
+    scripts.forEach((s, i) => {
+      html += '<button class="pick-row' + (i === current ? ' active' : '') + '" data-pick-script="' + i + '">' +
+        '<span class="pick-name">' + esc(s.name || ('脚本 ' + (i + 1))) + '</span>' +
+        (i === current ? svg('check', 'pick-check') : '') + '</button>';
+    });
+    html += '</div>' +
+      '<div class="modal-actions"><button class="btn" id="pickCancel">取消</button>' +
+      '<button class="btn primary" id="pickManage">管理脚本</button></div>';
+    openModal('扩展脚本', html);
+    el('pickCancel').addEventListener('click', closeModal);
+    el('pickManage').addEventListener('click', () => {
+      closeModal();
+      state.subpageStack.push('extend');
+      state.subpage = 'res-scripts';
+      window.scrollTo(0, 0);
+      render();
+    });
+    $$('[data-pick-script]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.pickScript);
+        scripts.forEach((s, i) => { s.enabled = (i === idx); });
+        closeModal();
+        await saveResources();
+      });
+    });
+  }
+
+  const RULE_PRESETS = [
+    { name: '屏蔽 QUIC', rules: ['AND,((NETWORK,UDP),(DST-PORT,443)),REJECT-DROP'] },
+    { name: '屏蔽 STUN', rules: ['AND,((NETWORK,UDP),(DST-PORT,3478/19302)),REJECT-DROP'] },
+    { name: '屏蔽 DNS over TLS', rules: ['DST-PORT,853,REJECT'] },
+    { name: '防止代理回环', rules: [
+      'IP-CIDR,127.0.0.0/8,REJECT,no-resolve',
+      'IP-CIDR,0.0.0.0/32,REJECT,no-resolve',
+      'IP-CIDR6,::1/128,REJECT,no-resolve',
+      'IP-CIDR6,::/128,REJECT,no-resolve',
+      'AND,((IN-TYPE,TUN),(DST-PORT,853)),REJECT',
+    ] },
+    { name: '局域网直连', rules: ['GEOSITE,private,DIRECT', 'GEOIP,LAN,DIRECT,no-resolve'] },
+    { name: 'Apple 与 Microsoft 直连', rules: ['GEOSITE,apple,DIRECT', 'GEOSITE,microsoft,DIRECT'] },
+    { name: 'BT 下载直连', rules: [
+      'GEOSITE,category-public-tracker,DIRECT',
+      'GEOSITE,category-pt,DIRECT',
+      'PROCESS-NAME-REGEX,(?i)^(qbittorrent|transmission.*|deluge.*|aria2c|motrix|utorrent|bitcomet)(\\.exe)?$,DIRECT',
+    ] },
+  ];
+
+  function parseRuleLine(line) {
+    const parts = String(line).split(',');
+    const type = (parts.shift() || '').trim();
+    let noResolve = false;
+    if (parts.length && parts[parts.length - 1].trim() === 'no-resolve') {
+      noResolve = true;
+      parts.pop();
+    }
+    const target = (parts.pop() || '').trim();
+    const value = parts.join(',').trim();
+    return { type: type, value: value, target: target, no_resolve: noResolve, position: 'prepend' };
+  }
+
+  function openPresetModal() {
+    let html = '<div class="pick-list">';
+    RULE_PRESETS.forEach((p, i) => {
+      html += '<label class="preset-row">' +
+        '<input type="checkbox" class="preset-check" data-preset="' + i + '">' +
+        '<span class="preset-main"><span class="preset-name">' + esc(p.name) + '</span>' +
+        '<span class="preset-rules">' + p.rules.map((x) => esc(x)).join('<br>') + '</span>' +
+        '</span></label>';
+    });
+    html += '</div>' +
+      '<div class="modal-actions"><button class="btn" id="presetCancel">取消</button>' +
+      '<button class="btn primary" id="presetSave">添加所选</button></div>';
+    openModal('规则预设', html);
+    el('presetCancel').addEventListener('click', closeModal);
+    el('presetSave').addEventListener('click', async () => {
+      const picked = $$('[data-preset]').filter((x) => x.checked).map((x) => Number(x.dataset.preset));
+      if (!picked.length) { toast('请选择至少一个预设'); return; }
+      const list = state.resources.added_rules || (state.resources.added_rules = []);
+      picked.forEach((i) => {
+        RULE_PRESETS[i].rules.forEach((line) => list.push(parseRuleLine(line)));
+      });
+      closeModal();
+      await saveResources();
+    });
+  }
+
+  function renderResGlobalRules() {
+    const g = state.globalRules;
+    if (!g) {
+      el('view').innerHTML = '<div class="card"><div class="empty">正在加载全局规则…</div></div>';
+      return;
+    }
+    const rules = g.rules || [];
+    const disabledSet = new Set((g.disabled || []).map(Number));
+    let html = '<div class="stack">';
+    html += '<section class="card res-menu">' +
+      '<button class="res-item" data-subpage="res-rules" data-parent="res-globalrules">' +
+        '<span class="res-label">前往配置附加规则</span>' + svg('chev', 'chev') +
+      '</button></section>';
+    html += '<div class="res-section-title">全局附加规则</div>' +
+      '<button class="btn primary block" data-res-add="grule">' + svg('plus') + '添加全局规则</button>';
+    if (!rules.length) {
+      html += '<div class="card"><div class="empty">还没有全局附加规则。全局规则对所有配置生效，可在这里为当前配置单独开关。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">';
+      rules.forEach((r, i) => {
+        const on = !disabledSet.has(i);
+        html += '<div class="grule-row">' +
+          '<input class="grule-check" type="checkbox" data-grule-toggle="' + i + '"' + (on ? ' checked' : '') + ' title="对当前配置启用">' +
+          '<button class="grule-main" data-res-edit="grule" data-index="' + i + '">' +
+            '<span class="res-row-title"><span class="rule-type">' + esc(r.type) + '</span>' +
+            '<span class="res-row-value">' + esc(r.value) + '</span></span>' +
+            '<span class="res-row-sub">→ ' + esc(r.target) + (r.no_resolve ? ' · no-resolve' : '') + '</span>' +
+          '</button>' +
+          '<button class="icon-btn" data-grule-del="' + i + '" title="删除">' + svg('trash') + '</button>' +
+          '</div>';
+      });
+      html += '</div></section>';
+    }
+    html += '<div class="res-note">全局附加规则插在所有配置的脚本之后、配置规则之前；开关只影响当前配置「' + esc(state.resProfile || '—') + '」。</div></div>';
+    el('view').innerHTML = html;
+  }
+
+  async function saveGlobalRules(rules, disabled) {
+    try {
+      const out = await api('/api/global-rules', {
+        method: 'PUT',
+        body: JSON.stringify({ profile: state.resProfile, rules: rules }),
+      });
+      const nextDisabled = disabled || (state.globalRules && state.globalRules.disabled) || [];
+      state.globalRules = {
+        profile: (out && out.profile) || state.resProfile,
+        rules: (out && out.rules) || rules,
+        disabled: nextDisabled,
+      };
+      if (disabled) {
+        if (!state.resources) state.resources = {};
+        state.resources.disabled_global_rules = disabled;
+        const saved = await api('/api/resources', {
+          method: 'PUT',
+          body: JSON.stringify({ profile: state.resProfile, resources: state.resources }),
+        });
+        state.resources = saved.resources || state.resources;
+      }
+      if (out && out.warnings && out.warnings.length) toast(out.warnings.join('；'));
+      else toast(out && out.restarted ? '已保存并重启内核' : '已保存');
+      renderHeader();
+      renderSubpage();
+      return true;
+    } catch (e) {
+      toast(e.message);
+      return false;
+    }
+  }
+
+  function openGlobalRuleModal(index) {
+    const g = state.globalRules || (state.globalRules = { rules: [], disabled: [] });
+    const rules = g.rules || [];
+    const editing = index >= 0 && rules[index] ? rules[index] : null;
+    const current = editing || { type: 'DOMAIN-SUFFIX', value: '', target: 'DIRECT', no_resolve: false };
+    const typeList = RULE_TYPES.indexOf(current.type) >= 0 ? RULE_TYPES : [current.type].concat(RULE_TYPES);
+    const typeOptions = typeList.map((t) =>
+      '<option value="' + t + '"' + (t === current.type ? ' selected' : '') + '>' + t + '</option>').join('');
+    openModal(editing ? '编辑全局规则' : '添加全局规则',
+      '<div class="field"><label class="field-label">规则类型</label><select class="input" id="gruleType">' + typeOptions + '</select></div>' +
+      '<div class="field"><label class="field-label">匹配内容</label>' +
+      '<input class="input" id="gruleValue" placeholder="example.com" value="' + esc(current.value) + '"></div>' +
+      '<div class="field"><label class="field-label">目标策略</label>' +
+      '<input class="input" id="gruleTarget" placeholder="DIRECT / REJECT / 代理组名" value="' + esc(current.target) + '"></div>' +
+      '<label class="check-line"><input type="checkbox" id="gruleNoResolve"' + (current.no_resolve ? ' checked' : '') + '>no-resolve（用于 IP-CIDR / GEOIP / RULE-SET 等）</label>' +
+      '<div class="modal-actions">' +
+      (editing ? '<button class="btn danger" id="gruleDelete">删除</button>' : '<button class="btn" id="gruleCancel">取消</button>') +
+      '<button class="btn primary" id="gruleSave">保存</button></div>'
+    );
+    const cancelBtn = el('gruleCancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+    const delBtn = el('gruleDelete');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      const next = rules.slice();
+      next.splice(index, 1);
+      const previous = ((g.disabled || []).map(Number)).filter((d) => d !== index).map((d) => (d > index ? d - 1 : d));
+      closeModal();
+      await saveGlobalRules(next, previous);
+    });
+    el('gruleSave').addEventListener('click', async () => {
+      const value = el('gruleValue').value.trim();
+      const target = el('gruleTarget').value.trim();
+      if (!value || !target) { toast('请填写匹配内容和目标策略'); return; }
+      const item = {
+        type: el('gruleType').value,
+        value: value,
+        target: target,
+        no_resolve: el('gruleNoResolve').checked,
+        position: 'prepend',
+      };
+      const next = rules.slice();
+      if (editing) next[index] = item; else next.push(item);
+      closeModal();
+      await saveGlobalRules(next);
+    });
+  }
+
   async function saveResources() {
     try {
       const out = await api('/api/resources', {
@@ -1475,7 +1841,7 @@
     }
   }
 
-  const RULE_TYPES = ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'DOMAIN-REGEX', 'IP-CIDR', 'IP-CIDR6', 'GEOIP', 'GEOSITE', 'IP-ASN', 'DST-PORT', 'SRC-PORT', 'PROCESS-NAME', 'RULE-SET'];
+  const RULE_TYPES = ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'DOMAIN-REGEX', 'DOMAIN-WILDCARD', 'IP-CIDR', 'IP-CIDR6', 'GEOIP', 'GEOSITE', 'IP-ASN', 'DST-PORT', 'SRC-PORT', 'IN-TYPE', 'NETWORK', 'PROCESS-NAME', 'PROCESS-NAME-REGEX', 'RULE-SET', 'AND', 'OR', 'NOT'];
 
   function renderResRules() {
     const list = state.resources.added_rules || [];
@@ -1506,7 +1872,8 @@
     const list = state.resources.added_rules || (state.resources.added_rules = []);
     const editing = index >= 0 && list[index] ? list[index] : null;
     const current = editing || { type: 'DOMAIN-SUFFIX', value: '', target: 'DIRECT', no_resolve: false, position: 'prepend' };
-    const typeOptions = RULE_TYPES.map((t) =>
+    const typeList = RULE_TYPES.indexOf(current.type) >= 0 ? RULE_TYPES : [current.type].concat(RULE_TYPES);
+    const typeOptions = typeList.map((t) =>
       '<option value="' + t + '"' + (t === current.type ? ' selected' : '') + '>' + t + '</option>').join('');
     openModal(editing ? '编辑附加规则' : '添加附加规则',
       '<div class="field"><label class="field-label">规则类型</label><select class="input" id="ruleType">' + typeOptions + '</select></div>' +

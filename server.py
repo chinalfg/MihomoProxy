@@ -296,6 +296,49 @@ def put_resources(body: ResourcesBody):
     }
 
 
+class GlobalRulesBody(BaseModel):
+    profile: str | None = None
+    rules: list = []
+
+
+@app.get("/api/global-rules")
+def get_global_rules(profile: str | None = None):
+    name = (profile or "").strip()
+    if name.endswith(".yaml"):
+        name = name[:-5]
+    if not name:
+        name = state.get("active", "")
+    res = resources.get_resources(name)
+    return {
+        "profile": name,
+        "rules": resources.load_global_rules(),
+        "disabled": res.get("disabled_global_rules") or [],
+    }
+
+
+@app.put("/api/global-rules")
+def put_global_rules(body: GlobalRulesBody):
+    rules = resources.normalize_added_rules(body.rules)
+    resources.validate_added_rules(rules, "全局附加规则")
+    resources.save_global_rules(rules)
+    name = (body.profile or "").strip()
+    if name.endswith(".yaml"):
+        name = name[:-5]
+    if not name:
+        name = state.get("active", "")
+    restarted = False
+    warnings = []
+    if name and state.get("active") == name:
+        restarted, warnings = resources.recompose_active(name)
+    return {
+        "ok": True,
+        "profile": name,
+        "rules": rules,
+        "restarted": restarted,
+        "warnings": warnings,
+    }
+
+
 class ScriptCheckBody(BaseModel):
     content: str = ""
 

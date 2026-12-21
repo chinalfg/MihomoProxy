@@ -27,11 +27,12 @@ def empty_resources():
         "rule_providers": [],
         "filters": [],
         "icon_sets": [],
+        "disabled_global_rules": [],
     }
 
 
 def _empty_file():
-    return {"version": 1, "profiles": {}}
+    return {"version": 1, "profiles": {}, "global_rules": []}
 
 
 def load_file():
@@ -41,6 +42,8 @@ def load_file():
             return _empty_file()
         if not isinstance(data.get("profiles"), dict):
             data["profiles"] = {}
+        if not isinstance(data.get("global_rules"), list):
+            data["global_rules"] = []
         data.setdefault("version", 1)
         return data
     except Exception:
@@ -97,26 +100,66 @@ def is_empty(res):
         and not res.get("rule_providers")
         and not res.get("filters")
         and not res.get("icon_sets")
+        and not res.get("disabled_global_rules")
     )
 
 
-def normalize(res):
-    out = empty_resources()
-    if not isinstance(res, dict):
-        return out
-    for rule in res.get("added_rules") or []:
+def normalize_added_rules(rules):
+    out = []
+    for rule in rules or []:
         if not isinstance(rule, dict):
             continue
         pos = str(rule.get("position") or "prepend").strip().lower()
         if pos not in ("prepend", "append"):
             pos = "prepend"
-        out["added_rules"].append({
+        out.append({
             "type": str(rule.get("type") or "").strip().upper(),
             "value": str(rule.get("value") or "").strip(),
             "target": str(rule.get("target") or "").strip(),
             "no_resolve": bool(rule.get("no_resolve")),
             "position": pos,
         })
+    return out
+
+
+def validate_added_rules(rules, label="附加规则"):
+    # Values may contain commas so logic rules like AND,((NETWORK,UDP),...)
+    # are accepted; types and targets stay comma-free.
+    for i, rule in enumerate(rules):
+        if not rule["type"] or not rule["value"] or not rule["target"]:
+            raise HTTPException(status_code=400, detail="第 %d 条%s缺少类型、内容或目标" % (i + 1, label))
+        if "," in rule["type"] + rule["target"] or "\n" in rule["type"] + rule["target"]:
+            raise HTTPException(status_code=400, detail="第 %d 条%s的类型和目标不能包含逗号或换行" % (i + 1, label))
+        if "\n" in rule["value"] or "\r" in rule["value"]:
+            raise HTTPException(status_code=400, detail="第 %d 条%s的内容不能包含换行" % (i + 1, label))
+
+
+def load_global_rules():
+    data = load_file()
+    return normalize_added_rules(data.get("global_rules"))
+
+
+def save_global_rules(rules):
+    data = load_file()
+    data["global_rules"] = rules
+    save_file(data)
+
+
+def enabled_global_rules(disabled):
+    skip = set(disabled or [])
+    return [rule for i, rule in enumerate(load_global_rules()) if i not in skip]
+
+
+def normalize(res):
+    out = empty_resources()
+    if not isinstance(res, dict):
+        return out
+    out["added_rules"] = normalize_added_rules(res.get("added_rules"))
+    for idx in res.get("disabled_global_rules") or []:
+        try:
+            out["disabled_global_rules"].append(int(idx))
+        except (TypeError, ValueError):
+            continue
     for item in res.get("scripts") or []:
         if not isinstance(item, dict):
             continue
@@ -167,12 +210,7 @@ def normalize(res):
 
 
 def validate(res):
-    for i, rule in enumerate(res.get("added_rules") or []):
-        if not rule["type"] or not rule["value"] or not rule["target"]:
-            raise HTTPException(status_code=400, detail="第 %d 条附加规则缺少类型、内容或目标" % (i + 1))
-        joined = rule["type"] + rule["value"] + rule["target"]
-        if "," in joined or "\n" in joined:
-            raise HTTPException(status_code=400, detail="第 %d 条附加规则不能包含逗号或换行" % (i + 1))
+    validate_added_rules(res.get("added_rules") or [], "附加规则")
     if res.get("proxies"):
         parse_items("proxies", res["proxies"], "自定义代理")
     if res.get("proxy_groups"):
@@ -271,7 +309,8 @@ def compose(profile_name, raw_text):
     Returns (merged_text, warnings).
     """
     res = get_resources(profile_name)
-    if is_empty(res):
+    global_rules = enabled_global_rules(res.get("disabled_global_rules"))
+    if is_empty(res) and not global_rules:
         return raw_text, []
     try:
         doc = yaml.safe_load(raw_text)
@@ -317,9 +356,118 @@ def compose(profile_name, raw_text):
         except HTTPException as exc:
             warnings.append("自定义代理组解析失败: %s" % exc.detail)
 
-    if res.get("added_rules"):
+    for i, script in enumerate(res.get("scripts") or []):
+        if not script["name"]:
+            raise HTTPException(status_code=400, detail="第 %d 个脚本缺少名称" % (i + 1))
+        if not script["content"].strip():
+            raise HTTPException(status_code=400, detail="脚本「%s」内容为空" % script["name"])
+        if quickjs is not None:
+            problem = check_script(script["content"])
+            if problem:
+                raise HTTPException(status_code=400, detail="脚本「%s」: %s" % (script["name"], problem))
+
+
+def parse_items(key, text, label):
+    try:
+        doc = yaml.safe_load(text)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="%s: YAML 解析失败: %s" % (label, exc))
+    if doc is None:
+        return []
+    if isinstance(doc, dict):
+        if key not in doc:
+            raise HTTPException(status_code=400, detail="%s: 需要直接写列表，或以 %s: 开头" % (label, key))
+        doc = doc[key]
+    if not isinstance(doc, list):
+        raise HTTPException(status_code=400, detail="%s: 需要是列表形式" % label)
+    for i, item in enumerate(doc):
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            raise HTTPException(status_code=400, detail="%s: 第 %d 项缺少 name" % (label, i + 1))
+    return doc
+
+
+def _item_name(item):
+    if isinstance(item, dict):
+        return str(item.get("name") or "")
+    return ""
+
+
+def merge_named_items(existing, items):
+    merged = list(existing) if isinstance(existing, list) else []
+    for item in items:
+        name = _item_name(item)
+        replaced = False
+        for i, old in enumerate(merged):
+            if _item_name(old) == name:
+                merged[i] = item
+                replaced = True
+                break
+        if not replaced:
+            merged.append(item)
+    return merged
+
+
+def default_provider_path(name, fmt):
+    ext = "mrs" if fmt == "mrs" else ("yaml" if fmt == "yaml" else "txt")
+    return "./ruleset/%s.%s" % (name, ext)
+
+
+def compose(profile_name, raw_text):
+    """Merge stored resources into the raw profile YAML.
+
+    Returns (merged_text, warnings).
+    """
+    res = get_resources(profile_name)
+    global_rules = enabled_global_rules(res.get("disabled_global_rules"))
+    if is_empty(res) and not global_rules:
+        return raw_text, []
+    try:
+        doc = yaml.safe_load(raw_text)
+    except Exception as exc:
+        return raw_text, ["配置不是有效的 YAML，跳过配置资源: %s" % exc]
+    if not isinstance(doc, dict):
+        return raw_text, ["配置根节点不是键值映射，跳过配置资源"]
+    warnings = []
+
+    if res.get("rule_providers"):
+        providers = doc.get("rule-providers")
+        if not isinstance(providers, dict):
+            providers = {}
+        for rp in res["rule_providers"]:
+            definition = {"type": rp["type"], "behavior": rp["behavior"]}
+            if rp["type"] == "http":
+                definition["format"] = rp["format"]
+                definition["url"] = rp["url"]
+                definition["path"] = rp["path"] or default_provider_path(rp["name"], rp["format"])
+                if rp["interval"] > 0:
+                    definition["interval"] = rp["interval"]
+            elif rp["type"] == "file":
+                definition["format"] = rp["format"]
+                definition["path"] = rp["path"]
+            else:
+                definition["payload"] = list(rp["payload"])
+            providers[rp["name"]] = definition
+        doc["rule-providers"] = providers
+
+    if res.get("proxies"):
+        try:
+            items = parse_items("proxies", res["proxies"], "自定义代理")
+            if items:
+                doc["proxies"] = merge_named_items(doc.get("proxies"), items)
+        except HTTPException as exc:
+            warnings.append("自定义代理解析失败: %s" % exc.detail)
+
+    if res.get("proxy_groups"):
+        try:
+            items = parse_items("proxy-groups", res["proxy_groups"], "自定义代理组")
+            if items:
+                doc["proxy-groups"] = merge_named_items(doc.get("proxy-groups"), items)
+        except HTTPException as exc:
+            warnings.append("自定义代理组解析失败: %s" % exc.detail)
+
+    if res.get("added_rules") or global_rules:
         prepend, append = [], []
-        for rule in res["added_rules"]:
+        for rule in res.get("added_rules") or []:
             line = "%s,%s,%s" % (rule["type"], rule["value"], rule["target"])
             if rule.get("no_resolve") and rule["type"] in NO_RESOLVE_TYPES:
                 line += ",no-resolve"
@@ -327,6 +475,11 @@ def compose(profile_name, raw_text):
                 append.append(line)
             else:
                 prepend.append(line)
+        for rule in global_rules:
+            line = "%s,%s,%s" % (rule["type"], rule["value"], rule["target"])
+            if rule.get("no_resolve") and rule["type"] in NO_RESOLVE_TYPES:
+                line += ",no-resolve"
+            prepend.append(line)
         existing = doc.get("rules")
         if not isinstance(existing, list):
             existing = []

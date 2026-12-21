@@ -283,3 +283,76 @@ func itoa(n int) string {
 	}
 	return digits
 }
+
+func TestGlobalRulesAndLogicRule(t *testing.T) {
+	st.mu.Lock()
+	st.initialized = false
+	st.mu.Unlock()
+	if err := Init(t.TempDir()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	base := "http://127.0.0.1:" + itoa(Port())
+
+	// AND logic rule: value may contain commas, target/type may not.
+	res := ProfileResources{}
+	res.AddedRules = []AddedRule{
+		{Type: "AND", Value: "((NETWORK,UDP),(DST-PORT,443))", Target: "REJECT-DROP", Position: "prepend"},
+		{Type: "DOMAIN-SUFFIX", Value: "x.example", Target: "DIRECT", Position: "append"},
+	}
+	if status := putResources(t, base, seedName, res); status != 200 {
+		t.Fatalf("put resources with AND rule: %d", status)
+	}
+	bad := ProfileResources{}
+	bad.AddedRules = []AddedRule{{Type: "DOMAIN", Value: "a.example", Target: "DIRECT,no-resolve"}}
+	if status := putResources(t, base, seedName, bad); status != 400 {
+		t.Fatalf("comma in target should be rejected, got %d", status)
+	}
+
+	// Save global rules and compose.
+	body, _ := json.Marshal(map[string]any{"profile": seedName, "rules": []AddedRule{
+		{Type: "GEOSITE", Value: "private", Target: "DIRECT"},
+		{Type: "DST-PORT", Value: "853", Target: "REJECT"},
+	}})
+	req, _ := http.NewRequest(http.MethodPut, base+"/api/global-rules", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT global rules: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT global rules status %d", resp.StatusCode)
+	}
+	raw, _ := os.ReadFile(st.activePath)
+	text := string(raw)
+	for _, want := range []string{"AND,((NETWORK,UDP),(DST-PORT,443)),REJECT-DROP", "GEOSITE,private,DIRECT", "DST-PORT,853,REJECT", "DOMAIN-SUFFIX,x.example,DIRECT"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("active config missing %q:\n%s", want, text)
+		}
+	}
+
+	// Disable the second global rule for this profile.
+	res = loadProfileResources(seedName)
+	res.DisabledGlobalRules = []int{1}
+	if status := putResources(t, base, seedName, res); status != 200 {
+		t.Fatalf("disable global rule: %d", status)
+	}
+	raw, _ = os.ReadFile(st.activePath)
+	text = string(raw)
+	if !strings.Contains(text, "GEOSITE,private,DIRECT") {
+		t.Fatalf("enabled global rule missing:\n%s", text)
+	}
+	if strings.Contains(text, "DST-PORT,853,REJECT") {
+		t.Fatalf("disabled global rule still present:\n%s", text)
+	}
+
+	// GET returns rules + disabled indexes.
+	got := getJSON(t, base+"/api/global-rules?profile="+seedName)
+	if len(asSlice(got["rules"])) != 2 {
+		t.Fatalf("global rules not returned: %v", got)
+	}
+	dis, _ := got["disabled"].([]any)
+	if len(dis) != 1 || dis[0].(float64) != 1 {
+		t.Fatalf("disabled indexes not returned: %v", got)
+	}
+}
