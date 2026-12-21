@@ -196,6 +196,22 @@ def refresh_profile(name: str):
     return {"ok": True}
 
 
+class ProfileUpdateBody(BaseModel):
+    name: str | None = None
+    source_url: str | None = None
+
+
+@app.patch("/api/profiles/{name}")
+def update_profile(name: str, body: ProfileUpdateBody):
+    fields = getattr(body, "model_fields_set", set())
+    new_name, active, restarted = store.update(
+        name,
+        body.name if "name" in fields else None,
+        body.source_url if "source_url" in fields else None,
+    )
+    return {"ok": True, "name": new_name, "active": active, "restarted": restarted}
+
+
 @app.delete("/api/profiles/{name}")
 def delete_profile(name: str):
     store.remove(name)

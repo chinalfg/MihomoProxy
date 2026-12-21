@@ -164,6 +164,26 @@ func saveProfileResources(name string, res ProfileResources) error {
 	return os.WriteFile(resPath, raw, 0o600)
 }
 
+func renameProfileResources(oldName, newName string) {
+	if oldName == "" || newName == "" || oldName == newName {
+		return
+	}
+	resMu.Lock()
+	defer resMu.Unlock()
+	res, ok := resData.Profiles[oldName]
+	if !ok {
+		return
+	}
+	delete(resData.Profiles, oldName)
+	resData.Profiles[newName] = res
+	if resPath == "" {
+		return
+	}
+	if raw, err := json.MarshalIndent(resData, "", "  "); err == nil {
+		_ = os.WriteFile(resPath, raw, 0o600)
+	}
+}
+
 func forgetProfileResources(name string) {
 	resMu.Lock()
 	defer resMu.Unlock()

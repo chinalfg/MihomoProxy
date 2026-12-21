@@ -71,6 +71,16 @@ def save_resources(name, res):
     save_file(data)
 
 
+def rename(old_name, new_name):
+    if not old_name or not new_name or old_name == new_name:
+        return
+    data = load_file()
+    if old_name not in data["profiles"]:
+        return
+    data["profiles"][new_name] = data["profiles"].pop(old_name)
+    save_file(data)
+
+
 def forget(name):
     data = load_file()
     if name in data["profiles"]:

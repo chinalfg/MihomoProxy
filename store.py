@@ -124,6 +124,53 @@ def activate(raw_name):
         core.restart()
 
 
+def update(raw_name, new_name=None, source_url=None):
+    """Rename a profile and/or update its subscription URL."""
+    name, path = path_of(raw_name)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="配置不存在")
+    final_name = name
+    renamed = False
+    if new_name is not None:
+        candidate = new_name.strip()
+        if not candidate:
+            raise HTTPException(status_code=400, detail="配置名称不能为空")
+        target, target_path = path_of(candidate)
+        if target != name:
+            if target_path.exists():
+                raise HTTPException(status_code=400, detail="已存在同名配置")
+            path.rename(target_path)
+            entry = meta.pop(name, {})
+            meta[target] = entry
+            if state.get("active") == name:
+                state["active"] = target
+                save_json(STATE, state)
+                renamed = True
+            save_json(INDEX, meta)
+            resources.rename(name, target)
+            final_name = target
+            path = target_path
+    if source_url is not None:
+        url = source_url.strip()
+        entry = meta.setdefault(final_name, {})
+        if entry.get("source_url", "") != url:
+            entry["source_url"] = url
+            # A new URL means a new subscription source; drop stale quota headers.
+            entry.pop("subscription", None)
+        save_json(INDEX, meta)
+    active = state.get("active") == final_name
+    restarted = False
+    if active and renamed:
+        merged, warnings = resources.compose(final_name, path.read_text(encoding="utf-8"))
+        ACTIVE.write_text(merged, encoding="utf-8")
+        for warning in warnings:
+            core.add_log("warning", warning)
+        if core.running():
+            core.restart()
+            restarted = True
+    return final_name, active, restarted
+
+
 def remove(raw_name):
     name, path = path_of(raw_name)
     if state.get("active") == name:

@@ -30,6 +30,9 @@
     image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/>',
     back: '<path d="M14.5 5 7.5 12l7 7"/>',
     chev: '<path d="m9 6 6 6-6 6"/>',
+    more: '<circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
   };
 
   function svg(name, cls) {
@@ -65,6 +68,7 @@
     proxyRes: null,
     proxyFilter: '',
     iconCache: {},
+    menu: null,
   };
 
   async function api(path, options) {
@@ -145,10 +149,11 @@
   function renderHeader() {
     if (state.subpage) {
       const sub = SUBPAGES[state.subpage] || ['', ''];
+      const subTitle = state.subpage === 'resources' && state.resProfile ? '当前配置 · ' + state.resProfile : sub[1];
       $('#pageHead').innerHTML =
         '<div class="head-with-back">' +
           '<button class="round-btn" data-head="back" title="返回">' + svg('back') + '</button>' +
-          '<div><h1 class="page-title small">' + sub[0] + '</h1><p class="page-sub">' + esc(sub[1]) + '</p></div>' +
+          '<div><h1 class="page-title small">' + sub[0] + '</h1><p class="page-sub">' + esc(subTitle) + '</p></div>' +
         '</div>';
       return;
     }
@@ -582,7 +587,7 @@
       html += '<div class="card"><div class="empty">还没有配置，点击上方按钮导入订阅链接或 YAML。</div></div>';
     }
     items.forEach((p, i) => {
-      html += '<section class="card profile-card">' +
+      html += '<section class="card profile-card" data-profile-index="' + i + '">' +
         '<div class="row between">' +
           '<div class="grow"><div class="profile-name">' + esc(p.name) + '</div>' +
           '<div class="profile-meta">' + fmtBytes(p.size) + ' · 更新于 ' + esc(p.updated_at || '—') + '</div>' +
@@ -788,6 +793,250 @@
     }
   }
 
+  /* ---- profiles long-press menu ---- */
+
+  let lpTimer = null;
+  let lpStart = null;
+  let lpFired = false;
+  let suppressClick = false;
+
+  function profileCardIndex(target) {
+    if (!target || !target.closest) return -1;
+    if (target.closest('button, input, textarea, select, a')) return -1;
+    const card = target.closest('.profile-card');
+    if (!card) return -1;
+    const idx = Number(card.dataset.profileIndex);
+    return isNaN(idx) ? -1 : idx;
+  }
+
+  function clearLongPress() {
+    if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    lpStart = null;
+    $$('.profile-card.pressing').forEach((c) => c.classList.remove('pressing'));
+  }
+
+  document.addEventListener('touchstart', (ev) => {
+    if (ev.touches.length !== 1) { clearLongPress(); return; }
+    const idx = profileCardIndex(ev.target);
+    if (idx < 0) { clearLongPress(); return; }
+    const t = ev.touches[0];
+    lpFired = false;
+    lpStart = { x: t.clientX, y: t.clientY, idx: idx };
+    const card = ev.target.closest('.profile-card');
+    if (card) card.classList.add('pressing');
+    lpTimer = setTimeout(() => {
+      lpTimer = null;
+      if (!lpStart) return;
+      lpFired = true;
+      if (card) card.classList.remove('pressing');
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) { /* ignore */ } }
+      openProfileMenu(lpStart.idx, lpStart.x, lpStart.y);
+    }, 460);
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (ev) => {
+    if (!lpStart) return;
+    const t = ev.touches[0];
+    if (!t) return;
+    if (Math.abs(t.clientX - lpStart.x) > 10 || Math.abs(t.clientY - lpStart.y) > 10) clearLongPress();
+  }, { passive: true });
+
+  document.addEventListener('touchend', () => {
+    if (lpFired) {
+      lpFired = false;
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 350);
+    }
+    clearLongPress();
+  }, { passive: true });
+  document.addEventListener('touchcancel', () => { lpFired = false; clearLongPress(); }, { passive: true });
+
+  document.addEventListener('contextmenu', (ev) => {
+    if (!ev.target || !ev.target.closest) return;
+    const card = ev.target.closest('.profile-card');
+    if (!card) return;
+    ev.preventDefault();
+    const idx = Number(card.dataset.profileIndex);
+    if (!isNaN(idx)) openProfileMenu(idx, ev.clientX, ev.clientY);
+  });
+
+  function openProfileMenu(index, x, y) {
+    const list = state.profiles && state.profiles.profiles ? state.profiles.profiles : [];
+    if (!list[index]) return;
+    closeProfileMenu();
+    state.menu = { index: index, view: 'main', x: x, y: y, at: Date.now() };
+    renderProfileMenu();
+  }
+
+  function closeProfileMenu() {
+    if (!state.menu) return;
+    state.menu = null;
+    const menu = el('ctxMenu');
+    const mask = el('ctxMask');
+    if (menu) { menu.classList.remove('show'); menu.innerHTML = ''; }
+    if (mask) mask.classList.remove('show');
+  }
+
+  function profileMenuItem(act, icon, label, opts) {
+    const o = opts || {};
+    return '<button class="ctx-item' + (o.cls ? ' ' + o.cls : '') + '" data-pmenu="' + act + '"' +
+      (o.disabled ? ' disabled' : '') + '>' +
+      svg(icon) + '<span>' + label + '</span>' +
+      (o.chev ? svg(o.chev, 'ctx-chev') : '') + '</button>';
+  }
+
+  function renderProfileMenu() {
+    const m = state.menu;
+    if (!m) return;
+    const list = state.profiles && state.profiles.profiles ? state.profiles.profiles : [];
+    const p = list[m.index];
+    const menu = el('ctxMenu');
+    const mask = el('ctxMask');
+    if (!p || !menu || !mask) { closeProfileMenu(); return; }
+
+    let html = '';
+    if (m.view === 'main') {
+      html += profileMenuItem('edit', 'edit', '编辑');
+      html += profileMenuItem('extend', 'resource', '扩展');
+      html += profileMenuItem('sync', 'refresh', '同步');
+      html += profileMenuItem('more', 'more', '更多', { chev: 'chev' });
+      html += profileMenuItem('delete', 'trash', '删除', { cls: 'danger' });
+    } else {
+      html += profileMenuItem('back', 'back', '返回', { cls: 'muted' });
+      if (!p.active) html += profileMenuItem('activate', 'power', '设为当前配置');
+      html += profileMenuItem('yaml', 'code', '编辑 YAML');
+      html += profileMenuItem('copy', 'copy', '复制订阅链接', { disabled: !p.source_url });
+      html += profileMenuItem('info', 'info', '配置详情');
+    }
+
+    menu.innerHTML = html;
+    menu.classList.add('show');
+    mask.classList.add('show');
+
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = m.x - w / 2;
+    left = Math.max(12, Math.min(left, vw - w - 12));
+    let top = m.y + 12;
+    if (top + h > vh - 12) top = Math.max(12, m.y - h - 12);
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+  }
+
+  async function handleProfileMenu(act) {
+    const m = state.menu;
+    if (!m) return;
+    const list = state.profiles && state.profiles.profiles ? state.profiles.profiles : [];
+    const p = list[m.index];
+    if (!p) { closeProfileMenu(); return; }
+    const idx = m.index;
+    if (act === 'edit') { closeProfileMenu(); openProfileEditModal(idx); return; }
+    if (act === 'extend') { closeProfileMenu(); openResources(p.name); return; }
+    if (act === 'sync') { closeProfileMenu(); handleProfileAction('refresh', idx); return; }
+    if (act === 'delete') { closeProfileMenu(); handleProfileAction('delete', idx); return; }
+    if (act === 'activate') { closeProfileMenu(); handleProfileAction('activate', idx); return; }
+    if (act === 'yaml') { closeProfileMenu(); openEditModal(p.name); return; }
+    if (act === 'copy') { closeProfileMenu(); copyText(p.source_url || ''); return; }
+    if (act === 'info') { closeProfileMenu(); openProfileInfoModal(idx); return; }
+  }
+
+  function copyText(text) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text)
+        .then(() => toast('已复制订阅链接'))
+        .catch(() => fallbackCopy(text));
+      return;
+    }
+    fallbackCopy(text);
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      toast(ok ? '已复制订阅链接' : '复制失败');
+    } catch (e) {
+      toast('复制失败');
+    }
+  }
+
+  function openProfileEditModal(index) {
+    const list = state.profiles && state.profiles.profiles ? state.profiles.profiles : [];
+    const p = list[index];
+    if (!p) return;
+    openModal('编辑配置',
+      '<div class="field"><label class="field-label">配置名称</label>' +
+      '<input class="input" id="peName" spellcheck="false" placeholder="配置名称"></div>' +
+      '<div class="field"><label class="field-label">订阅链接（URL，留空表示手动配置）</label>' +
+      '<input class="input" id="peUrl" spellcheck="false" placeholder="https://example.com/subscription"></div>' +
+      '<div class="field"><label class="field-label">YAML 内容</label>' +
+      '<button class="btn block" id="peYaml">' + svg('code') + '编辑 YAML 内容</button></div>' +
+      '<div class="modal-actions"><button class="btn" id="peCancel">取消</button>' +
+      '<button class="btn primary" id="peSave">保存</button></div>'
+    );
+    $('#peName').value = p.name || '';
+    $('#peUrl').value = p.source_url || '';
+    $('#peCancel').addEventListener('click', closeModal);
+    $('#peYaml').addEventListener('click', () => { closeModal(); openEditModal(p.name); });
+    $('#peSave').addEventListener('click', async () => {
+      const name = $('#peName').value.trim();
+      const url = $('#peUrl').value.trim();
+      if (!name) { toast('配置名称不能为空'); return; }
+      const payload = {};
+      if (name !== p.name) payload.name = name;
+      if (url !== (p.source_url || '')) payload.source_url = url;
+      if (!Object.keys(payload).length) { closeModal(); return; }
+      const btn = $('#peSave');
+      btn.disabled = true;
+      btn.textContent = '保存中…';
+      try {
+        const out = await api('/api/profiles/' + encodeURIComponent(p.name), {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        closeModal();
+        toast(out && out.restarted ? '已保存并重启内核' : '已保存');
+        await loadProfiles();
+        await refreshOverview();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = '保存';
+      }
+    });
+  }
+
+  function openProfileInfoModal(index) {
+    const list = state.profiles && state.profiles.profiles ? state.profiles.profiles : [];
+    const p = list[index];
+    if (!p) return;
+    const rows = [
+      ['配置名称', p.name],
+      ['状态', p.active ? '使用中' : '未启用'],
+      ['大小', fmtBytes(p.size)],
+      ['更新时间', p.updated_at || '—'],
+      ['订阅链接', p.source_url || '手动配置'],
+    ];
+    let html = '<div class="tool-list">';
+    rows.forEach((r) => {
+      html += '<div class="tool-row"><span class="k">' + esc(r[0]) + '</span>' +
+        '<span class="v" style="word-break:break-all;text-align:right">' + esc(r[1]) + '</span></div>';
+    });
+    html += '</div><div class="modal-actions"><button class="btn" id="piOk">关闭</button></div>';
+    openModal('配置详情', html);
+    $('#piOk').addEventListener('click', closeModal);
+  }
+
   const TOOL_TABS = [
     { id: 'connections', label: '连接' },
     { id: 'rules', label: '规则' },
@@ -956,6 +1205,7 @@
   }
 
   function go(tab) {
+    closeProfileMenu();
     state.tab = tab;
     state.subpage = null;
     window.scrollTo(0, 0);
@@ -977,8 +1227,32 @@
 
   document.addEventListener('click', async (ev) => {
     const target = ev.target;
+    if (suppressClick) {
+      suppressClick = false;
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
+
+    if (target && target.id === 'ctxMask') { closeProfileMenu(); return; }
+
+    const pmenuBtn = target.closest('[data-pmenu]');
+    if (pmenuBtn) {
+      const act = pmenuBtn.dataset.pmenu;
+      if (act === 'more') {
+        if (state.menu) { state.menu.view = 'more'; renderProfileMenu(); }
+        return;
+      }
+      if (act === 'back') {
+        if (state.menu) { state.menu.view = 'main'; renderProfileMenu(); }
+        return;
+      }
+      handleProfileMenu(act);
+      return;
+    }
+
     const tabBtn = target.closest('[data-tab]');
-    if (tabBtn) { go(tabBtn.dataset.tab); return; }
+    if (tabBtn) { closeProfileMenu(); go(tabBtn.dataset.tab); return; }
 
     const headBtn = target.closest('[data-head]');
     if (headBtn) {
@@ -1113,8 +1387,10 @@
     }
   });
 
-  async function openResources() {
+  async function openResources(profile) {
+    closeProfileMenu();
     state.subpage = 'resources';
+    state.resProfile = profile || '';
     state.resources = null;
     window.scrollTo(0, 0);
     render();
@@ -1123,10 +1399,11 @@
 
   async function loadResources() {
     try {
-      const data = await api('/api/resources');
+      const q = state.resProfile ? '?profile=' + encodeURIComponent(state.resProfile) : '';
+      const data = await api('/api/resources' + q);
       state.resources = data.resources || {};
-      state.resProfile = data.profile || '';
-      if (state.subpage) renderSubpage();
+      if (data.profile) state.resProfile = data.profile;
+      if (state.subpage) { renderHeader(); renderSubpage(); }
     } catch (e) {
       toast(e.message);
       state.subpage = null;
@@ -1557,8 +1834,12 @@
       if (ev.target && ev.target.id === 'modal') closeModal();
     });
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') closeModal();
+      if (ev.key === 'Escape') { closeProfileMenu(); closeModal(); }
     });
+    window.addEventListener('scroll', () => {
+      if (state.menu && Date.now() - state.menu.at > 150) closeProfileMenu();
+    }, true);
+    window.addEventListener('resize', () => { closeProfileMenu(); });
     go('home');
     let ticks = 0;
     setInterval(() => {

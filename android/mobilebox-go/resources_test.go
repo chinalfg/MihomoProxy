@@ -140,6 +140,115 @@ func TestResourcesScriptTimeout(t *testing.T) {
 	}
 }
 
+func patchProfile(t *testing.T, base, name string, payload map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPatch, base+"/api/profiles/"+name, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PATCH profile: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestProfileUpdateRenameAndURL(t *testing.T) {
+	st.mu.Lock()
+	st.initialized = false
+	st.mu.Unlock()
+	if err := Init(t.TempDir()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	base := "http://127.0.0.1:" + itoa(Port())
+
+	// Give the active seed profile a resource overlay so we can verify it moves.
+	res := ProfileResources{}
+	res.AddedRules = []AddedRule{{Type: "DOMAIN-SUFFIX", Value: "keep.example", Target: "REJECT", Position: "prepend"}}
+	if status := putResources(t, base, seedName, res); status != 200 {
+		t.Fatalf("seed resources: %d", status)
+	}
+
+	// Import a second (inactive) profile.
+	impBody, _ := json.Marshal(map[string]any{"name": "second", "content": "mixed-port: 7892\n"})
+	impResp, err := http.Post(base+"/api/profiles/import", "application/json", bytes.NewReader(impBody))
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	impResp.Body.Close()
+
+	// Rename the active profile and set a subscription URL.
+	status, out := patchProfile(t, base, seedName, map[string]any{"name": "改名配置", "source_url": "https://example.com/sub"})
+	if status != 200 || out["name"] != "改名配置" || out["active"] != true {
+		t.Fatalf("rename active: status=%d out=%v", status, out)
+	}
+
+	list := getJSON(t, base+"/api/profiles")
+	if list["active"] != "改名配置" {
+		t.Fatalf("active not updated: %v", list["active"])
+	}
+	var found map[string]any
+	for _, raw := range list["profiles"].([]any) {
+		item := raw.(map[string]any)
+		if item["name"] == "改名配置" {
+			found = item
+		}
+		if item["name"] == seedName {
+			t.Fatalf("old profile name still listed")
+		}
+	}
+	if found == nil || found["source_url"] != "https://example.com/sub" || found["active"] != true {
+		t.Fatalf("renamed profile metadata wrong: %v", found)
+	}
+
+	// Resources and composed active config must follow the new name.
+	resOut := getJSON(t, base+"/api/resources?profile="+"改名配置")
+	resMap, _ := resOut["resources"].(map[string]any)
+	rules := asSlice(resMap["added_rules"])
+	if len(rules) != 1 {
+		t.Fatalf("resources not migrated: %v", resOut)
+	}
+	rawActive, err := os.ReadFile(st.activePath)
+	if err != nil || !strings.Contains(string(rawActive), "keep.example") {
+		t.Fatalf("active config lost resource overlay: %v", err)
+	}
+	if rules := loadProfileResources(seedName).AddedRules; len(rules) != 0 {
+		t.Fatalf("old resource key remained")
+	}
+
+	// Invalid updates are rejected.
+	if s, _ := patchProfile(t, base, "改名配置", map[string]any{"name": ""}); s != 400 {
+		t.Fatalf("empty name should be 400, got %d", s)
+	}
+	if s, _ := patchProfile(t, base, "改名配置", map[string]any{"name": "second"}); s != 400 {
+		t.Fatalf("duplicate name should be 400, got %d", s)
+	}
+	if s, _ := patchProfile(t, base, "missing", map[string]any{"name": "x"}); s != 400 {
+		t.Fatalf("missing profile should be 400, got %d", s)
+	}
+
+	// Clearing URL alone keeps the name and drops stale subscription data.
+	status, out = patchProfile(t, base, "改名配置", map[string]any{"source_url": ""})
+	if status != 200 || out["name"] != "改名配置" {
+		t.Fatalf("clear url: status=%d out=%v", status, out)
+	}
+
+	// Renaming an inactive profile keeps the active one untouched.
+	status, out = patchProfile(t, base, "second", map[string]any{"name": "second-renamed"})
+	if status != 200 || out["name"] != "second-renamed" || out["active"] != false {
+		t.Fatalf("rename inactive: status=%d out=%v", status, out)
+	}
+	list = getJSON(t, base+"/api/profiles")
+	if list["active"] != "改名配置" {
+		t.Fatalf("active changed unexpectedly: %v", list["active"])
+	}
+}
+
 func putResources(t *testing.T, base, profile string, res ProfileResources) int {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"profile": profile, "resources": res})

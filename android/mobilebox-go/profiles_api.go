@@ -125,6 +125,21 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+	case action == "" && r.Method == http.MethodPatch:
+		var body struct {
+			Name      *string `json:"name"`
+			SourceURL *string `json:"source_url"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		out, err := s.updateProfile(name, body.Name, body.SourceURL)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, out)
 	case action == "activate" && r.Method == http.MethodPost:
 		if err := s.activateProfile(name); err != nil {
 			writeErr(w, 404, err.Error())
@@ -144,6 +159,78 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, 404, "Not Found")
 	}
+}
+
+// updateProfile renames a profile and/or updates its subscription URL. Renaming
+// carries over metadata, per-profile resources and the active selection.
+func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (map[string]any, error) {
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, errors.New("配置不存在")
+	}
+	finalName := name
+	renamed := false
+	if newNamePtr != nil {
+		candidate := strings.TrimSpace(*newNamePtr)
+		if candidate == "" {
+			return nil, errors.New("配置名称不能为空")
+		}
+		target, targetPath, err := s.profilePath(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if target != name {
+			if _, err := os.Stat(targetPath); err == nil {
+				return nil, errors.New("已存在同名配置")
+			}
+			if err := os.Rename(path, targetPath); err != nil {
+				return nil, fmt.Errorf("重命名失败: %v", err)
+			}
+			s.mu.Lock()
+			entry := s.meta[name]
+			if entry == nil {
+				entry = map[string]any{}
+			}
+			s.meta[target] = entry
+			delete(s.meta, name)
+			wasActive := s.activeName() == name
+			if wasActive {
+				s.profileState["active"] = target
+				s.saveState()
+			}
+			s.saveMeta()
+			s.mu.Unlock()
+			renameProfileResources(name, target)
+			finalName = target
+			renamed = wasActive
+		}
+	}
+	if urlPtr != nil {
+		url := strings.TrimSpace(*urlPtr)
+		s.mu.Lock()
+		entry := s.meta[finalName]
+		if entry == nil {
+			entry = map[string]any{}
+			s.meta[finalName] = entry
+		}
+		prev, _ := entry["source_url"].(string)
+		if url != prev {
+			entry["source_url"] = url
+			// A new URL means a new subscription source; drop stale quota headers.
+			delete(entry, "subscription")
+		}
+		s.saveMeta()
+		s.mu.Unlock()
+	}
+	active := s.activeName() == finalName
+	restarted := false
+	if active && renamed {
+		restarted, _ = s.recomposeActive(finalName)
+	}
+	return map[string]any{"ok": true, "name": finalName, "active": active, "restarted": restarted}, nil
 }
 
 func (s *appState) removeProfile(rawName string) error {
