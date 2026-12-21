@@ -453,3 +453,6 @@ body { background: var(--bg-glow), var(--bg); background-attachment: fixed; }
   font-size: 11.5px; color: var(--muted); text-align: right;
   font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.5;
 }
+
+.home-conns-head { cursor: pointer; }
+.home-conns-head:active { opacity: .6; }

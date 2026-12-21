@@ -61,6 +61,7 @@
     latency: {},
     profiles: null,
     toolsTab: 'rules',
+    homeConnsOpen: localStorage.getItem('mihomo-home-conns-open') !== '0',
     tools: { connections: null, rules: null },
     logs: [],
     logsLoaded: false,
@@ -249,11 +250,11 @@
         '</section>' +
 
         '<section class="card">' +
-          '<div class="card-head"><h2 class="card-title">实时会话</h2>' +
-          '<button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>' +
+          '<div class="card-head home-conns-head" id="homeConnsHead"><h2 class="card-title">实时会话 <span class="conn-caret" id="homeConnsCaret">' + (state.homeConnsOpen ? '▾' : '▸') + '</span></h2>' +
+          (state.homeConnsOpen ? '<button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button>' : '') + '</div>' +
           '<div class="session-big"><span class="num" id="tileConns">0</span><span class="unit">个活动连接</span></div>' +
           '<div class="card-note" id="sessionNote">当前配置：—</div>' +
-          '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
+          (state.homeConnsOpen ? '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' : '') +
         '</section>' +
       '</div>';
   }
@@ -1545,6 +1546,13 @@
     }
 
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
+
+    if (target.closest('#homeConnsHead') && !target.closest('#homeConnsAll')) {
+      state.homeConnsOpen = !state.homeConnsOpen;
+      try { localStorage.setItem('mihomo-home-conns-open', state.homeConnsOpen ? '1' : '0'); } catch (e) { /* ignore */ }
+      render();
+      return;
+    }
 
     if (target.closest('#homeConnsAll')) {
       state.homeConnsAll = !state.homeConnsAll;
