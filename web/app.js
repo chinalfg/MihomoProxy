@@ -1067,7 +1067,7 @@
   }
 
   const TOOL_TABS = [
-    { id: 'connections', label: '连接' },
+    { id: 'connections', label: '实时会话' },
     { id: 'rules', label: '规则' },
     { id: 'logs', label: '日志' },
     { id: 'settings', label: '设置' },
@@ -1108,7 +1108,7 @@
       box.innerHTML = html;
       const closeAll = el('closeAllConns');
       if (closeAll) closeAll.addEventListener('click', async () => {
-        try { await api('/api/mihomo/connections', { method: 'DELETE' }); toast('已关闭全部连接'); await loadToolsData(); }
+        try { await api('/api/mihomo/connections', { method: 'DELETE' }); toast('已关闭全部会话'); await loadToolsData(); }
         catch (e) { toast(e.message); }
       });
     } else if (state.toolsTab === 'rules') {
