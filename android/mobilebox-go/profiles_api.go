@@ -97,9 +97,13 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (
 	s.saveMeta()
 	if s.activeName() == "" {
 		if raw, err := os.ReadFile(path); err == nil {
-			_ = os.WriteFile(s.activePath, raw, 0o600)
+			merged, warnings := composeConfig(name, raw)
+			_ = os.WriteFile(s.activePath, merged, 0o600)
 			s.profileState["active"] = name
 			s.saveState()
+			for _, wmsg := range warnings {
+				s.appendLog("warning", wmsg)
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -157,6 +161,7 @@ func (s *appState) removeProfile(rawName string) error {
 	}
 	_ = os.Remove(path)
 	delete(s.meta, name)
+	forgetProfileResources(name)
 	s.saveMeta()
 	return nil
 }
@@ -173,13 +178,17 @@ func (s *appState) activateProfile(rawName string) error {
 	if err := validateYAML(string(raw)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.activePath, raw, 0o600); err != nil {
+	merged, warnings := composeConfig(name, raw)
+	if err := os.WriteFile(s.activePath, merged, 0o600); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.profileState["active"] = name
 	s.saveState()
 	s.mu.Unlock()
+	for _, wmsg := range warnings {
+		s.appendLog("warning", wmsg)
+	}
 	s.triggerRestart()
 	return nil
 }
@@ -221,8 +230,12 @@ func (s *appState) refreshProfile(rawName string) error {
 	active := s.activeName() == name
 	s.mu.Unlock()
 	if active {
-		if err := os.WriteFile(s.activePath, []byte(content), 0o600); err != nil {
+		merged, warnings := composeConfig(name, []byte(content))
+		if err := os.WriteFile(s.activePath, merged, 0o600); err != nil {
 			return err
+		}
+		for _, wmsg := range warnings {
+			s.appendLog("warning", wmsg)
 		}
 		s.triggerRestart()
 	}
@@ -270,7 +283,11 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 	}
 	restarted := false
 	if s.activeName() == name {
-		if err := os.WriteFile(s.activePath, []byte(body.Content), 0o600); err == nil {
+		merged, warnings := composeConfig(name, []byte(body.Content))
+		for _, wmsg := range warnings {
+			s.appendLog("warning", wmsg)
+		}
+		if err := os.WriteFile(s.activePath, merged, 0o600); err == nil {
 			restarted = s.triggerRestart()
 		}
 	}

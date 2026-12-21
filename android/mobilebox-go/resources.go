@@ -1,0 +1,797 @@
+package mobilebox
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dop251/goja"
+	"gopkg.in/yaml.v3"
+)
+
+// ---------------------------------------------------------------- models
+
+type AddedRule struct {
+	Type      string `json:"type"`
+	Value     string `json:"value"`
+	Target    string `json:"target"`
+	NoResolve bool   `json:"no_resolve"`
+	Position  string `json:"position"` // prepend | append
+}
+
+type ScriptItem struct {
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Content string `json:"content"`
+}
+
+type RuleProviderItem struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`     // http | file | inline
+	Behavior string   `json:"behavior"` // classical | domain | ipcidr
+	Format   string   `json:"format"`   // yaml | text | mrs
+	URL      string   `json:"url"`
+	Path     string   `json:"path"`
+	Interval int      `json:"interval"`
+	Payload  []string `json:"payload"`
+}
+
+type FilterItem struct {
+	Label string `json:"label"`
+	Regex string `json:"regex"`
+}
+
+type IconItem struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+type IconSet struct {
+	Name  string     `json:"name"`
+	URL   string     `json:"url"`
+	Icons []IconItem `json:"icons"`
+}
+
+type ProfileResources struct {
+	AddedRules    []AddedRule        `json:"added_rules"`
+	Scripts       []ScriptItem       `json:"scripts"`
+	Proxies       string             `json:"proxies"`
+	ProxyGroups   string             `json:"proxy_groups"`
+	RuleProviders []RuleProviderItem `json:"rule_providers"`
+	Filters       []FilterItem       `json:"filters"`
+	IconSets      []IconSet          `json:"icon_sets"`
+}
+
+func (r ProfileResources) isEmpty() bool {
+	return len(r.AddedRules) == 0 && len(r.Scripts) == 0 &&
+		strings.TrimSpace(r.Proxies) == "" && strings.TrimSpace(r.ProxyGroups) == "" &&
+		len(r.RuleProviders) == 0 && len(r.Filters) == 0 && len(r.IconSets) == 0
+}
+
+// normalized makes sure every list encodes as [] instead of null.
+func (r ProfileResources) normalized() ProfileResources {
+	out := r
+	if out.AddedRules == nil {
+		out.AddedRules = []AddedRule{}
+	}
+	if out.Scripts == nil {
+		out.Scripts = []ScriptItem{}
+	}
+	if out.RuleProviders == nil {
+		out.RuleProviders = []RuleProviderItem{}
+	}
+	if out.Filters == nil {
+		out.Filters = []FilterItem{}
+	}
+	if out.IconSets == nil {
+		out.IconSets = []IconSet{}
+	}
+	for i := range out.IconSets {
+		if out.IconSets[i].Icons == nil {
+			out.IconSets[i].Icons = []IconItem{}
+		}
+	}
+	return out
+}
+
+type resourcesFile struct {
+	Version  int                         `json:"version"`
+	Profiles map[string]ProfileResources `json:"profiles"`
+}
+
+// ---------------------------------------------------------------- persistence
+
+var (
+	resMu   sync.Mutex
+	resPath string
+	resData = resourcesFile{Version: 1, Profiles: map[string]ProfileResources{}}
+)
+
+func initResources(configDir string) {
+	resMu.Lock()
+	defer resMu.Unlock()
+	resPath = filepath.Join(configDir, "resources.json")
+	resData = resourcesFile{Version: 1, Profiles: map[string]ProfileResources{}}
+	raw, err := os.ReadFile(resPath)
+	if err != nil {
+		return
+	}
+	var loaded resourcesFile
+	if json.Unmarshal(raw, &loaded) != nil {
+		return
+	}
+	if loaded.Profiles == nil {
+		loaded.Profiles = map[string]ProfileResources{}
+	}
+	if loaded.Version == 0 {
+		loaded.Version = 1
+	}
+	resData = loaded
+}
+
+func loadProfileResources(name string) ProfileResources {
+	resMu.Lock()
+	defer resMu.Unlock()
+	return resData.Profiles[name]
+}
+
+func saveProfileResources(name string, res ProfileResources) error {
+	resMu.Lock()
+	defer resMu.Unlock()
+	if resPath == "" {
+		return errors.New("资源存储尚未初始化")
+	}
+	if resData.Profiles == nil {
+		resData.Profiles = map[string]ProfileResources{}
+	}
+	if res.isEmpty() {
+		delete(resData.Profiles, name)
+	} else {
+		resData.Profiles[name] = res
+	}
+	raw, err := json.MarshalIndent(resData, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(resPath, raw, 0o600)
+}
+
+func forgetProfileResources(name string) {
+	resMu.Lock()
+	defer resMu.Unlock()
+	if _, ok := resData.Profiles[name]; !ok {
+		return
+	}
+	delete(resData.Profiles, name)
+	if resPath == "" {
+		return
+	}
+	if raw, err := json.MarshalIndent(resData, "", "  "); err == nil {
+		_ = os.WriteFile(resPath, raw, 0o600)
+	}
+}
+
+// ---------------------------------------------------------------- validation
+
+func normalizeResources(in ProfileResources) ProfileResources {
+	out := ProfileResources{
+		Proxies:     strings.TrimSpace(in.Proxies),
+		ProxyGroups: strings.TrimSpace(in.ProxyGroups),
+	}
+	for _, r := range in.AddedRules {
+		r.Type = strings.ToUpper(strings.TrimSpace(r.Type))
+		r.Value = strings.TrimSpace(r.Value)
+		r.Target = strings.TrimSpace(r.Target)
+		if r.Position == "" {
+			r.Position = "prepend"
+		}
+		r.Position = strings.ToLower(strings.TrimSpace(r.Position))
+		out.AddedRules = append(out.AddedRules, r)
+	}
+	for _, sc := range in.Scripts {
+		sc.Name = strings.TrimSpace(sc.Name)
+		out.Scripts = append(out.Scripts, sc)
+	}
+	for _, rp := range in.RuleProviders {
+		rp.Name = strings.TrimSpace(rp.Name)
+		rp.Type = strings.ToLower(strings.TrimSpace(rp.Type))
+		rp.Behavior = strings.ToLower(strings.TrimSpace(rp.Behavior))
+		rp.Format = strings.ToLower(strings.TrimSpace(rp.Format))
+		rp.URL = strings.TrimSpace(rp.URL)
+		rp.Path = strings.TrimSpace(rp.Path)
+		if rp.Type == "" {
+			rp.Type = "http"
+		}
+		if rp.Behavior == "" {
+			rp.Behavior = "classical"
+		}
+		if rp.Format == "" {
+			rp.Format = "yaml"
+		}
+		out.RuleProviders = append(out.RuleProviders, rp)
+	}
+	for _, f := range in.Filters {
+		f.Label = strings.TrimSpace(f.Label)
+		f.Regex = strings.TrimSpace(f.Regex)
+		out.Filters = append(out.Filters, f)
+	}
+	for _, is := range in.IconSets {
+		is.Name = strings.TrimSpace(is.Name)
+		is.URL = strings.TrimSpace(is.URL)
+		icons := make([]IconItem, 0, len(is.Icons))
+		for _, ic := range is.Icons {
+			ic.Name = strings.TrimSpace(ic.Name)
+			ic.URL = strings.TrimSpace(ic.URL)
+			icons = append(icons, ic)
+		}
+		is.Icons = icons
+		out.IconSets = append(out.IconSets, is)
+	}
+	return out.normalized()
+}
+
+func validateResources(res ProfileResources) error {
+	for i, r := range res.AddedRules {
+		if r.Type == "" || r.Value == "" || r.Target == "" {
+			return fmt.Errorf("第 %d 条附加规则缺少类型、内容或目标", i+1)
+		}
+		if r.Position != "prepend" && r.Position != "append" {
+			return fmt.Errorf("第 %d 条附加规则的位置只能是前置或后置", i+1)
+		}
+		if strings.ContainsAny(r.Type+r.Value+r.Target, ",\n") {
+			return fmt.Errorf("第 %d 条附加规则不能包含逗号或换行", i+1)
+		}
+	}
+	if res.Proxies != "" {
+		if _, err := parseYAMLItems("proxies", res.Proxies); err != nil {
+			return fmt.Errorf("自定义代理: %v", err)
+		}
+	}
+	if res.ProxyGroups != "" {
+		if _, err := parseYAMLItems("proxy-groups", res.ProxyGroups); err != nil {
+			return fmt.Errorf("自定义代理组: %v", err)
+		}
+	}
+	seen := map[string]bool{}
+	for i, rp := range res.RuleProviders {
+		if rp.Name == "" {
+			return fmt.Errorf("第 %d 个规则集缺少名称", i+1)
+		}
+		if strings.ContainsAny(rp.Name, ",\n") {
+			return fmt.Errorf("规则集名称「%s」不能包含逗号或换行", rp.Name)
+		}
+		if seen[rp.Name] {
+			return fmt.Errorf("规则集名称「%s」重复", rp.Name)
+		}
+		seen[rp.Name] = true
+		switch rp.Type {
+		case "http":
+			if rp.URL == "" {
+				return fmt.Errorf("规则集「%s」缺少 URL", rp.Name)
+			}
+		case "file":
+			if rp.Path == "" {
+				return fmt.Errorf("规则集「%s」缺少文件路径", rp.Name)
+			}
+		case "inline":
+			if len(rp.Payload) == 0 {
+				return fmt.Errorf("规则集「%s」缺少内联内容", rp.Name)
+			}
+		default:
+			return fmt.Errorf("规则集「%s」的类型只支持 http / file / inline", rp.Name)
+		}
+		switch rp.Behavior {
+		case "classical", "domain", "ipcidr":
+		default:
+			return fmt.Errorf("规则集「%s」的 behavior 只支持 classical / domain / ipcidr", rp.Name)
+		}
+		switch rp.Format {
+		case "yaml", "text", "mrs":
+		default:
+			return fmt.Errorf("规则集「%s」的格式只支持 yaml / text / mrs", rp.Name)
+		}
+	}
+	for i, f := range res.Filters {
+		if f.Label == "" || f.Regex == "" {
+			return fmt.Errorf("第 %d 个筛选项缺少名称或正则表达式", i+1)
+		}
+	}
+	for i, is := range res.IconSets {
+		if is.Name == "" {
+			return fmt.Errorf("第 %d 个图标集缺少名称", i+1)
+		}
+		if len(is.Icons) == 0 {
+			return fmt.Errorf("图标集「%s」没有可用图标", is.Name)
+		}
+		for j, ic := range is.Icons {
+			if ic.Name == "" || ic.URL == "" {
+				return fmt.Errorf("图标集「%s」第 %d 个图标缺少名称或地址", is.Name, j+1)
+			}
+		}
+	}
+	for i, sc := range res.Scripts {
+		if sc.Name == "" {
+			return fmt.Errorf("第 %d 个脚本缺少名称", i+1)
+		}
+		if strings.TrimSpace(sc.Content) == "" {
+			return fmt.Errorf("脚本「%s」内容为空", sc.Name)
+		}
+		if err := checkScript(sc.Content); err != nil {
+			return fmt.Errorf("脚本「%s」: %v", sc.Name, err)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- yaml merge
+
+// parseYAMLItems parses either a bare YAML list or a mapping that carries the
+// items under key (for example `proxies:`).
+func parseYAMLItems(key, text string) ([]any, error) {
+	var doc any
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, fmt.Errorf("YAML 解析失败: %v", err)
+	}
+	switch v := doc.(type) {
+	case nil:
+		return nil, nil
+	case []any:
+		return validateNamedItems(v)
+	case map[string]any:
+		raw, ok := v[key]
+		if !ok {
+			return nil, fmt.Errorf("需要直接写列表，或以 %s: 开头", key)
+		}
+		list, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%s 必须是列表", key)
+		}
+		return validateNamedItems(list)
+	default:
+		return nil, errors.New("需要是列表形式")
+	}
+}
+
+func validateNamedItems(items []any) ([]any, error) {
+	out := make([]any, 0, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("第 %d 项必须是键值映射", i+1)
+		}
+		name, ok := m["name"].(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("第 %d 项缺少 name", i+1)
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func itemName(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	name, _ := m["name"].(string)
+	return name
+}
+
+func mergeNamedItems(existing any, items []any) []any {
+	var merged []any
+	if list, ok := existing.([]any); ok {
+		merged = append(merged, list...)
+	}
+	for _, item := range items {
+		name := itemName(item)
+		replaced := false
+		for i := range merged {
+			if itemName(merged[i]) == name {
+				merged[i] = item
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			merged = append(merged, item)
+		}
+	}
+	return merged
+}
+
+func ruleSupportsNoResolve(ruleType string) bool {
+	switch ruleType {
+	case "IP-CIDR", "IP-CIDR6", "IP-ASN", "GEOIP", "RULE-SET":
+		return true
+	}
+	return false
+}
+
+func defaultRuleProviderPath(name, format string) string {
+	ext := "yaml"
+	switch format {
+	case "mrs":
+		ext = "mrs"
+	case "text":
+		ext = "txt"
+	}
+	return "./ruleset/" + name + "." + ext
+}
+
+// composeConfig merges the profile resources on top of the raw profile YAML.
+// It returns the merged YAML and human readable warnings for scripts that
+// failed to run.
+func composeConfig(profileName string, raw []byte) ([]byte, []string) {
+	res := loadProfileResources(profileName)
+	if res.isEmpty() {
+		return raw, nil
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return raw, []string{"配置不是有效的 YAML，跳过配置资源: " + err.Error()}
+	}
+	if doc == nil {
+		return raw, []string{"配置根节点不是键值映射，跳过配置资源"}
+	}
+	warnings := []string{}
+
+	if len(res.RuleProviders) > 0 {
+		providers, _ := doc["rule-providers"].(map[string]any)
+		if providers == nil {
+			providers = map[string]any{}
+		}
+		for _, rp := range res.RuleProviders {
+			def := map[string]any{
+				"type":     rp.Type,
+				"behavior": rp.Behavior,
+			}
+			switch rp.Type {
+			case "http":
+				def["format"] = rp.Format
+				def["url"] = rp.URL
+				path := rp.Path
+				if path == "" {
+					path = defaultRuleProviderPath(rp.Name, rp.Format)
+				}
+				def["path"] = path
+				if rp.Interval > 0 {
+					def["interval"] = rp.Interval
+				}
+			case "file":
+				def["format"] = rp.Format
+				def["path"] = rp.Path
+			case "inline":
+				payload := make([]any, 0, len(rp.Payload))
+				for _, line := range rp.Payload {
+					payload = append(payload, line)
+				}
+				def["payload"] = payload
+			}
+			providers[rp.Name] = def
+		}
+		doc["rule-providers"] = providers
+	}
+
+	if res.Proxies != "" {
+		items, err := parseYAMLItems("proxies", res.Proxies)
+		if err != nil {
+			warnings = append(warnings, "自定义代理解析失败: "+err.Error())
+		} else if len(items) > 0 {
+			doc["proxies"] = mergeNamedItems(doc["proxies"], items)
+		}
+	}
+
+	if res.ProxyGroups != "" {
+		items, err := parseYAMLItems("proxy-groups", res.ProxyGroups)
+		if err != nil {
+			warnings = append(warnings, "自定义代理组解析失败: "+err.Error())
+		} else if len(items) > 0 {
+			doc["proxy-groups"] = mergeNamedItems(doc["proxy-groups"], items)
+		}
+	}
+
+	if len(res.AddedRules) > 0 {
+		prepend := make([]any, 0)
+		appendRules := make([]any, 0)
+		for _, r := range res.AddedRules {
+			line := r.Type + "," + r.Value + "," + r.Target
+			if r.NoResolve && ruleSupportsNoResolve(r.Type) {
+				line += ",no-resolve"
+			}
+			if r.Position == "append" {
+				appendRules = append(appendRules, line)
+			} else {
+				prepend = append(prepend, line)
+			}
+		}
+		existing, _ := doc["rules"].([]any)
+		merged := make([]any, 0, len(prepend)+len(existing)+len(appendRules))
+		merged = append(merged, prepend...)
+		merged = append(merged, existing...)
+		merged = append(merged, appendRules...)
+		doc["rules"] = merged
+	}
+
+	for i, sc := range res.Scripts {
+		if !sc.Enabled || strings.TrimSpace(sc.Content) == "" {
+			continue
+		}
+		label := sc.Name
+		if label == "" {
+			label = fmt.Sprintf("脚本 %d", i+1)
+		}
+		out, err := runJSConfig(sc.Content, doc)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("脚本「%s」执行失败: %v", label, err))
+			continue
+		}
+		doc = out
+	}
+
+	mergedYAML, err := yaml.Marshal(doc)
+	if err != nil {
+		return raw, append(warnings, "合并后的配置无法序列化: "+err.Error())
+	}
+	return mergedYAML, warnings
+}
+
+// ---------------------------------------------------------------- js scripts
+
+func checkScript(src string) error {
+	vm := goja.New()
+	if _, err := vm.RunString(src); err != nil {
+		return err
+	}
+	mainVal := vm.Get("main")
+	if mainVal == nil || goja.IsUndefined(mainVal) || goja.IsNull(mainVal) {
+		return errors.New("脚本需要定义 main(config) 函数")
+	}
+	if _, ok := goja.AssertFunction(mainVal); !ok {
+		return errors.New("main 必须是函数，例如 function main(config) { return config }")
+	}
+	return nil
+}
+
+func runJSConfig(src string, cfg map[string]any) (map[string]any, error) {
+	vm := goja.New()
+	if _, err := vm.RunString(src); err != nil {
+		return nil, err
+	}
+	mainFn, ok := goja.AssertFunction(vm.Get("main"))
+	if !ok {
+		return nil, errors.New("脚本需要定义 main(config) 函数")
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	input, err := vm.RunString("(" + string(data) + ")")
+	if err != nil {
+		return nil, err
+	}
+	timer := time.AfterFunc(5*time.Second, func() { vm.Interrupt("脚本执行超时") })
+	defer timer.Stop()
+	result, err := mainFn(goja.Undefined(), input)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil || goja.IsUndefined(result) || goja.IsNull(result) {
+		return nil, errors.New("main(config) 需要返回配置对象")
+	}
+	outRaw, err := json.Marshal(result.Export())
+	if err != nil {
+		return nil, errors.New("main(config) 返回值无法序列化")
+	}
+	var out map[string]any
+	if err := json.Unmarshal(outRaw, &out); err != nil {
+		return nil, errors.New("main(config) 需要返回配置对象")
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------- http handlers
+
+func (s *appState) recomposeActive(name string) (bool, []string) {
+	_, path, err := s.profilePath(name)
+	if err != nil {
+		return false, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, []string{"读取配置失败: " + err.Error()}
+	}
+	merged, warnings := composeConfig(name, raw)
+	if err := os.WriteFile(s.activePath, merged, 0o600); err != nil {
+		return false, append(warnings, "写入生效配置失败: "+err.Error())
+	}
+	for _, warning := range warnings {
+		s.appendLog("warning", warning)
+	}
+	return s.triggerRestart(), warnings
+}
+
+func (s *appState) handleResources(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		name := strings.TrimSpace(r.URL.Query().Get("profile"))
+		if name == "" {
+			name = s.activeName()
+		}
+		name = strings.TrimSuffix(name, ".yaml")
+		writeJSON(w, 200, map[string]any{
+			"profile":   name,
+			"active":    s.activeName(),
+			"resources": loadProfileResources(name).normalized(),
+		})
+	case http.MethodPut:
+		var body struct {
+			Profile   string           `json:"profile"`
+			Resources ProfileResources `json:"resources"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		name := strings.TrimSpace(body.Profile)
+		if name == "" {
+			name = s.activeName()
+		}
+		if name == "" {
+			writeErr(w, 400, "当前没有启用的配置")
+			return
+		}
+		name, path, err := s.profilePath(name)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if _, err := os.Stat(path); err != nil {
+			writeErr(w, 404, "配置不存在")
+			return
+		}
+		res := normalizeResources(body.Resources)
+		if err := validateResources(res); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := saveProfileResources(name, res); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		restarted := false
+		warnings := []string{}
+		if s.activeName() == name {
+			restarted, warnings = s.recomposeActive(name)
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":        true,
+			"profile":   name,
+			"resources": res.normalized(),
+			"restarted": restarted,
+			"warnings":  warnings,
+		})
+	default:
+		writeErr(w, 405, "Method Not Allowed")
+	}
+}
+
+func (s *appState) handleScriptCheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&body); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(body.Content) == "" {
+		writeErr(w, 400, "脚本内容为空")
+		return
+	}
+	if err := checkScript(body.Content); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *appState) handleIconSetFetch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	rawURL := strings.TrimSpace(body.URL)
+	if rawURL == "" {
+		writeErr(w, 400, "请填写图标集地址")
+		return
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		writeErr(w, 400, "图标集地址无效")
+		return
+	}
+	req.Header.Set("User-Agent", "mihomo/1.19")
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("下载图标集失败: %v", err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErr(w, 400, fmt.Sprintf("下载图标集失败: HTTP %d", resp.StatusCode))
+		return
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("读取图标集失败: %v", err))
+		return
+	}
+	fallback := ""
+	if parsed, err := url.Parse(rawURL); err == nil {
+		base := filepath.Base(parsed.Path)
+		base = strings.TrimSuffix(base, filepath.Ext(base))
+		fallback = strings.TrimSpace(base)
+	}
+	iconSet, err := parseIconSetPayload(payload, fallback)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, iconSet)
+}
+
+func parseIconSetPayload(content []byte, fallbackName string) (IconSet, error) {
+	var doc struct {
+		Name  string `json:"name"`
+		Icons []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(content, &doc); err != nil {
+		return IconSet{}, errors.New("图标集格式错误：需要 Quantumult X 图标集 JSON（{\"name\": ..., \"icons\": [{\"name\": ..., \"url\": ...}]}）")
+	}
+	seen := map[string]bool{}
+	icons := make([]IconItem, 0, len(doc.Icons))
+	for _, item := range doc.Icons {
+		link := strings.TrimSpace(item.URL)
+		if link == "" || seen[link] {
+			continue
+		}
+		u, err := url.Parse(link)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			continue
+		}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			base := filepath.Base(u.Path)
+			name = strings.TrimSuffix(base, filepath.Ext(base))
+		}
+		if name == "" {
+			continue
+		}
+		seen[link] = true
+		icons = append(icons, IconItem{Name: name, URL: link})
+	}
+	if len(icons) == 0 {
+		return IconSet{}, errors.New("图标集中没有可用的图标")
+	}
+	name := strings.TrimSpace(doc.Name)
+	if name == "" {
+		name = fallbackName
+	}
+	if name == "" {
+		name = "图标集"
+	}
+	return IconSet{Name: name, Icons: icons}, nil
+}

@@ -65,6 +65,12 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.listProfiles())
 	case path == "/api/profiles/import" && method == http.MethodPost:
 		s.handleImport(w, r)
+	case path == "/api/resources" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleResources(w, r)
+	case path == "/api/resources/script/check" && method == http.MethodPost:
+		s.handleScriptCheck(w, r)
+	case path == "/api/resources/icons/fetch" && method == http.MethodPost:
+		s.handleIconSetFetch(w, r)
 	case strings.HasPrefix(path, "/api/mihomo/"):
 		s.handleMihomoProxy(w, r)
 	case strings.HasPrefix(path, "/api/profiles/"):

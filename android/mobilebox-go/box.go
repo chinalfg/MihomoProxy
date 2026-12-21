@@ -133,6 +133,7 @@ func Init(dataDir string) error {
 	st.webFS = webFS
 
 	st.loadState()
+	initResources(st.configDir)
 	if _, err := os.Stat(st.activePath); os.IsNotExist(err) {
 		if seed, err := embedded.ReadFile("seed.yaml"); err == nil {
 			_ = os.WriteFile(st.activePath, seed, 0o600)

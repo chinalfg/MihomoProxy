@@ -13,7 +13,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.2.5-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.2.6-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -25,14 +25,16 @@
   实时上下行速度与累计流量，国内 / 国外出口 IP 与位置，通用流量配额（进度条、剩余、到期）。
 - **代理**：规则 / 全局 / 直连模式切换，代理组与节点列表，点击切换，节点测速（延迟分色）。
 - **配置**：导入订阅链接或 YAML，启用、更新订阅、在线编辑 YAML、删除；支持 `subscription-userinfo` 流量信息。
+  配置页右上角「配置资源」可添加附加规则、JS 脚本、自定义节点 / 代理组、规则集、筛选标签和图标集，
+  保存后作为覆盖层合并进生效配置（不改写订阅原文）。
 - **工具**：活动连接（可关闭全部）、规则列表、实时日志、内核启停与运行参数。
 
 ## 运行（源码方式）
 
-需要 Python 3.10+。
+需要 Python 3.10+（`quickjs` 为可选依赖，用于执行配置资源里的 JS 脚本）。
 
 ```bash
-pip install fastapi uvicorn requests pyyaml
+pip install fastapi uvicorn requests pyyaml quickjs
 mkdir -p bin
 # 将编译好的 mihomo 可执行文件放到 bin/mihomo
 cp /path/to/mihomo bin/mihomo

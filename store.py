@@ -6,6 +6,7 @@ import requests
 import yaml
 from fastapi import HTTPException
 
+import resources
 from core_ctl import ACTIVE, INDEX, PROF, STATE, core, meta, save_json, state
 
 
@@ -113,7 +114,10 @@ def activate(raw_name):
     name, path = path_of(raw_name)
     if not path.exists():
         raise HTTPException(status_code=404, detail="配置不存在")
-    shutil.copyfile(path, ACTIVE)
+    merged, warnings = resources.compose(name, path.read_text(encoding="utf-8"))
+    ACTIVE.write_text(merged, encoding="utf-8")
+    for warning in warnings:
+        core.add_log("warning", warning)
     state["active"] = name
     save_json(STATE, state)
     if core.running():
@@ -128,6 +132,7 @@ def remove(raw_name):
         raise HTTPException(status_code=404, detail="配置不存在")
     path.unlink()
     meta.pop(name, None)
+    resources.forget(name)
     save_json(INDEX, meta)
 
 
@@ -144,7 +149,10 @@ def refresh(raw_name):
         meta[name]["subscription"] = info
     save_json(INDEX, meta)
     if state.get("active") == name:
-        shutil.copyfile(path, ACTIVE)
+        merged, warnings = resources.compose(name, content)
+        ACTIVE.write_text(merged, encoding="utf-8")
+        for warning in warnings:
+            core.add_log("warning", warning)
         if core.running():
             core.restart()
     return content

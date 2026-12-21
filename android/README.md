@@ -27,6 +27,20 @@
    自己的出站连接和 WebView 访问本地 API 不会回环。
 6. 切换配置 / 保存配置时 Go 侧回调 `restartVPN()`，重建 TUN 并按新配置重启内核。
 
+## 配置资源
+
+配置页右上角的盒子图标进入「配置资源」，分为基础（附加规则、脚本）与进阶（代理、规则集、
+筛选、图标集）。资源按配置名保存在 `config/resources.json`（`mobilebox/resources.go`）：
+
+- 附加规则：以 `类型,内容,目标` 形式前置或后置插入 `rules`，可按需附加 `no-resolve`。
+- 脚本：`function main(config) { ... return config }`，Go 侧用 goja 依次执行，超时 5 秒，
+  出错只记录日志不会阻断启动。
+- 代理 / 代理组：YAML 列表合并进 `proxies` / `proxy-groups`，同名覆盖。
+- 规则集：生成 `rule-providers` 条目（http / file / inline）。
+- 筛选、图标集：分别用于「代理」页的筛选标签与节点图标匹配，不写入内核配置。
+
+每次保存资源若属于当前启用配置，会重新合成 `active.yaml` 并触发 VPN 重启。
+
 ## 构建
 
 依赖：Android SDK（platform 36、build-tools 36）、NDK r26b、Go 1.25+、gomobile、Gradle 9.8+。

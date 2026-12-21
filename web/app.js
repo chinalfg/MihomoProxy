@@ -21,6 +21,15 @@
     power: '<path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/>',
     play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
     pause: '<rect x="7" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.4" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
+    resource: '<rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M8 14h8"/>',
+    rules: '<path d="M4 6h16M4 12h16M4 18h9"/>',
+    code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5.5l-3 13"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.2 3.2 3.2 14.8 0 18M12 3c-3.2 3.2-3.2 14.8 0 18"/>',
+    providers: '<rect x="3" y="5" width="18" height="6" rx="2"/><rect x="3" y="13" width="18" height="6" rx="2"/><path d="M7 8h2M7 16h2"/>',
+    filter: '<path d="M4 6h16l-6.2 7.2V20l-3.6-2v-4.8z"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/>',
+    back: '<path d="M14.5 5 7.5 12l7 7"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
   };
 
   function svg(name, cls) {
@@ -50,6 +59,12 @@
     logs: [],
     logsLoaded: false,
     proxyGroups: [],
+    subpage: null,
+    resources: null,
+    resProfile: '',
+    proxyRes: null,
+    proxyFilter: '',
+    iconCache: {},
   };
 
   async function api(path, options) {
@@ -117,7 +132,26 @@
     ).join('');
   }
 
+  const SUBPAGES = {
+    resources: ['配置资源', '基础与进阶配置资源'],
+    'res-rules': ['附加规则', '插入到当前配置的规则列表'],
+    'res-scripts': ['脚本', '用 JS 函数改写配置'],
+    'res-proxies': ['代理', '自定义节点与代理组'],
+    'res-providers': ['规则集', '自定义 rule-providers'],
+    'res-filters': ['筛选', '代理列表快捷筛选标签'],
+    'res-icons': ['图标集', '给代理节点匹配图标'],
+  };
+
   function renderHeader() {
+    if (state.subpage) {
+      const sub = SUBPAGES[state.subpage] || ['', ''];
+      $('#pageHead').innerHTML =
+        '<div class="head-with-back">' +
+          '<button class="round-btn" data-head="back" title="返回">' + svg('back') + '</button>' +
+          '<div><h1 class="page-title small">' + sub[0] + '</h1><p class="page-sub">' + esc(sub[1]) + '</p></div>' +
+        '</div>';
+      return;
+    }
     const titles = {
       home: ['主页', '内核运行状态'],
       proxies: ['代理', '切换代理组与节点'],
@@ -133,6 +167,9 @@
       actions =
         '<button class="round-btn" data-head="logs" title="日志">' + svg('doc') + '</button>' +
         '<button class="round-btn" data-head="settings" title="设置">' + svg('gear') + '</button>';
+    }
+    if (state.tab === 'profiles') {
+      actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
     actions += '<button class="round-btn" data-head="theme" title="切换主题">' + svg('moon') + '</button>';
     $('#pageHead').innerHTML =
@@ -347,8 +384,43 @@
     }
   }
 
+  function iconForNode(name) {
+    const sets = (state.proxyRes && state.proxyRes.icon_sets) || [];
+    if (!sets.length) return '';
+    if (Object.prototype.hasOwnProperty.call(state.iconCache, name)) return state.iconCache[name];
+    const compact = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const target = compact(name);
+    let best = '';
+    let bestLen = 0;
+    if (target) {
+      for (const set of sets) {
+        for (const ic of (set.icons || [])) {
+          const key = compact(ic.name);
+          if (!key || !/^https?:\/\//.test(ic.url || '')) continue;
+          if (key === target) { best = ic.url; bestLen = 999; break; }
+          if (key.length >= 2 && target.indexOf(key) >= 0 && key.length > bestLen) { best = ic.url; bestLen = key.length; }
+          else if (target.length >= 2 && key.indexOf(target) >= 0 && target.length > bestLen) { best = ic.url; bestLen = target.length; }
+        }
+        if (bestLen === 999) break;
+      }
+    }
+    state.iconCache[name] = best;
+    return best;
+  }
+
+  async function loadProxyRes() {
+    try {
+      const data = await api('/api/resources');
+      state.proxyRes = data.resources || {};
+    } catch (e) {
+      state.proxyRes = { filters: [], icon_sets: [] };
+    }
+    state.iconCache = {};
+    if (state.tab === 'proxies' && !state.subpage) renderProxies();
+  }
+
   function renderProxies() {
-    if (state.tab !== 'proxies') return;
+    if (state.tab !== 'proxies' || state.subpage) return;
     const view = el('view');
     if (!state.proxies) {
       view.innerHTML = '<div class="card"><div class="empty">正在加载代理组…</div></div>';
@@ -360,6 +432,14 @@
       .filter(([, p]) => ['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay'].includes(p.type));
     state.proxyGroups = groups.map(([name, p]) => ({ name: name, now: p.now || '', type: p.type, all: p.all.slice() }));
     const mode = (state.overview && state.overview.configs && state.overview.configs.mode) || data.mode || 'rule';
+    const filters = (state.proxyRes && state.proxyRes.filters) || [];
+    let activeFilter = null;
+    if (filters.length && state.proxyFilter !== '') {
+      const f = filters[Number(state.proxyFilter)];
+      if (f) {
+        try { activeFilter = new RegExp(f.regex, 'i'); } catch (e) { activeFilter = null; }
+      }
+    }
     let html = '<div class="stack">';
     html += '<div class="card"><div class="card-head"><h2 class="card-title">代理模式</h2></div>' +
       '<div class="segmented mt-14" id="modeSeg">' +
@@ -367,10 +447,24 @@
         '<button data-mode="' + m + '" class="' + (mode === m ? 'active' : '') + '">' + modeLabel(m) + '</button>'
       ).join('') +
       '</div></div>';
+    if (filters.length) {
+      html += '<div class="card"><div class="card-head"><h2 class="card-title">筛选</h2></div>' +
+        '<div class="filter-bar mt-10">' +
+        '<button class="filter-chip ' + (state.proxyFilter === '' ? 'active' : '') + '" data-proxy-filter="">全部</button>' +
+        filters.map((f, i) =>
+          '<button class="filter-chip ' + (state.proxyFilter === String(i) ? 'active' : '') + '" data-proxy-filter="' + i + '">' +
+          esc(f.label) + '</button>'
+        ).join('') +
+        '</div></div>';
+    }
     if (!state.proxyGroups.length) {
       html += '<div class="card"><div class="empty">当前配置没有代理组，导入包含节点的订阅后即可在这里切换。</div></div>';
     }
     state.proxyGroups.forEach((g, gi) => {
+      const rows = [];
+      g.all.forEach((node, ni) => {
+        if (!activeFilter || activeFilter.test(node)) rows.push({ node: node, ni: ni });
+      });
       html += '<section class="card group-card" data-group="' + gi + '">' +
         '<div class="group-head">' +
           '<div class="grow"><div class="group-name">' + esc(g.name) + '</div>' +
@@ -378,7 +472,12 @@
           '<div class="row gap-6"><span class="pill">' + esc(g.type) + '</span>' +
           '<button class="btn sm" data-test-group="' + gi + '">' + svg('bolt') + '测速</button></div>' +
         '</div><div class="node-list">';
-      g.all.forEach((node, ni) => {
+      if (!rows.length) {
+        html += '<div class="empty">没有匹配的节点</div>';
+      }
+      rows.forEach((row) => {
+        const node = row.node;
+        const ni = row.ni;
         const lat = state.latency[node];
         let latHtml = '';
         if (typeof lat === 'number') {
@@ -388,7 +487,9 @@
           else if (lat < 500) latHtml = '<span class="pill amber">' + lat + ' ms</span>';
           else latHtml = '<span class="pill red">' + lat + ' ms</span>';
         }
+        const iconUrl = iconForNode(node);
         html += '<button class="node-row ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '">' +
+          (iconUrl ? '<img class="node-icon" src="' + esc(iconUrl) + '" loading="lazy" onerror="this.remove()">' : '') +
           '<span class="node-name">' + esc(node) + '</span>' + latHtml +
           (g.now === node ? svg('check', 'check') : '') +
           '</button>';
@@ -839,6 +940,7 @@
   function render() {
     renderTabbar();
     renderHeader();
+    if (state.subpage) { renderSubpage(); return; }
     if (state.tab === 'home') {
       el('view').innerHTML = renderHome();
       updateHome();
@@ -855,6 +957,7 @@
 
   function go(tab) {
     state.tab = tab;
+    state.subpage = null;
     window.scrollTo(0, 0);
     render();
     if (tab === 'home') {
@@ -863,6 +966,7 @@
       loadQuota(false);
     } else if (tab === 'proxies') {
       refreshOverview();
+      loadProxyRes();
       loadProxies();
     } else if (tab === 'profiles') {
       loadProfiles();
@@ -882,6 +986,62 @@
       if (act === 'theme') { setTheme(state.theme === 'dark' ? 'light' : 'dark'); return; }
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
+      if (act === 'resources') { openResources(); return; }
+      if (act === 'back') {
+        if (state.subpage && state.subpage !== 'resources') state.subpage = 'resources';
+        else state.subpage = null;
+        window.scrollTo(0, 0);
+        render();
+        return;
+      }
+    }
+
+    const subBtn = target.closest('[data-subpage]');
+    if (subBtn) {
+      state.subpage = subBtn.dataset.subpage;
+      window.scrollTo(0, 0);
+      render();
+      return;
+    }
+
+    const addBtn = target.closest('[data-res-add]');
+    if (addBtn) {
+      const kind = addBtn.dataset.resAdd;
+      if (kind === 'rule') openRuleModal(-1);
+      else if (kind === 'script') openScriptModal(-1);
+      else if (kind === 'provider') openProviderModal(-1);
+      else if (kind === 'filter') openFilterModal(-1);
+      else if (kind === 'icon') openIconModal();
+      return;
+    }
+
+    const editBtn = target.closest('[data-res-edit]');
+    if (editBtn) {
+      const kind = editBtn.dataset.resEdit;
+      const index = Number(editBtn.dataset.index);
+      if (kind === 'rule') openRuleModal(index);
+      else if (kind === 'script') openScriptModal(index);
+      else if (kind === 'provider') openProviderModal(index);
+      else if (kind === 'filter') openFilterModal(index);
+      return;
+    }
+
+    const delIconBtn = target.closest('[data-res-del]');
+    if (delIconBtn) {
+      if (delIconBtn.dataset.resDel === 'icon') {
+        const idx = Number(delIconBtn.dataset.index);
+        if (!confirm('确定删除这个图标集吗？')) return;
+        (state.resources.icon_sets || []).splice(idx, 1);
+        saveResources();
+      }
+      return;
+    }
+
+    const proxyFilterBtn = target.closest('[data-proxy-filter]');
+    if (proxyFilterBtn) {
+      state.proxyFilter = proxyFilterBtn.dataset.proxyFilter;
+      renderProxies();
+      return;
     }
 
     if (target.closest('#coreToggle')) {
@@ -952,6 +1112,443 @@
       return;
     }
   });
+
+  async function openResources() {
+    state.subpage = 'resources';
+    state.resources = null;
+    window.scrollTo(0, 0);
+    render();
+    await loadResources();
+  }
+
+  async function loadResources() {
+    try {
+      const data = await api('/api/resources');
+      state.resources = data.resources || {};
+      state.resProfile = data.profile || '';
+      if (state.subpage) renderSubpage();
+    } catch (e) {
+      toast(e.message);
+      state.subpage = null;
+      render();
+    }
+  }
+
+  function renderSubpage() {
+    if (!state.resources) {
+      el('view').innerHTML = '<div class="card"><div class="empty">正在加载配置资源…</div></div>';
+      return;
+    }
+    if (state.subpage === 'resources') return renderResources();
+    if (state.subpage === 'res-rules') return renderResRules();
+    if (state.subpage === 'res-scripts') return renderResScripts();
+    if (state.subpage === 'res-proxies') return renderResProxies();
+    if (state.subpage === 'res-providers') return renderResProviders();
+    if (state.subpage === 'res-filters') return renderResFilters();
+    if (state.subpage === 'res-icons') return renderResIcons();
+  }
+
+  function resMenuRow(key, icon, label, count) {
+    return '<button class="res-item" data-subpage="res-' + key + '">' +
+      '<span class="res-icon">' + svg(icon) + '</span>' +
+      '<span class="res-label">' + label + '</span>' +
+      (count != null ? '<span class="res-count">' + count + '</span>' : '') +
+      svg('chev', 'chev') +
+      '</button>';
+  }
+
+  function renderResources() {
+    const r = state.resources || {};
+    const count = (list) => (Array.isArray(list) ? list.length : 0);
+    let html = '<div class="stack">';
+    html += '<div class="res-note">仅作用于当前配置「' + esc(state.resProfile || '—') + '」，保存后会自动重新生成配置并重启内核。</div>';
+    html += '<div class="res-section-title">基础</div>' +
+      '<div class="card res-menu">' +
+      resMenuRow('rules', 'rules', '附加规则', count(r.added_rules)) +
+      resMenuRow('scripts', 'code', '脚本', count(r.scripts)) +
+      '</div>';
+    html += '<div class="res-section-title">进阶</div>' +
+      '<div class="card res-menu">' +
+      resMenuRow('proxies', 'globe', '代理', null) +
+      resMenuRow('providers', 'providers', '规则集', count(r.rule_providers)) +
+      resMenuRow('filters', 'filter', '筛选', count(r.filters)) +
+      resMenuRow('icons', 'image', '图标集', count(r.icon_sets)) +
+      '</div>';
+    html += '<div class="res-note">这些资源作为覆盖层合并在订阅配置之上，不会改写原始 YAML；「编辑 YAML」里看到的仍是订阅原文。</div>';
+    html += '</div>';
+    el('view').innerHTML = html;
+  }
+
+  async function saveResources() {
+    try {
+      const out = await api('/api/resources', {
+        method: 'PUT',
+        body: JSON.stringify({ profile: state.resProfile, resources: state.resources }),
+      });
+      state.resources = out.resources || state.resources;
+      state.proxyRes = state.resources;
+      state.iconCache = {};
+      if (out.warnings && out.warnings.length) toast(out.warnings.join('；'));
+      else toast(out.restarted ? '已保存并重启内核' : '已保存');
+      renderSubpage();
+      return true;
+    } catch (e) {
+      toast(e.message);
+      return false;
+    }
+  }
+
+  const RULE_TYPES = ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'DOMAIN-REGEX', 'IP-CIDR', 'IP-CIDR6', 'GEOIP', 'GEOSITE', 'IP-ASN', 'DST-PORT', 'SRC-PORT', 'PROCESS-NAME', 'RULE-SET'];
+
+  function renderResRules() {
+    const list = state.resources.added_rules || [];
+    let html = '<div class="stack">' +
+      '<button class="btn primary block" data-res-add="rule">' + svg('plus') + '添加规则</button>';
+    if (!list.length) {
+      html += '<div class="card"><div class="empty">还没有附加规则。前置规则插在订阅规则最前面，后置规则追加到最后。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">';
+      list.forEach((r, i) => {
+        html += '<button class="res-row" data-res-edit="rule" data-index="' + i + '">' +
+          '<span class="res-row-main">' +
+            '<span class="res-row-title"><span class="rule-type">' + esc(r.type) + '</span>' +
+            '<span class="res-row-value">' + esc(r.value) + '</span></span>' +
+            '<span class="res-row-sub">→ ' + esc(r.target) +
+            (r.no_resolve ? ' · no-resolve' : '') +
+            ' · ' + (r.position === 'append' ? '后置' : '前置') + '</span>' +
+          '</span>' + svg('edit', 'res-row-edit') +
+          '</button>';
+      });
+      html += '</div></section>';
+    }
+    html += '<div class="res-note">规则格式为「类型,内容,目标」，例如 DOMAIN-SUFFIX,ads.example.com,REJECT。</div></div>';
+    el('view').innerHTML = html;
+  }
+
+  function openRuleModal(index) {
+    const list = state.resources.added_rules || (state.resources.added_rules = []);
+    const editing = index >= 0 && list[index] ? list[index] : null;
+    const current = editing || { type: 'DOMAIN-SUFFIX', value: '', target: 'DIRECT', no_resolve: false, position: 'prepend' };
+    const typeOptions = RULE_TYPES.map((t) =>
+      '<option value="' + t + '"' + (t === current.type ? ' selected' : '') + '>' + t + '</option>').join('');
+    openModal(editing ? '编辑附加规则' : '添加附加规则',
+      '<div class="field"><label class="field-label">规则类型</label><select class="input" id="ruleType">' + typeOptions + '</select></div>' +
+      '<div class="field"><label class="field-label">匹配内容</label>' +
+      '<input class="input" id="ruleValue" placeholder="example.com" value="' + esc(current.value) + '"></div>' +
+      '<div class="field"><label class="field-label">目标策略</label>' +
+      '<input class="input" id="ruleTarget" placeholder="DIRECT / REJECT / 代理组名" value="' + esc(current.target) + '"></div>' +
+      '<div class="field"><label class="field-label">插入位置</label><select class="input" id="rulePos">' +
+      '<option value="prepend"' + (current.position !== 'append' ? ' selected' : '') + '>前置（在订阅规则之前）</option>' +
+      '<option value="append"' + (current.position === 'append' ? ' selected' : '') + '>后置（在订阅规则之后）</option></select></div>' +
+      '<label class="check-line"><input type="checkbox" id="ruleNoResolve"' + (current.no_resolve ? ' checked' : '') + '>no-resolve（用于 IP-CIDR / GEOIP / RULE-SET 等）</label>' +
+      '<div class="modal-actions">' +
+      (editing ? '<button class="btn danger" id="ruleDelete">删除</button>' : '<button class="btn" id="ruleCancel">取消</button>') +
+      '<button class="btn primary" id="ruleSave">保存</button></div>'
+    );
+    const cancelBtn = el('ruleCancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+    const delBtn = el('ruleDelete');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      list.splice(index, 1);
+      closeModal();
+      await saveResources();
+    });
+    el('ruleSave').addEventListener('click', async () => {
+      const value = el('ruleValue').value.trim();
+      const target = el('ruleTarget').value.trim();
+      if (!value || !target) { toast('请填写匹配内容和目标策略'); return; }
+      const item = {
+        type: el('ruleType').value,
+        value: value,
+        target: target,
+        no_resolve: el('ruleNoResolve').checked,
+        position: el('rulePos').value,
+      };
+      if (editing) list[index] = item; else list.push(item);
+      closeModal();
+      await saveResources();
+    });
+  }
+
+  function renderResScripts() {
+    const list = state.resources.scripts || [];
+    let html = '<div class="stack">' +
+      '<button class="btn primary block" data-res-add="script">' + svg('plus') + '添加脚本</button>';
+    if (!list.length) {
+      html += '<div class="card"><div class="empty">还没有脚本。脚本用 JS 编写，内核加载配置前会依次执行 main(config)。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">';
+      list.forEach((sc, i) => {
+        html += '<button class="res-row" data-res-edit="script" data-index="' + i + '">' +
+          '<span class="res-row-main">' +
+            '<span class="res-row-title">' + esc(sc.name || ('脚本 ' + (i + 1))) + '</span>' +
+            '<span class="res-row-sub">' + (sc.enabled ? '已启用' : '未启用') + ' · ' + ((sc.content || '').length) + ' 字符</span>' +
+          '</span>' + svg('edit', 'res-row-edit') +
+          '</button>';
+      });
+      html += '</div></section>';
+    }
+    html += '<div class="res-note">示例：function main(config) { config["mixed-port"] = 7890; return config; }</div></div>';
+    el('view').innerHTML = html;
+  }
+
+  function openScriptModal(index) {
+    const list = state.resources.scripts || (state.resources.scripts = []);
+    const editing = index >= 0 && list[index] ? list[index] : null;
+    const current = editing || { name: '', enabled: true, content: '' };
+    openModal(editing ? '编辑脚本' : '添加脚本',
+      '<div class="field"><label class="field-label">名称</label>' +
+      '<input class="input" id="scriptName" placeholder="例如：改写端口" value="' + esc(current.name) + '"></div>' +
+      '<label class="check-line"><input type="checkbox" id="scriptEnabled"' + (current.enabled ? ' checked' : '') + '>启用</label>' +
+      '<div class="field"><label class="field-label">脚本内容（JS）</label>' +
+      '<textarea class="textarea" id="scriptContent" spellcheck="false" placeholder="function main(config) { return config; }"></textarea></div>' +
+      '<div class="modal-actions">' +
+      (editing ? '<button class="btn danger" id="scriptDelete">删除</button>' : '<button class="btn" id="scriptCancel">取消</button>') +
+      '<button class="btn primary" id="scriptSave">保存</button></div>'
+    );
+    el('scriptContent').value = current.content || '';
+    const cancelBtn = el('scriptCancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+    const delBtn = el('scriptDelete');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      list.splice(index, 1);
+      closeModal();
+      await saveResources();
+    });
+    el('scriptSave').addEventListener('click', async () => {
+      const name = el('scriptName').value.trim();
+      const content = el('scriptContent').value;
+      if (!name) { toast('请填写脚本名称'); return; }
+      if (!content.trim()) { toast('请填写脚本内容'); return; }
+      const btn = el('scriptSave');
+      btn.disabled = true;
+      try {
+        await api('/api/resources/script/check', { method: 'POST', body: JSON.stringify({ content: content }) });
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        return;
+      }
+      const item = { name: name, enabled: el('scriptEnabled').checked, content: content };
+      if (editing) list[index] = item; else list.push(item);
+      closeModal();
+      await saveResources();
+    });
+  }
+
+  function renderResProxies() {
+    const r = state.resources;
+    el('view').innerHTML = '<div class="stack">' +
+      '<section class="card">' +
+        '<div class="card-head"><h2 class="card-title">自定义节点</h2></div>' +
+        '<div class="card-note">YAML 列表，追加到 proxies；与订阅里同名的节点会被覆盖。</div>' +
+        '<div class="field"><textarea class="textarea" id="resProxies" spellcheck="false" placeholder="proxies:&#10;  - name: 我的节点&#10;    type: socks5&#10;    server: 1.2.3.4&#10;    port: 1080"></textarea></div>' +
+      '</section>' +
+      '<section class="card">' +
+        '<div class="card-head"><h2 class="card-title">自定义代理组</h2></div>' +
+        '<div class="card-note">YAML 列表，追加到 proxy-groups；同名代理组会覆盖订阅里的同名组。</div>' +
+        '<div class="field"><textarea class="textarea" id="resGroups" spellcheck="false" placeholder="proxy-groups:&#10;  - name: 我的组&#10;    type: select&#10;    proxies:&#10;      - 我的节点&#10;      - DIRECT"></textarea></div>' +
+      '</section>' +
+      '<button class="btn primary block" id="resProxiesSave">保存</button>' +
+      '</div>';
+    el('resProxies').value = r.proxies || '';
+    el('resGroups').value = r.proxy_groups || '';
+    el('resProxiesSave').addEventListener('click', async () => {
+      state.resources.proxies = el('resProxies').value;
+      state.resources.proxy_groups = el('resGroups').value;
+      await saveResources();
+    });
+  }
+
+  function renderResProviders() {
+    const list = state.resources.rule_providers || [];
+    let html = '<div class="stack">' +
+      '<button class="btn primary block" data-res-add="provider">' + svg('plus') + '添加规则集</button>';
+    if (!list.length) {
+      html += '<div class="card"><div class="empty">还没有规则集。规则集可在附加规则里通过 RULE-SET,名称,策略 引用。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">';
+      list.forEach((rp, i) => {
+        const src = rp.type === 'http' ? rp.url : (rp.type === 'file' ? rp.path : '内联 ' + (rp.payload || []).length + ' 条');
+        html += '<button class="res-row" data-res-edit="provider" data-index="' + i + '">' +
+          '<span class="res-row-main">' +
+            '<span class="res-row-title">' + esc(rp.name) +
+            ' <span class="pill">' + esc(rp.behavior) + ' / ' + esc(rp.format) + '</span></span>' +
+            '<span class="res-row-sub">' + esc(src || '—') + '</span>' +
+          '</span>' + svg('edit', 'res-row-edit') +
+          '</button>';
+      });
+      html += '</div></section>';
+    }
+    html += '</div>';
+    el('view').innerHTML = html;
+  }
+
+  function openProviderModal(index) {
+    const list = state.resources.rule_providers || (state.resources.rule_providers = []);
+    const editing = index >= 0 && list[index] ? list[index] : null;
+    const current = editing || { name: '', type: 'http', behavior: 'classical', format: 'yaml', url: '', path: '', interval: 86400, payload: [] };
+    const options = (values, value) => values.map((v) =>
+      '<option value="' + v + '"' + (v === value ? ' selected' : '') + '>' + v + '</option>').join('');
+    openModal(editing ? '编辑规则集' : '添加规则集',
+      '<div class="field"><label class="field-label">名称</label>' +
+      '<input class="input" id="rpName" placeholder="my-rules" value="' + esc(current.name) + '"></div>' +
+      '<div class="field"><label class="field-label">类型</label><select class="input" id="rpType">' +
+      options(['http', 'file', 'inline'], current.type) + '</select></div>' +
+      '<div class="field"><label class="field-label">Behavior</label><select class="input" id="rpBehavior">' +
+      options(['classical', 'domain', 'ipcidr'], current.behavior) + '</select></div>' +
+      '<div class="field"><label class="field-label">格式</label><select class="input" id="rpFormat">' +
+      options(['yaml', 'text', 'mrs'], current.format) + '</select></div>' +
+      '<div class="field"><label class="field-label">URL（http 类型必填）</label>' +
+      '<input class="input" id="rpUrl" placeholder="https://example.com/rules.yaml" value="' + esc(current.url) + '"></div>' +
+      '<div class="field"><label class="field-label">文件路径（file 类型必填）</label>' +
+      '<input class="input" id="rpPath" placeholder="./rules/rules.yaml" value="' + esc(current.path) + '"></div>' +
+      '<div class="field"><label class="field-label">更新间隔（秒，可选）</label>' +
+      '<input class="input" id="rpInterval" type="number" min="0" value="' + (current.interval || '') + '"></div>' +
+      '<div class="field"><label class="field-label">内联内容（inline 类型，每行一条）</label>' +
+      '<textarea class="textarea" id="rpPayload" spellcheck="false"></textarea></div>' +
+      '<div class="modal-actions">' +
+      (editing ? '<button class="btn danger" id="rpDelete">删除</button>' : '<button class="btn" id="rpCancel">取消</button>') +
+      '<button class="btn primary" id="rpSave">保存</button></div>'
+    );
+    el('rpPayload').value = (current.payload || []).join('\n');
+    const cancelBtn = el('rpCancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+    const delBtn = el('rpDelete');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      list.splice(index, 1);
+      closeModal();
+      await saveResources();
+    });
+    el('rpSave').addEventListener('click', async () => {
+      const name = el('rpName').value.trim();
+      if (!name) { toast('请填写规则集名称'); return; }
+      const item = {
+        name: name,
+        type: el('rpType').value,
+        behavior: el('rpBehavior').value,
+        format: el('rpFormat').value,
+        url: el('rpUrl').value.trim(),
+        path: el('rpPath').value.trim(),
+        interval: parseInt(el('rpInterval').value, 10) || 0,
+        payload: el('rpPayload').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      };
+      if (editing) list[index] = item; else list.push(item);
+      closeModal();
+      await saveResources();
+    });
+  }
+
+  function renderResFilters() {
+    const list = state.resources.filters || [];
+    let html = '<div class="stack">' +
+      '<button class="btn primary block" data-res-add="filter">' + svg('plus') + '添加筛选</button>';
+    if (!list.length) {
+      html += '<div class="card"><div class="empty">还没有筛选项。筛选项会显示在「代理」页顶部，点击后只显示名称匹配正则的节点。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">';
+      list.forEach((f, i) => {
+        html += '<button class="res-row" data-res-edit="filter" data-index="' + i + '">' +
+          '<span class="res-row-main">' +
+            '<span class="res-row-title">' + esc(f.label) + '</span>' +
+            '<span class="res-row-sub mono">' + esc(f.regex) + '</span>' +
+          '</span>' + svg('edit', 'res-row-edit') +
+          '</button>';
+      });
+      html += '</div></section>';
+    }
+    html += '<div class="res-note">正则为 JS 正则，例如 (?i)hk|香港。</div></div>';
+    el('view').innerHTML = html;
+  }
+
+  function openFilterModal(index) {
+    const list = state.resources.filters || (state.resources.filters = []);
+    const editing = index >= 0 && list[index] ? list[index] : null;
+    const current = editing || { label: '', regex: '' };
+    openModal(editing ? '编辑筛选' : '添加筛选',
+      '<div class="field"><label class="field-label">名称</label>' +
+      '<input class="input" id="filterLabel" placeholder="香港" value="' + esc(current.label) + '"></div>' +
+      '<div class="field"><label class="field-label">正则表达式</label>' +
+      '<input class="input mono" id="filterRegex" placeholder="(?i)hk|香港" value="' + esc(current.regex) + '"></div>' +
+      '<div class="modal-actions">' +
+      (editing ? '<button class="btn danger" id="filterDelete">删除</button>' : '<button class="btn" id="filterCancel">取消</button>') +
+      '<button class="btn primary" id="filterSave">保存</button></div>'
+    );
+    const cancelBtn = el('filterCancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+    const delBtn = el('filterDelete');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      list.splice(index, 1);
+      closeModal();
+      await saveResources();
+    });
+    el('filterSave').addEventListener('click', async () => {
+      const label = el('filterLabel').value.trim();
+      const regex = el('filterRegex').value.trim();
+      if (!label || !regex) { toast('请填写名称和正则表达式'); return; }
+      try { new RegExp(regex, 'i'); } catch (e) { toast('正则表达式无效'); return; }
+      const item = { label: label, regex: regex };
+      if (editing) list[index] = item; else list.push(item);
+      closeModal();
+      await saveResources();
+    });
+  }
+
+  function renderResIcons() {
+    const list = state.resources.icon_sets || [];
+    let html = '<div class="stack">' +
+      '<button class="btn primary block" data-res-add="icon">' + svg('plus') + '添加图标集</button>';
+    if (!list.length) {
+      html += '<div class="card"><div class="empty">还没有图标集。添加后，「代理」页里名称匹配的节点会显示对应图标。</div></div>';
+    } else {
+      html += '<section class="card"><div class="tool-list">';
+      list.forEach((set, i) => {
+        const icons = set.icons || [];
+        html += '<div class="res-row plain">' +
+          '<span class="res-row-main">' +
+            '<span class="res-row-title">' + esc(set.name || ('图标集 ' + (i + 1))) + '</span>' +
+            '<span class="res-row-sub">' + icons.length + ' 个图标' + (set.url ? ' · ' + esc(set.url) : '') + '</span>' +
+          '</span>' +
+          '<button class="icon-btn" data-res-del="icon" data-index="' + i + '" title="删除">' + svg('trash') + '</button>' +
+          '</div>';
+      });
+      html += '</div></section>';
+    }
+    html += '<div class="res-note">图标集使用 Quantumult X 图标集 JSON 格式：{"name": "...", "icons": [{"name": "...", "url": "..."}]}。</div></div>';
+    el('view').innerHTML = html;
+  }
+
+  function openIconModal() {
+    openModal('添加图标集',
+      '<div class="field"><label class="field-label">图标集地址</label>' +
+      '<input class="input" id="iconUrl" placeholder="https://example.com/icons.json"></div>' +
+      '<div class="card-note">会下载并解析图标集 JSON，添加完成后节点按名称匹配显示图标。</div>' +
+      '<div class="modal-actions"><button class="btn" id="iconCancel">取消</button>' +
+      '<button class="btn primary" id="iconFetch">获取并添加</button></div>'
+    );
+    el('iconCancel').addEventListener('click', closeModal);
+    el('iconFetch').addEventListener('click', async () => {
+      const url = el('iconUrl').value.trim();
+      if (!url) { toast('请填写图标集地址'); return; }
+      const btn = el('iconFetch');
+      btn.disabled = true;
+      btn.textContent = '获取中…';
+      try {
+        const data = await api('/api/resources/icons/fetch', { method: 'POST', body: JSON.stringify({ url: url }) });
+        (state.resources.icon_sets || (state.resources.icon_sets = [])).push({
+          name: data.name || '图标集',
+          url: url,
+          icons: data.icons || [],
+        });
+        closeModal();
+        await saveResources();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = '获取并添加';
+      }
+    });
+  }
 
   function init() {
     setTheme(state.theme);

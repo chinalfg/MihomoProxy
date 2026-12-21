@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import resources
 import store
 from core_ctl import ACTIVE, BASE, CFG, CTL, SECRET, core, meta, state
 
@@ -222,11 +223,86 @@ def save_raw(name: str, body: RawBody):
     path.write_text(body.content, encoding="utf-8")
     restarted = False
     if state.get("active") == name:
-        ACTIVE.write_text(body.content, encoding="utf-8")
+        merged, warnings = resources.compose(name, body.content)
+        ACTIVE.write_text(merged, encoding="utf-8")
+        for warning in warnings:
+            core.add_log("warning", warning)
         if core.running():
             core.restart()
             restarted = True
     return {"ok": True, "restarted": restarted}
+
+
+@app.get("/api/resources")
+def get_resources(profile: str | None = None):
+    name = (profile or "").strip()
+    if name.endswith(".yaml"):
+        name = name[:-5]
+    if not name:
+        name = state.get("active", "")
+    return {
+        "profile": name,
+        "active": state.get("active", ""),
+        "resources": resources.get_resources(name),
+    }
+
+
+class ResourcesBody(BaseModel):
+    profile: str | None = None
+    resources: dict
+
+
+@app.put("/api/resources")
+def put_resources(body: ResourcesBody):
+    name = (body.profile or "").strip()
+    if name.endswith(".yaml"):
+        name = name[:-5]
+    if not name:
+        name = state.get("active", "")
+    if not name:
+        raise HTTPException(status_code=400, detail="当前没有启用的配置")
+    name, path = store.path_of(name)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="配置不存在")
+    res = resources.normalize(body.resources)
+    resources.validate(res)
+    resources.save_resources(name, res)
+    restarted = False
+    warnings = []
+    if state.get("active") == name:
+        restarted, warnings = resources.recompose_active(name)
+    return {
+        "ok": True,
+        "profile": name,
+        "resources": res,
+        "restarted": restarted,
+        "warnings": warnings,
+    }
+
+
+class ScriptCheckBody(BaseModel):
+    content: str = ""
+
+
+@app.post("/api/resources/script/check")
+def check_script_route(body: ScriptCheckBody):
+    if not body.content.strip():
+        raise HTTPException(status_code=400, detail="脚本内容为空")
+    if resources.quickjs is None:
+        return {"ok": True, "skipped": True}
+    problem = resources.check_script(body.content)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    return {"ok": True}
+
+
+class IconFetchBody(BaseModel):
+    url: str = ""
+
+
+@app.post("/api/resources/icons/fetch")
+def fetch_icons(body: IconFetchBody):
+    return resources.fetch_icon_set(body.url)
 
 
 @app.api_route(
