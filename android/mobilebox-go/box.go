@@ -27,6 +27,7 @@ import (
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 	"gopkg.in/yaml.v3"
 )
 
@@ -349,6 +350,15 @@ func (s *appState) startCore(fd int) error {
 	if err := hub.Parse(patched, options...); err != nil {
 		s.appendLog("error", "parse config error: "+err.Error())
 		return err
+	}
+	s.mu.Lock()
+	savedMode, _ := s.profileState["mode"].(string)
+	s.mu.Unlock()
+	if savedMode != "" {
+		var m tunnel.TunnelMode
+		if err := m.UnmarshalText([]byte(savedMode)); err == nil {
+			tunnel.SetMode(m)
+		}
 	}
 	s.running = true
 	s.startedAt = time.Now()

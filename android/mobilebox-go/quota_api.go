@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 func (s *appState) providerQuota() map[string]int64 {
@@ -221,6 +223,29 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 		target += "?" + r.URL.RawQuery
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	// The cmfa build tag puts mihomo's controller into embed mode, which
+	// rejects PATCH /configs with 405. Handle the mode switch ourselves so
+	// the UI's rule/global/direct toggle keeps working.
+	if r.Method == http.MethodPatch && strings.Trim(strings.TrimSuffix(suffix, "/"), "/") == "configs" {
+		var payload map[string]any
+		if json.Unmarshal(body, &payload) == nil {
+			if raw, ok := payload["mode"].(string); ok && raw != "" {
+				var m tunnel.TunnelMode
+				if err := m.UnmarshalText([]byte(raw)); err != nil {
+					writeErr(w, 400, "无效的代理模式: "+raw)
+					return
+				}
+				tunnel.SetMode(m)
+				s.mu.Lock()
+				s.profileState["mode"] = m.String()
+				s.saveState()
+				s.mu.Unlock()
+				s.appendLog("info", "proxy mode changed to "+m.String())
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+	}
 	req, err := http.NewRequest(r.Method, target, bytes.NewReader(body))
 	if err != nil {
 		writeErr(w, 502, "内核接口请求失败: "+err.Error())

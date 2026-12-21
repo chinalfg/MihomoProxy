@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,24 @@ func TestEndToEnd(t *testing.T) {
 	proxies := getJSON(t, base+"/api/mihomo/proxies")
 	if _, ok := proxies["proxies"]; !ok {
 		t.Fatalf("proxies payload missing: %v", proxies)
+	}
+	req, err := http.NewRequest(http.MethodPatch, base+"/api/mihomo/configs", strings.NewReader(`{"mode":"global"}`))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	mresp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PATCH configs: %v", err)
+	}
+	mresp.Body.Close()
+	if mresp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PATCH configs status=%d", mresp.StatusCode)
+	}
+	overview = getJSON(t, base+"/api/overview")
+	cfg, _ := overview["configs"].(map[string]any)
+	if cfg["mode"] != "global" {
+		t.Fatalf("mode not switched: %v", cfg["mode"])
 	}
 	logs := getJSON(t, base+"/api/logs?limit=5")
 	if _, ok := logs["logs"]; !ok {
