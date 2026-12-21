@@ -1122,7 +1122,11 @@
           html += '<div class="conn-detail">' + rows.map((r) =>
             '<div class="tool-row"><span class="k">' + r[0] + '</span>' +
             '<span class="mono" style="word-break:break-all;text-align:right">' + esc(String(r[1])) + '</span></div>'
-          ).join('') + '</div>';
+          ).join('') +
+          '<div class="row gap-10 mt-14">' +
+          '<button class="btn sm" data-conn-copy="' + esc(host) + '">复制链接</button>' +
+          '<button class="btn sm danger" data-conn-close="' + esc(c.id) + '">关闭此会话</button>' +
+          '</div></div>';
         }
         html += '</div>';
       });
@@ -1485,6 +1489,26 @@
     }
 
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
+
+    const connCopy = target.closest('[data-conn-copy]');
+    if (connCopy) {
+      const text = connCopy.dataset.connCopy;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast('已复制 ' + text)).catch(() => toast(text));
+      } else { toast(text); }
+      return;
+    }
+
+    const connClose = target.closest('[data-conn-close]');
+    if (connClose) {
+      try {
+        await api('/api/mihomo/connections/' + encodeURIComponent(connClose.dataset.connClose), { method: 'DELETE' });
+        toast('已关闭此会话');
+        state.expandedConn = null;
+        await loadToolsData();
+      } catch (e) { toast(e.message); }
+      return;
+    }
 
     const connItem = target.closest('[data-conn-id]');
     if (connItem) {
@@ -2320,7 +2344,7 @@
       } else if (state.tab === 'tools' && state.toolsTab === 'logs') {
         loadLogs(true);
       } else if (state.tab === 'tools' && state.toolsTab === 'connections') {
-        if (ticks % 2 === 0) loadToolsData();
+        loadToolsData();
       }
     }, 1600);
   }
