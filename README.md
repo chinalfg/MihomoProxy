@@ -13,7 +13,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.2.9-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.3.0-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -33,6 +33,8 @@
   「扩展」页可切换扩展脚本、前往配置脚本、添加快捷规则预设（屏蔽 QUIC / STUN / DoT、防回环、局域网直连等），
   并进入「控制全局附加规则」为单个配置开关全局规则。
 - **工具**：活动连接（可关闭全部）、规则列表、实时日志、内核启停与运行参数。
+- **订阅（Sub-Store）**：底部新增「订阅」页签，内嵌 Sub-Store 页面（https://123.subzz.cc.cd/），可直接在此管理订阅。
+- **界面美化**：渐变背景、毛玻璃卡片、卡片入场动画、呼吸状态点、涡轮电源键、悬浮毛玻璃底栏、渐变流量条等。
 
 ## 运行（源码方式）
 
