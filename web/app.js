@@ -249,9 +249,11 @@
         '</section>' +
 
         '<section class="card">' +
-          '<div class="card-head"><h2 class="card-title">实时会话</h2></div>' +
+          '<div class="card-head"><h2 class="card-title">实时会话</h2>' +
+          '<button class="btn sm" id="homeConnsAll">查看全部</button></div>' +
           '<div class="session-big"><span class="num" id="tileConns">0</span><span class="unit">个活动连接</span></div>' +
           '<div class="card-note" id="sessionNote">当前配置：—</div>' +
+          '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
         '</section>' +
       '</div>';
   }
@@ -281,6 +283,33 @@
     el('tileUpTotal').textContent = fmtBytes(ov.uploadTotal);
     el('tileConns').textContent = String(ov.connections || 0);
     el('sessionNote').textContent = '当前配置：' + (ov.active || '—');
+  }
+
+  async function loadHomeConns() {
+    if (state.tab !== 'home') return;
+    const box = el('homeConns');
+    if (!box) return;
+    try {
+      const data = await api('/api/mihomo/connections');
+      const list = ((data && data.connections) || []).slice()
+        .sort((a, b) => (b.download || 0) - (a.download || 0));
+      if (el('tileConns')) el('tileConns').textContent = String(list.length);
+      if (!list.length) { box.innerHTML = '<div class="empty">当前没有活动连接</div>'; return; }
+      box.innerHTML = list.slice(0, 8).map((c) => {
+        const meta = c.metadata || {};
+        const host = (meta.host || meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '');
+        const chain = (c.chains || []).slice().reverse().join(' › ');
+        return '<div class="home-conn" data-home-conn="' + esc(c.id) + '">' +
+          '<div class="home-conn-main"><div class="conn-host">' + esc(host) + '</div>' +
+          '<div class="conn-sub"><span class="pill blue">' + esc(meta.network || 'tcp') + '</span>' +
+          '<span>' + esc(c.rule || '') + (c.rulePayload ? ' ' + esc(c.rulePayload) : '') + '</span>' +
+          (meta.dnsMode ? '<span>DNS ' + esc(meta.dnsMode) + '</span>' : '') + '</div>' +
+          (chain ? '<div class="conn-chain">' + esc(chain) + '</div>' : '') + '</div>' +
+          '<div class="home-conn-traffic">↓' + fmtBytes(c.download) + '<br>↑' + fmtBytes(c.upload) + '</div></div>';
+      }).join('') + (list.length > 8 ? '<div class="card-note">还有 ' + (list.length - 8) + ' 个，点「查看全部」</div>' : '');
+    } catch (e) {
+      box.innerHTML = '<div class="empty">会话读取失败</div>';
+    }
   }
 
   function updateSpeeds(ov) {
@@ -1274,6 +1303,7 @@
     if (state.tab === 'home') {
       el('view').innerHTML = renderHome();
       updateHome();
+      loadHomeConns();
       renderEgress();
       updateQuota();
     } else if (state.tab === 'proxies') {
@@ -1489,6 +1519,22 @@
     }
 
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
+
+    if (target.closest('#homeConnsAll')) {
+      state.toolsTab = 'connections';
+      go('tools');
+      loadToolsData();
+      return;
+    }
+
+    const homeConn = target.closest('[data-home-conn]');
+    if (homeConn) {
+      state.expandedConn = homeConn.dataset.homeConn;
+      state.toolsTab = 'connections';
+      go('tools');
+      loadToolsData();
+      return;
+    }
 
     const connCopy = target.closest('[data-conn-copy]');
     if (connCopy) {
@@ -2341,6 +2387,7 @@
       ticks += 1;
       if (state.tab === 'home') {
         refreshOverview();
+        loadHomeConns();
       } else if (state.tab === 'tools' && state.toolsTab === 'logs') {
         loadLogs(true);
       } else if (state.tab === 'tools' && state.toolsTab === 'connections') {
