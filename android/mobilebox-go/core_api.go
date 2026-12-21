@@ -1,0 +1,349 @@
+package mobilebox
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
+	switch action {
+	case "start", "stop", "restart":
+	default:
+		writeErr(w, 404, "未知操作")
+		return
+	}
+	cb := s.callbacks()
+	var err error
+	if cb != nil {
+		switch action {
+		case "start":
+			err = cb.StartVPN()
+		case "stop":
+			err = cb.StopVPN()
+		case "restart":
+			err = cb.RestartVPN()
+		}
+	} else {
+		switch action {
+		case "start":
+			if fd := s.lastFDNumber(); fd > 0 {
+				err = s.startCore(fd)
+			} else {
+				err = errors.New("当前环境没有可用的 VPN 通道")
+			}
+		case "stop":
+			s.stopCore()
+		case "restart":
+			if fd := s.lastFDNumber(); fd > 0 {
+				err = s.restartCore(fd)
+			}
+		}
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if action == "stop" {
+			if !s.isRunning() {
+				break
+			}
+		} else if s.isRunning() {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "running": s.isRunning()})
+}
+
+func (s *appState) lastFDNumber() int {
+	s.coreMu.Lock()
+	defer s.coreMu.Unlock()
+	return s.lastFD
+}
+
+func (s *appState) triggerRestart() bool {
+	if !s.isRunning() {
+		return false
+	}
+	if cb := s.callbacks(); cb != nil {
+		_ = cb.RestartVPN()
+		return true
+	}
+	if fd := s.lastFDNumber(); fd > 0 {
+		_ = s.restartCore(fd)
+		return true
+	}
+	return false
+}
+
+func (s *appState) ctlGet(path string) map[string]any {
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d%s", ctlHost, ctlPort, path), nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	var out map[string]any
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return nil
+	}
+	return out
+}
+
+func (s *appState) overview() map[string]any {
+	configs := s.ctlGet("/configs")
+	if configs == nil {
+		configs = map[string]any{}
+	}
+	conns := s.ctlGet("/connections")
+	if conns == nil {
+		conns = map[string]any{}
+	}
+	version := s.ctlGet("/version")
+	if version == nil {
+		version = map[string]any{}
+	}
+	running := s.isRunning()
+	cpu := 0.0
+	mem := int64(0)
+	uptime := 0
+	pid := any(nil)
+	if running {
+		cpu, mem = s.stats()
+		pid = os.Getpid()
+		s.coreMu.Lock()
+		started := s.startedAt
+		s.coreMu.Unlock()
+		if !started.IsZero() {
+			uptime = int(time.Since(started).Seconds())
+		}
+	}
+	outConfigs := map[string]any{}
+	keys := []string{"mode", "mixed-port", "port", "socks-port", "allow-lan", "log-level", "ipv6", "tun", "bind-address"}
+	for _, key := range keys {
+		if v, ok := configs[key]; ok {
+			outConfigs[key] = v
+		}
+	}
+	connList, _ := conns["connections"].([]any)
+	return map[string]any{
+		"cpu":           cpu,
+		"mem_mib":       mem,
+		"running":       running,
+		"pid":           pid,
+		"uptime":        uptime,
+		"version":       strOr(version["version"], ""),
+		"active":        s.activeName(),
+		"configs":       outConfigs,
+		"downloadTotal": numOr(conns["downloadTotal"], 0),
+		"uploadTotal":   numOr(conns["uploadTotal"], 0),
+		"connections":   len(connList),
+	}
+}
+
+func (s *appState) stats() (float64, int64) {
+	ticks := selfTicks()
+	rssKB := selfRSSKB()
+	now := time.Now()
+	s.coreMu.Lock()
+	lastTicks := s.cpuTicks
+	lastAt := s.cpuAt
+	cpu := 0.0
+	if lastAt.IsZero() {
+		s.cpuTicks = ticks
+		s.cpuAt = now
+	} else if now.Sub(lastAt) > 200*time.Millisecond {
+		if ticks >= lastTicks {
+			cpu = float64(ticks-lastTicks) / 100.0 / now.Sub(lastAt).Seconds() * 100.0
+		}
+		s.cpuTicks = ticks
+		s.cpuAt = now
+	}
+	s.coreMu.Unlock()
+	if cpu < 0 {
+		cpu = 0
+	}
+	cpu = float64(int(cpu*10+0.5)) / 10
+	return cpu, rssKB / 1024
+}
+
+func selfTicks() int64 {
+	raw, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return 0
+	}
+	text := string(raw)
+	idx := strings.LastIndex(text, ")")
+	if idx < 0 || idx+2 >= len(text) {
+		return 0
+	}
+	fields := strings.Fields(text[idx+2:])
+	if len(fields) < 13 {
+		return 0
+	}
+	utime, _ := strconv.ParseInt(fields[11], 10, 64)
+	stime, _ := strconv.ParseInt(fields[12], 10, 64)
+	return utime + stime
+}
+
+func selfRSSKB() int64 {
+	raw, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "VmRSS:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+					return v
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func strOr(v any, def string) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return def
+}
+
+func numOr(v any, def float64) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case int:
+		return float64(t)
+	case int64:
+		return float64(t)
+	}
+	return def
+}
+
+func int64Or(v any, def int64) int64 {
+	return int64(numOr(v, float64(def)))
+}
+
+func (s *appState) handleLogs(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 200
+	}
+	s.logMu.Lock()
+	items := make([]logEntry, 0, len(s.logs))
+	for _, e := range s.logs {
+		if after > 0 && e.ID <= after {
+			continue
+		}
+		items = append(items, e)
+	}
+	s.logMu.Unlock()
+	if len(items) > limit {
+		items = items[len(items)-limit:]
+	}
+	writeJSON(w, 200, map[string]any{"logs": items})
+}
+
+func (s *appState) lookupIP(proxy string) map[string]any {
+	client := &http.Client{Timeout: 4 * time.Second}
+	if proxy != "" {
+		if u, err := url.Parse(proxy); err == nil {
+			client.Transport = &http.Transport{Proxy: http.ProxyURL(u)}
+		}
+	}
+	get := func(target string) (map[string]any, error) {
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) MihomoBox")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		var data map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+	if data, err := get("http://ip-api.com/json/?fields=status,country,regionName,city,isp,query&lang=zh-CN"); err == nil {
+		if strOr(data["status"], "") == "success" {
+			parts := make([]string, 0, 4)
+			for _, v := range []any{data["country"], data["regionName"], data["city"], data["isp"]} {
+				if part := strOr(v, ""); part != "" {
+					parts = append(parts, part)
+				}
+			}
+			ip := map[string]any{"ip": strOr(data["query"], ""), "label": strings.Join(parts, " ")}
+			return ip
+		}
+	}
+	if data, err := get("https://ipwho.is/"); err == nil {
+		if ok, _ := data["success"].(bool); ok {
+			conn, _ := data["connection"].(map[string]any)
+			parts := make([]string, 0, 4)
+			for _, v := range []any{data["country"], data["region"], data["city"], conn["isp"], conn["org"]} {
+				if part := strOr(v, ""); part != "" {
+					parts = append(parts, part)
+				}
+			}
+			return map[string]any{"ip": strOr(data["ip"], ""), "label": strings.Join(parts, " ")}
+		}
+	}
+	return nil
+}
+
+func (s *appState) egress(refresh bool) map[string]any {
+	s.egressMu.Lock()
+	if !refresh && s.egressData != nil && time.Since(s.egressAt) < 300*time.Second {
+		data := s.egressData
+		s.egressMu.Unlock()
+		return data
+	}
+	s.egressMu.Unlock()
+
+	configs := s.ctlGet("/configs")
+	if configs == nil {
+		configs = map[string]any{}
+	}
+	port := int64Or(configs["mixed-port"], 0)
+	if port == 0 {
+		port = int64Or(configs["port"], 7890)
+	}
+	if port == 0 {
+		port = 7890
+	}
+	var proxied any
+	if s.isRunning() {
+		proxied = s.lookupIP(fmt.Sprintf("http://127.0.0.1:%d", port))
+	}
+	data := map[string]any{"direct": s.lookupIP(""), "proxied": proxied}
+	s.egressMu.Lock()
+	s.egressAt = time.Now()
+	s.egressData = data
+	s.egressMu.Unlock()
+	return data
+}

@@ -12,7 +12,8 @@
 | 文件 | 说明 |
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
-| `mihomo-box-0.1.0-linux-x64.tar.gz` | 免安装版，解压后执行 `./mihomobox` |
+| `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
+| `MihomoBox-0.2.0-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -66,6 +67,11 @@ python -m PyInstaller --noconfirm --clean --onefile --name mihomobox-server \
 ```
 
 具体打包脚本见 `scripts/build_app.sh`；AppImage 使用 `appimagetool` 构建。
+
+## Android 完整 VPN 版
+
+`android/` 下是原生 Android 客户端：App 进程内运行 Go 封装的 mihomo 内核与同一套网页界面，
+通过 `VpnService` 建立 TUN 接管整机流量（gVisor 栈），详见 [android/README.md](android/README.md)。
 
 ## 许可证
 

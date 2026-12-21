@@ -1,0 +1,87 @@
+package com.mihomobox.app;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.VpnService;
+import android.os.Bundle;
+import android.util.Log;
+
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import android.widget.Toast;
+
+import mobilebox.Mobilebox;
+
+public class MainActivity extends Activity {
+    private static final int VPN_REQUEST = 1001;
+    private WebView webView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(Color.parseColor("#EEF0F5"));
+        getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
+
+        webView = new WebView(this);
+        setContentView(webView);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        webView.setWebViewClient(new WebViewClient());
+        webView.setBackgroundColor(Color.parseColor("#EEF0F5"));
+
+        try {
+            long port = Mobilebox.port();
+            webView.loadUrl("http://127.0.0.1:" + port + "/");
+        } catch (Throwable t) {
+            Log.e(MihomoBoxApp.TAG, "load url failed", t);
+            Toast.makeText(this, "初始化失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+
+        requestVpnPermission();
+    }
+
+    private void requestVpnPermission() {
+        try {
+            Intent intent = VpnService.prepare(this);
+            if (intent != null) {
+                startActivityForResult(intent, VPN_REQUEST);
+            }
+        } catch (Throwable t) {
+            Log.e(MihomoBoxApp.TAG, "prepare vpn failed", t);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == VPN_REQUEST && resultCode != RESULT_OK) {
+            Toast.makeText(this, "未授予 VPN 权限，无法建立连接", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (webView != null) {
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
+    }
+}

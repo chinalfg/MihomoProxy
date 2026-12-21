@@ -10,3 +10,8 @@ bin/
 *.deb
 *.AppImage
 *.tar.gz
+*.apk
+android/.gradle/
+android/local.properties
+android/app/libs/*.aar
+android/mobilebox-go/config.yaml

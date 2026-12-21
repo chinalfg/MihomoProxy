@@ -1,0 +1,278 @@
+package mobilebox
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+func (s *appState) fetchWithInfo(rawURL string) (string, *userInfo, error) {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
+	}
+	req.Header.Set("User-Agent", "mihomo/1.19")
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", nil, fmt.Errorf("下载订阅失败: HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
+	}
+	return string(body), parseUserInfo(resp.Header.Get("subscription-userinfo")), nil
+}
+
+func userInfoMap(u *userInfo) map[string]any {
+	return map[string]any{"upload": u.Upload, "download": u.Download, "total": u.Total, "expire": u.Expire}
+}
+
+func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	content := body.Content
+	var info *userInfo
+	if body.URL != "" {
+		fetched, gotInfo, err := s.fetchWithInfo(body.URL)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		content, info = fetched, gotInfo
+	}
+	if content == "" {
+		writeErr(w, 400, "请提供订阅链接或 YAML 内容")
+		return
+	}
+	name, err := s.addProfile(body.Name, content, body.URL, info)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "name": name, "has_quota": info != nil})
+}
+
+func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (string, error) {
+	if strings.TrimSpace(rawName) == "" {
+		rawName = "订阅-" + time.Now().Format("0102-1504")
+	}
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		return "", err
+	}
+	if err := validateYAML(content); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(path); err == nil {
+		name, path, err = s.profilePath(name + "-" + time.Now().Format("150405"))
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	entry := map[string]any{"source_url": rawURL, "updated_at": time.Now().Format(timeFmt)}
+	if info != nil {
+		entry["subscription"] = userInfoMap(info)
+	}
+	s.meta[name] = entry
+	s.saveMeta()
+	if s.activeName() == "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			_ = os.WriteFile(s.activePath, raw, 0o600)
+			s.profileState["active"] = name
+			s.saveState()
+		}
+	}
+	s.mu.Unlock()
+	return name, nil
+}
+
+func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/profiles/")
+	parts := strings.SplitN(rest, "/", 2)
+	name := parts[0]
+	action := ""
+	if len(parts) == 2 {
+		action = parts[1]
+	}
+	switch {
+	case action == "" && r.Method == http.MethodDelete:
+		if err := s.removeProfile(name); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+	case action == "activate" && r.Method == http.MethodPost:
+		if err := s.activateProfile(name); err != nil {
+			writeErr(w, 404, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "active": s.activeName()})
+	case action == "refresh" && r.Method == http.MethodPost:
+		if err := s.refreshProfile(name); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+	case action == "raw" && r.Method == http.MethodGet:
+		s.handleRawGet(w, name)
+	case action == "raw" && r.Method == http.MethodPut:
+		s.handleRawPut(w, r, name)
+	default:
+		writeErr(w, 404, "Not Found")
+	}
+}
+
+func (s *appState) removeProfile(rawName string) error {
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeName() == name {
+		return errors.New("不能删除正在使用的配置")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return errors.New("配置不存在")
+	}
+	_ = os.Remove(path)
+	delete(s.meta, name)
+	s.saveMeta()
+	return nil
+}
+
+func (s *appState) activateProfile(rawName string) error {
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return errors.New("配置不存在")
+	}
+	if err := validateYAML(string(raw)); err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.activePath, raw, 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.profileState["active"] = name
+	s.saveState()
+	s.mu.Unlock()
+	s.triggerRestart()
+	return nil
+}
+
+func (s *appState) refreshProfile(rawName string) error {
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	entry := s.meta[name]
+	url := ""
+	if entry != nil {
+		url = strOr(entry["source_url"], "")
+	}
+	s.mu.Unlock()
+	if url == "" {
+		return errors.New("该配置没有订阅链接")
+	}
+	content, info, err := s.fetchWithInfo(url)
+	if err != nil {
+		return err
+	}
+	if err := validateYAML(content); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.meta[name] == nil {
+		s.meta[name] = map[string]any{}
+	}
+	s.meta[name]["updated_at"] = time.Now().Format(timeFmt)
+	if info != nil {
+		s.meta[name]["subscription"] = userInfoMap(info)
+	}
+	s.saveMeta()
+	active := s.activeName() == name
+	s.mu.Unlock()
+	if active {
+		if err := os.WriteFile(s.activePath, []byte(content), 0o600); err != nil {
+			return err
+		}
+		s.triggerRestart()
+	}
+	return nil
+}
+
+func (s *appState) handleRawGet(w http.ResponseWriter, rawName string) {
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		writeErr(w, 404, "配置不存在")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"name": name, "content": string(raw)})
+}
+
+func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName string) {
+	name, path, err := s.profilePath(rawName)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		writeErr(w, 404, "配置不存在")
+		return
+	}
+	if err := validateYAML(body.Content); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := os.WriteFile(path, []byte(body.Content), 0o600); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	restarted := false
+	if s.activeName() == name {
+		if err := os.WriteFile(s.activePath, []byte(body.Content), 0o600); err == nil {
+			restarted = s.triggerRestart()
+		}
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
+}
