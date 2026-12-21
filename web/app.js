@@ -180,7 +180,7 @@
     const info = titles[state.tab] || ['主页', ''];
     const version = state.overview && state.overview.version ? state.overview.version : '—';
     let sub = info[1];
-    if (state.tab === 'home') sub = '内核运行状态 · ' + version;
+    if (state.tab === 'home') sub = '内核运行状态 · alpha-smart 内核 ' + version.replace(/^alpha-smart-/, '');
     let actions = '';
     if (state.tab === 'home') {
       actions =
