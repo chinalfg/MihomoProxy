@@ -135,6 +135,7 @@
     { id: 'proxies', label: '代理', icon: 'proxy' },
     { id: 'profiles', label: '配置', icon: 'config' },
     { id: 'tools', label: '工具', icon: 'tools' },
+    { id: 'substore', label: '订阅', icon: 'doc' },
   ];
 
   function renderTabbar() {
@@ -174,6 +175,7 @@
       proxies: ['代理', '切换代理组与节点'],
       profiles: ['配置', '订阅与本地 YAML 配置'],
       tools: ['工具', '连接、规则、日志与内核设置'],
+      substore: ['Sub-Store', '订阅管理'],
     };
     const info = titles[state.tab] || ['主页', ''];
     const version = state.overview && state.overview.version ? state.overview.version : '—';
@@ -1227,6 +1229,9 @@
       renderProfiles();
     } else if (state.tab === 'tools') {
       renderTools();
+    } else if (state.tab === 'substore') {
+      el('view').innerHTML = '<div class="card substore-card">' +
+        '<iframe class="substore-frame" src="https://123.subzz.cc.cd/" title="Sub-Store"></iframe></div>';
     }
   }
 
