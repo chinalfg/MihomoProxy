@@ -35,6 +35,7 @@
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
     preset: '<rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h5"/>',
     updown: '<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
   };
 
   function svg(name, cls) {
@@ -73,6 +74,7 @@
     globalRules: null,
     proxyRes: null,
     proxyFilter: '',
+    unfold: new Set(),
     iconCache: {},
     menu: null,
   };
@@ -434,6 +436,12 @@
     if (state.tab === 'proxies' && !state.subpage) renderProxies();
   }
 
+  function saveUnfold() {
+    try {
+      localStorage.setItem('mihomo-unfold', JSON.stringify(Array.from(state.unfold)));
+    } catch (e) { /* ignore */ }
+  }
+
   function renderProxies() {
     if (state.tab !== 'proxies' || state.subpage) return;
     const view = el('view');
@@ -476,40 +484,48 @@
       html += '<div class="card"><div class="empty">当前配置没有代理组，导入包含节点的订阅后即可在这里切换。</div></div>';
     }
     state.proxyGroups.forEach((g, gi) => {
+      const expanded = activeFilter || state.unfold.has(g.name);
       const rows = [];
-      g.all.forEach((node, ni) => {
-        if (!activeFilter || activeFilter.test(node)) rows.push({ node: node, ni: ni });
-      });
-      html += '<section class="card group-card" data-group="' + gi + '">' +
-        '<div class="group-head">' +
+      if (expanded) {
+        g.all.forEach((node, ni) => {
+          if (!activeFilter || activeFilter.test(node)) rows.push({ node: node, ni: ni });
+        });
+      }
+      html += '<section class="card group-card' + (expanded ? '' : ' collapsed') + '" data-group="' + gi + '">' +
+        '<div class="group-head" data-group-toggle="' + gi + '">' +
           '<div class="grow"><div class="group-name">' + esc(g.name) + '</div>' +
           '<div class="group-current">当前：' + esc(g.now || '未选择') + '</div></div>' +
           '<div class="row gap-6"><span class="pill">' + esc(g.type) + '</span>' +
           '<button class="btn sm" data-test-group="' + gi + '">' + svg('bolt') + '测速</button></div>' +
-        '</div><div class="node-list">';
-      if (!rows.length) {
-        html += '<div class="empty">没有匹配的节点</div>';
-      }
-      rows.forEach((row) => {
-        const node = row.node;
-        const ni = row.ni;
-        const lat = state.latency[node];
-        let latHtml = '';
-        if (typeof lat === 'number') {
-          if (lat === -1) latHtml = '<span class="pill">测试中</span>';
-          else if (lat === 0) latHtml = '<span class="pill red">超时</span>';
-          else if (lat < 200) latHtml = '<span class="pill green">' + lat + ' ms</span>';
-          else if (lat < 500) latHtml = '<span class="pill amber">' + lat + ' ms</span>';
-          else latHtml = '<span class="pill red">' + lat + ' ms</span>';
+          '<span class="group-chev">' + svg('down') + '</span>' +
+        '</div>';
+      if (expanded) {
+        html += '<div class="node-list">';
+        if (!rows.length) {
+          html += '<div class="empty">没有匹配的节点</div>';
         }
-        const iconUrl = iconForNode(node);
-        html += '<button class="node-row ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '">' +
-          (iconUrl ? '<img class="node-icon" src="' + esc(iconUrl) + '" loading="lazy" onerror="this.remove()">' : '') +
-          '<span class="node-name">' + esc(node) + '</span>' + latHtml +
-          (g.now === node ? svg('check', 'check') : '') +
-          '</button>';
-      });
-      html += '</div></section>';
+        rows.forEach((row) => {
+          const node = row.node;
+          const ni = row.ni;
+          const lat = state.latency[node];
+          let latHtml = '';
+          if (typeof lat === 'number') {
+            if (lat === -1) latHtml = '<span class="pill">测试中</span>';
+            else if (lat === 0) latHtml = '<span class="pill red">超时</span>';
+            else if (lat < 200) latHtml = '<span class="pill green">' + lat + ' ms</span>';
+            else if (lat < 500) latHtml = '<span class="pill amber">' + lat + ' ms</span>';
+            else latHtml = '<span class="pill red">' + lat + ' ms</span>';
+          }
+          const iconUrl = iconForNode(node);
+          html += '<button class="node-row ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '">' +
+            (iconUrl ? '<img class="node-icon" src="' + esc(iconUrl) + '" loading="lazy" onerror="this.remove()">' : '') +
+            '<span class="node-name">' + esc(node) + '</span>' + latHtml +
+            (g.now === node ? svg('check', 'check') : '') +
+            '</button>';
+        });
+        html += '</div>';
+      }
+      html += '</section>';
     });
     html += '</div>';
     view.innerHTML = html;
@@ -1409,6 +1425,17 @@
     const testBtn = target.closest('[data-test-group]');
     if (testBtn) { testGroup(Number(testBtn.dataset.testGroup)); return; }
 
+    const groupToggle = target.closest('[data-group-toggle]');
+    if (groupToggle) {
+      const g = state.proxyGroups[Number(groupToggle.dataset.groupToggle)];
+      if (!g) return;
+      if (state.unfold.has(g.name)) state.unfold.delete(g.name);
+      else state.unfold.add(g.name);
+      saveUnfold();
+      renderProxies();
+      return;
+    }
+
     const nodeBtn = target.closest('[data-node]');
     if (nodeBtn) {
       const parts = nodeBtn.dataset.node.split(':');
@@ -2207,6 +2234,10 @@
       if (state.menu && Date.now() - state.menu.at > 150) closeProfileMenu();
     }, true);
     window.addEventListener('resize', () => { closeProfileMenu(); });
+    try {
+      const stored = JSON.parse(localStorage.getItem('mihomo-unfold') || '[]');
+      if (Array.isArray(stored)) state.unfold = new Set(stored.map(String));
+    } catch (e) { /* ignore */ }
     go('home');
     let ticks = 0;
     setInterval(() => {

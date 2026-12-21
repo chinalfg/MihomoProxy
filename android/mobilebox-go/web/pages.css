@@ -334,3 +334,11 @@ select.input {
 .tool-list > .grule-row:first-child { border-top: 0; }
 .grule-check { width: 20px; height: 20px; accent-color: var(--blue); flex: none; margin: 0 2px; }
 .grule-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 4px 2px; background: transparent; color: var(--text); }
+
+/* collapsible proxy groups */
+.group-head { align-items: center; cursor: pointer; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.group-card.collapsed { padding-bottom: 8px; }
+.group-chev { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; color: var(--muted); flex: none; transition: transform .2s ease; }
+.group-chev svg { width: 18px; height: 18px; }
+.group-card:not(.collapsed) .group-chev { transform: rotate(180deg); }
+.group-card.collapsed [data-test-group] { display: none; }
