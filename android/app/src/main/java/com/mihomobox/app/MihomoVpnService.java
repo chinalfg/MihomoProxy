@@ -91,9 +91,9 @@ public class MihomoVpnService extends VpnService {
     private void startTunnel() throws Exception {
         log("info", "正在建立 TUN 接口");
         Builder builder = new Builder();
-        builder.addAddress("198.18.0.1", 30);
+        builder.addAddress("172.19.0.1", 30);
         builder.addRoute("0.0.0.0", 0);
-        builder.addDnsServer("198.18.0.2");
+        builder.addDnsServer("172.19.0.2");
         builder.setMtu(9000);
         builder.setBlocking(false);
         builder.setSession("Mihomo Box");

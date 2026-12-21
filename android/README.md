@@ -19,8 +19,8 @@
    打开 `http://127.0.0.1:18080/`。
 3. 界面里点「启动」→ `/api/core/start` → Go 回调 `VpnController.startVPN()` →
    启动前台 `MihomoVpnService`。
-4. `MihomoVpnService` 用 `VpnService.Builder` 建立 TUN（地址 `198.18.0.1/30`，
-   路由 `0.0.0.0/0`，DNS `198.18.0.2`，MTU 9000），`detachFd()` 后把 fd 交给
+4. `MihomoVpnService` 用 `VpnService.Builder` 建立 TUN（地址 `172.19.0.1/30`，
+   路由 `0.0.0.0/0`，DNS `172.19.0.2`，MTU 9000），`detachFd()` 后把 fd 交给
    `Mobilebox.coreStart(fd)`；Go 侧把 `tun.file-descriptor` 注入当前配置并用 gVisor
    栈接管 TUN。
 5. 本 App 通过 `addDisallowedApplication(packageName)` 排除在 VPN 之外，保证内核
@@ -37,7 +37,7 @@ cp -r android/mobilebox-go ./mobilebox
 go get -tool golang.org/x/mobile/cmd/gobind@latest
 go install golang.org/x/mobile/cmd/gomobile@latest
 go install golang.org/x/mobile/cmd/gobind@latest
-gomobile bind -target=android/arm64 -androidapi 24 -tags with_gvisor \
+gomobile bind -target=android/arm64 -androidapi 24 -tags "with_gvisor,cmfa" \
   -o android/app/libs/mobilebox.aar ./mobilebox
 
 # 2) 编译 APK
@@ -47,6 +47,11 @@ gradle assembleRelease
 ```
 
 输出：`app/build/outputs/apk/release/app-release.apk`（arm64-v8a，约 41 MB）。
+
+> 必须带 `cmfa` 标签：未带时 mihomo 的 `buildAndroidRules` 会以普通应用身份读取
+> `/data/system/packages.xml` 获取应用 UID 表，Android 10+ 会返回 `permission denied`
+> 导致 TUN 启动失败。`cmfa` 是 Clash Meta for Android 使用的同一套标签，会跳过该读取
+> （以及关闭 loopback 探测、允许 VPN 外部路径等）。
 
 ## 已知限制
 
