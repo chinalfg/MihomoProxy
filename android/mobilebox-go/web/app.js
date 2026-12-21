@@ -60,7 +60,7 @@
     proxies: null,
     latency: {},
     profiles: null,
-    toolsTab: 'connections',
+    toolsTab: 'rules',
     tools: { connections: null, rules: null },
     logs: [],
     logsLoaded: false,
@@ -250,7 +250,7 @@
 
         '<section class="card">' +
           '<div class="card-head"><h2 class="card-title">实时会话</h2>' +
-          '<button class="btn sm" id="homeConnsAll">查看全部</button></div>' +
+          '<button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>' +
           '<div class="session-big"><span class="num" id="tileConns">0</span><span class="unit">个活动连接</span></div>' +
           '<div class="card-note" id="sessionNote">当前配置：—</div>' +
           '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
@@ -295,18 +295,45 @@
         .sort((a, b) => (b.download || 0) - (a.download || 0));
       if (el('tileConns')) el('tileConns').textContent = String(list.length);
       if (!list.length) { box.innerHTML = '<div class="empty">当前没有活动连接</div>'; return; }
-      box.innerHTML = list.slice(0, 8).map((c) => {
+      const shown = state.homeConnsAll ? list : list.slice(0, 8);
+      box.innerHTML = shown.map((c) => {
         const meta = c.metadata || {};
         const host = (meta.host || meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '');
         const chain = (c.chains || []).slice().reverse().join(' › ');
-        return '<div class="home-conn" data-home-conn="' + esc(c.id) + '">' +
+        let html = '<div class="home-conn" data-home-conn="' + esc(c.id) + '">' +
           '<div class="home-conn-main"><div class="conn-host">' + esc(host) + '</div>' +
           '<div class="conn-sub"><span class="pill blue">' + esc(meta.network || 'tcp') + '</span>' +
           '<span>' + esc(c.rule || '') + (c.rulePayload ? ' ' + esc(c.rulePayload) : '') + '</span>' +
           (meta.dnsMode ? '<span>DNS ' + esc(meta.dnsMode) + '</span>' : '') + '</div>' +
           (chain ? '<div class="conn-chain">' + esc(chain) + '</div>' : '') + '</div>' +
           '<div class="home-conn-traffic">↓' + fmtBytes(c.download) + '<br>↑' + fmtBytes(c.upload) + '</div></div>';
-      }).join('') + (list.length > 8 ? '<div class="card-note">还有 ' + (list.length - 8) + ' 个，点「查看全部」</div>' : '');
+        if (state.expandedConn === c.id) {
+          const rows = [
+            ['链接', host],
+            ['域名', meta.host || '—'],
+            ['目标 IP', (meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '')],
+            ['远程目标', meta.remoteDestination || '—'],
+            ['来源', (meta.sourceIP || '—') + (meta.sourcePort ? ':' + meta.sourcePort : '')],
+            ['入站', [meta.inboundName, meta.type].filter(Boolean).join(' · ') || '—'],
+            ['DNS 模式', meta.dnsMode || '—'],
+            ['嗅探域名', meta.sniffHost || '—'],
+            ['进程', meta.process || meta.processPath || '—'],
+            ['规则', (c.rule || '—') + (c.rulePayload ? ' ' + c.rulePayload : '')],
+            ['链路', chain || '—'],
+            ['流量', '↓' + fmtBytes(c.download) + ' ↑' + fmtBytes(c.upload)],
+            ['开始', c.start ? new Date(c.start).toLocaleString() : '—'],
+          ];
+          html += '<div class="conn-detail">' + rows.map((r) =>
+            '<div class="tool-row"><span class="k">' + r[0] + '</span>' +
+            '<span class="mono" style="word-break:break-all;text-align:right">' + esc(String(r[1])) + '</span></div>'
+          ).join('') +
+          '<div class="row gap-10 mt-14">' +
+          '<button class="btn sm" data-conn-copy="' + esc(host) + '">复制链接</button>' +
+          '<button class="btn sm danger" data-conn-close="' + esc(c.id) + '">关闭此会话</button>' +
+          '</div></div>';
+        }
+        return html;
+      }).join('') + (!state.homeConnsAll && list.length > 8 ? '<div class="card-note">还有 ' + (list.length - 8) + ' 个，点「查看全部」</div>' : '');
     } catch (e) {
       box.innerHTML = '<div class="empty">会话读取失败</div>';
     }
@@ -1096,7 +1123,6 @@
   }
 
   const TOOL_TABS = [
-    { id: 'connections', label: '实时会话' },
     { id: 'rules', label: '规则' },
     { id: 'logs', label: '日志' },
     { id: 'settings', label: '设置' },
@@ -1521,18 +1547,16 @@
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
     if (target.closest('#homeConnsAll')) {
-      state.toolsTab = 'connections';
-      go('tools');
-      loadToolsData();
+      state.homeConnsAll = !state.homeConnsAll;
+      loadHomeConns();
       return;
     }
 
     const homeConn = target.closest('[data-home-conn]');
-    if (homeConn) {
-      state.expandedConn = homeConn.dataset.homeConn;
-      state.toolsTab = 'connections';
-      go('tools');
-      loadToolsData();
+    if (homeConn && !target.closest('[data-conn-copy]') && !target.closest('[data-conn-close]')) {
+      const id = homeConn.dataset.homeConn;
+      state.expandedConn = state.expandedConn === id ? null : id;
+      loadHomeConns();
       return;
     }
 
@@ -1551,7 +1575,7 @@
         await api('/api/mihomo/connections/' + encodeURIComponent(connClose.dataset.connClose), { method: 'DELETE' });
         toast('已关闭此会话');
         state.expandedConn = null;
-        await loadToolsData();
+        await loadHomeConns();
       } catch (e) { toast(e.message); }
       return;
     }
