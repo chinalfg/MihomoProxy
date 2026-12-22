@@ -1015,3 +1015,5 @@ body { background: var(--bg); }
 .about-desc { color: var(--muted); font-size: 14px; line-height: 1.7; margin: 16px 6px 18px; }
 .about-update { padding: 12px 30px; font-size: 15px; }
 .about-hero .card-note { margin-top: 10px; }
+.substore-card { padding: 0; background: transparent; box-shadow: none; border-radius: 20px; overflow: hidden; }
+.substore-frame { display: block; width: 100%; border: none; border-radius: 20px; }
