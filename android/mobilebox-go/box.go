@@ -144,6 +144,7 @@ func Init(dataDir string) error {
 
 	st.loadState()
 	st.initCores()
+	st.syncPresetUpdates()
 	go st.warmPresets()
 	applyMemoryProfile(st.memoryMode())
 	st.startMemoryJanitor()

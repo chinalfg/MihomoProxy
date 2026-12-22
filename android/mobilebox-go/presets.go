@@ -2,12 +2,15 @@ package mobilebox
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // corePreset describes a core binary that ships inside the app package. The
@@ -100,8 +103,36 @@ func presetUnpackedSize(name string) int64 {
 	return int64(binary.LittleEndian.Uint32(tail))
 }
 
+// presetStampPath stores the SHA-256 of the bundled gzip that produced the
+// currently unpacked core, so an app upgrade replaces the cached binary.
+func (s *appState) presetStampPath(id string) string {
+	return filepath.Join(s.coresDir, id, "core.sha256")
+}
+
+func presetBundleHash(name string) (string, error) {
+	f, err := openPresetFile(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *appState) presetUpToDate(id, want string) bool {
+	if want == "" {
+		return false
+	}
+	raw, err := os.ReadFile(s.presetStampPath(id))
+	return err == nil && strings.TrimSpace(string(raw)) == want
+}
+
 // materializePreset unpacks the bundled gzip into cores/<id>/core. It is
-// idempotent and safe to call from concurrent goroutines.
+// idempotent and safe to call from concurrent goroutines; when the bundled
+// archive changes (app upgrade), the unpacked core is replaced atomically.
 func (s *appState) materializePreset(id string) error {
 	p, ok := findPreset(id)
 	if !ok {
@@ -110,15 +141,18 @@ func (s *appState) materializePreset(id string) error {
 	if s.coresDir == "" {
 		return errors.New("内核目录未初始化")
 	}
+	want, hashErr := presetBundleHash(p.File)
 	final := s.presetPath(id)
-	if st, err := os.Stat(final); err == nil && st.Size() > 512 {
+	st, statErr := os.Stat(final)
+	if statErr == nil && st.Size() > 512 && hashErr == nil && s.presetUpToDate(id, want) {
 		return nil
 	}
 	s.presetMu.Lock()
 	defer s.presetMu.Unlock()
-	if st, err := os.Stat(final); err == nil && st.Size() > 512 {
+	if st, err := os.Stat(final); err == nil && st.Size() > 512 && hashErr == nil && s.presetUpToDate(id, want) {
 		return nil
 	}
+	updated := statErr == nil && st.Size() > 512
 	src, err := openPresetFile(p.File)
 	if err != nil {
 		return fmt.Errorf("预置内核文件缺失: %w", err)
@@ -170,12 +204,21 @@ func (s *appState) materializePreset(id string) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
+	// Write the stamp only after the binary is in place, so a crash cannot
+	// make a stale core look up to date.
+	if hashErr == nil {
+		_ = os.WriteFile(s.presetStampPath(id), []byte(want+"\n"), 0o600)
+	}
 	version := p.Version
 	if probed := probeCoreVersion(final); probed != "" {
 		version = probed
 	}
 	s.updateCoreMeta(p.ID, n, version, arch)
-	s.appendLog("info", "[app] 解压预置内核: "+p.Name)
+	if updated {
+		s.appendLog("info", "[app] 预置内核已升级: "+p.Name+" ("+version+")")
+	} else {
+		s.appendLog("info", "[app] 解压预置内核: "+p.Name)
+	}
 	return nil
 }
 
@@ -200,6 +243,23 @@ func (s *appState) updateCoreMeta(id string, size int64, version, arch string) {
 			s.saveCoresLocked()
 		}
 		return
+	}
+}
+
+// syncPresetUpdates replaces an already-unpacked preset core when the bundled
+// archive changed, before the VPN starts so the upgraded binary takes effect
+// immediately. First-time extraction is left to warmPresets in the background.
+func (s *appState) syncPresetUpdates() {
+	for _, p := range corePresets {
+		want, err := presetBundleHash(p.File)
+		if err != nil || s.presetUpToDate(p.ID, want) {
+			continue
+		}
+		if st, err := os.Stat(s.presetPath(p.ID)); err == nil && st.Size() > 512 {
+			if err := s.materializePreset(p.ID); err != nil {
+				s.appendLog("warn", "[app] 预置内核更新失败: "+err.Error())
+			}
+		}
 	}
 }
 

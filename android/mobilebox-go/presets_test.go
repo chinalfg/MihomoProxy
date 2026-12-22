@@ -221,6 +221,69 @@ func TestPresetRealCore(t *testing.T) {
 	}
 }
 
+func TestPresetUpgradeReplacesCachedCore(t *testing.T) {
+	makeGz := func(marker string) []byte {
+		elf := fakeELF(183)
+		elf = append(elf, make([]byte, 4096)...)
+		copy(elf[128:], []byte("Mihomo Meta v1.19.14 "+marker))
+		var gz bytes.Buffer
+		w := gzip.NewWriter(&gz)
+		if _, err := w.Write(elf); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return gz.Bytes()
+	}
+	v1, v2 := makeGz("old-build"), makeGz("new-build-0.5.2")
+	presets := []corePreset{{ID: "preset-test", Name: "测试预置内核", File: "preset/test.gz", Version: "0.5.2"}}
+	current := v1
+	withPreset(t, presets, func(string) (io.ReadCloser, error) {
+		return testPresetFile{bytes.NewReader(current)}, nil
+	})
+
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{},
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+	}
+	if err := os.MkdirAll(s.coresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.initCores()
+	if err := s.materializePreset("preset-test"); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(s.coresDir, "preset-test", "core")
+	got, err := os.ReadFile(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte("old-build")) {
+		t.Fatal("v1 not unpacked")
+	}
+
+	// App upgrade: the bundled archive changes while the cached core remains.
+	current = v2
+	s.syncPresetUpdates()
+	got, err = os.ReadFile(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte("new-build-0.5.2")) {
+		t.Fatal("cached core was not replaced after preset upgrade")
+	}
+	// Subsequent calls are a no-op.
+	before, _ := os.Stat(final)
+	s.syncPresetUpdates()
+	after, _ := os.Stat(final)
+	if before.ModTime() != after.ModTime() {
+		t.Fatal("preset unexpectedly re-extracted")
+	}
+}
+
 // testPresetFile is a readable, seekable, closable in-memory file.
 type testPresetFile struct{ *bytes.Reader }
 
