@@ -15,7 +15,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.4.2-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.4.3-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -42,6 +42,7 @@
   「扩展」页可切换扩展脚本、前往配置脚本、添加快捷规则预设（屏蔽 QUIC / STUN / DoT、防回环、局域网直连等），
   并进入「控制全局附加规则」为单个配置开关全局规则。
 - **工具**：规则 / 日志 / 设置三张折叠卡；实时日志，内核启停与运行参数，
+  设置页可选 TUN 栈（gVisor / Mips，Mips 为内核默认高性能栈，切换后自动重启内核生效），
   设置里可检查内核更新（跟随上游 jieluojun/mihomo 自动打包发版，见 GitHub Actions）。
 - **订阅**：内置 Sub-Store 页签，直接管理订阅。
 

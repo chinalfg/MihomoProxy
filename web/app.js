@@ -93,6 +93,7 @@
     unfold: new Set(),
     iconCache: {},
     menu: null,
+    tunStack: null,
   };
 
   async function api(path, options) {
@@ -1429,6 +1430,7 @@
       ['IPv6', cfg['ipv6'] ? '开启' : '关闭'],
       ['日志等级', cfg['log-level'] || '—'],
       ['TUN 模式', tun.enable ? '开启' : '关闭'],
+      ['TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—')],
     ];
     let html = '<div class="stack">' +
       '<section class="card"><div class="card-head"><h2 class="card-title">内核控制</h2>' +
@@ -1443,8 +1445,18 @@
     rows.forEach((r) => {
       html += '<div class="tool-row"><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + '</span></div>';
     });
-    html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>' +
-      '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
+    html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>';
+    if (state.tunStack) {
+      const curStack = state.tunStack;
+      html += '<section class="card"><div class="card-head"><h2 class="card-title">TUN 栈</h2>' +
+        '<span class="pill blue">' + (curStack === 'mips' ? 'Mips' : 'gVisor') + '</span></div>' +
+        '<div class="card-note">gVisor 兼容稳定；Mips 是内核默认的高性能栈，内存占用更低、吞吐更高。切换后会自动重启内核生效。</div>' +
+        '<div class="segmented mt-14">' +
+        '<button data-tun-stack="gvisor" class="' + (curStack === 'gvisor' ? 'active' : '') + '">gVisor</button>' +
+        '<button data-tun-stack="mips" class="' + (curStack === 'mips' ? 'active' : '') + '">Mips</button>' +
+        '</div></section>';
+    }
+    html += '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
       '<div class="card-note">内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
       '<div class="row gap-10 mt-14"><button class="btn primary" id="kernelUpdateBtn">检查更新</button>' +
@@ -1462,6 +1474,12 @@
         await loadLogs(false);
       } else {
         await refreshOverview();
+        try {
+          const ts = await api('/api/tun-stack');
+          state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
+        } catch (e) {
+          state.tunStack = null;
+        }
       }
     } catch (e) {
       if (tab === 'rules') state.tools.rules = [];
@@ -1560,6 +1578,26 @@
         return;
       }
       handleProfileMenu(act);
+      return;
+    }
+
+    const tunBtn = target.closest('[data-tun-stack]');
+    if (tunBtn) {
+      const next = tunBtn.dataset.tunStack;
+      if (next === state.tunStack || tunBtn.disabled) return;
+      tunBtn.disabled = true;
+      try {
+        const res = await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) });
+        state.tunStack = res && res.stack ? res.stack : next;
+        const suffix = res && res.restarted ? '，内核重启中' : '';
+        toast('TUN 栈已切换为 ' + (state.tunStack === 'mips' ? 'Mips' : 'gVisor') + suffix);
+        await refreshOverview();
+        if (state.tab === 'tools' && state.toolsTab === 'settings') renderTools();
+        else renderHeader();
+      } catch (e) {
+        toast(e.message);
+        tunBtn.disabled = false;
+      }
       return;
     }
 

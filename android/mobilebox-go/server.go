@@ -61,6 +61,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleCoreAction(w, strings.TrimPrefix(path, "/api/core/"))
 	case path == "/api/logs" && method == http.MethodGet:
 		s.handleLogs(w, r)
+	case path == "/api/tun-stack" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleTunStack(w, r)
 	case path == "/api/profiles" && method == http.MethodGet:
 		writeJSON(w, 200, s.listProfiles())
 	case path == "/api/profiles/import" && method == http.MethodPost:

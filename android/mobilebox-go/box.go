@@ -1,7 +1,8 @@
 // Package mobilebox embeds the mihomo core and the Mihomo Box HTTP API so the
 // Android application can run everything in a single process. The VpnService
 // creates a TUN file descriptor and hands it to CoreStart; mihomo then serves
-// the TUN with its gVisor stack while this package serves the web UI on
+// the TUN with its selected stack (gVisor by default, Mips optional) while this
+// package serves the web UI on
 // 127.0.0.1.
 package mobilebox
 
@@ -330,7 +331,7 @@ func (s *appState) startCore(fd int) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
-	patched, err := patchConfig(raw, fd)
+	patched, err := patchConfig(raw, fd, s.tunStack())
 	if err != nil {
 		return err
 	}
@@ -390,9 +391,26 @@ func (s *appState) restartCore(fd int) error {
 	return s.startCore(fd)
 }
 
+func normalizeTunStack(v any) string {
+	raw, _ := v.(string)
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mips":
+		return "mips"
+	default:
+		return "gvisor"
+	}
+}
+
+// tunStack returns the persisted TUN stack choice ("gvisor" or "mips").
+func (s *appState) tunStack() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return normalizeTunStack(s.profileState["tun_stack"])
+}
+
 // patchConfig injects Android TUN fields into the active profile without
 // touching the stored YAML.
-func patchConfig(raw []byte, fd int) ([]byte, error) {
+func patchConfig(raw []byte, fd int, stack string) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("YAML 解析失败: %w", err)
@@ -409,7 +427,7 @@ func patchConfig(raw []byte, fd int) ([]byte, error) {
 		tun = map[string]any{}
 	}
 	tun["enable"] = true
-	tun["stack"] = "gvisor"
+	tun["stack"] = normalizeTunStack(stack)
 	tun["file-descriptor"] = fd
 	tun["auto-route"] = false
 	tun["auto-detect-interface"] = false
