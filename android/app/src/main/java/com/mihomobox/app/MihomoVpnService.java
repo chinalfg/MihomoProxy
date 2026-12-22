@@ -39,7 +39,7 @@ public class MihomoVpnService extends VpnService {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "Mihomo Box", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, "Mihomo Proxy", NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
@@ -51,7 +51,7 @@ public class MihomoVpnService extends VpnService {
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("Mihomo Box 运行中")
+                .setContentTitle("Mihomo Proxy 运行中")
                 .setContentText("流量正在通过 Mihomo 内核")
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentIntent(pi)
@@ -96,7 +96,7 @@ public class MihomoVpnService extends VpnService {
         builder.addDnsServer("172.19.0.2");
         builder.setMtu(9000);
         builder.setBlocking(false);
-        builder.setSession("Mihomo Box");
+        builder.setSession("Mihomo Proxy");
         builder.setMetered(false);
         try {
             builder.addDisallowedApplication(getPackageName());
