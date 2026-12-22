@@ -461,7 +461,9 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 		doc["mixed-port"] = 7890
 	}
 	doc["allow-lan"] = false
-	for k, v := range opts.overrides { doc[k] = v }
+	for k, v := range opts.overrides {
+		doc[k] = v
+	}
 	if opts.controller != "" {
 		doc["external-controller"] = opts.controller
 	}
@@ -595,6 +597,8 @@ func (s *appState) cfgOverrides() map[string]any {
 	defer s.mu.Unlock()
 	m, _ := s.profileState["cfg_overrides"].(map[string]any)
 	out := map[string]any{}
-	for k, v := range m { out[k] = v }
+	for k, v := range m {
+		out[k] = v
+	}
 	return out
 }
