@@ -1264,3 +1264,5 @@ body.has-bg .s-log-toggle, body.has-bg .s-logcard, body.has-bg .log-box { backgr
 @media (max-width: 420px) {
   .uc-ov-grid { grid-template-columns: 1fr; }
 }
+body.has-bg .modal, body.has-bg .modal-card, body.has-bg .modal-box { background:rgba(255,255,255,.55) !important; backdrop-filter:blur(20px) saturate(160%); }
+body.has-bg .modal .card { background:transparent !important; box-shadow:none !important; }
