@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
 }
@@ -47,11 +49,9 @@ dependencies {
 }
 
 // 启动图标以 base64 文本存仓库，配置阶段解码为 PNG（推送通道不支持二进制）
-run {
-    val src = file("ic_launcher.png.b64")
-    val dst = file("src/main/res/drawable-nodpi/ic_launcher.png")
-    if (src.exists()) {
-        dst.parentFile.mkdirs()
-        dst.writeBytes(java.util.Base64.getDecoder().decode(src.readText().trim()))
-    }
+val iconSrc = file("ic_launcher.png.b64")
+val iconDst = file("src/main/res/drawable-nodpi/ic_launcher.png")
+if (iconSrc.exists()) {
+    iconDst.parentFile.mkdirs()
+    iconDst.writeBytes(Base64.getDecoder().decode(iconSrc.readText().trim()))
 }
