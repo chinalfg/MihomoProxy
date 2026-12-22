@@ -10,7 +10,7 @@
     config: '<path d="M4 7h7M17 7h3M4 12h3M11 12h9M4 17h7M17 17h3"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/>',
     tools: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2 2.6-2.6z"/>',
     doc: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4M9 13h6M9 17h6"/>',
-    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+    gear: '<path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3 3.7-3.7z"/>',
     moon: '<path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.9-3M4 4.5V8h3.5M4 13a8 8 0 0 0 14.9 3M20 19.5V16h-3.5"/>',
     check: '<path d="m5 12 5 5L20 7"/>',
@@ -39,7 +39,6 @@
     tune: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
     eyeoff: '<path d="m3 3 18 18"/><path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.4 4.4 9.4 6a15 15 0 0 1-3 3.7M6.4 7.4A15 15 0 0 0 2.6 12c1 1.6 4.4 6 9.4 6 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
     text: '<path d="M5 6h14M12 6v13M9 19h6"/>',
-    chip: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v2M14 3v2M10 19v2M14 19v2M3 10h2M3 14h2M19 10h2M19 14h2"/>',
   };
 
   function svg(name, cls) {
@@ -95,16 +94,6 @@
     iconCache: {},
     menu: null,
     tunStack: null,
-    memMode: null,
-    cores: null,
-    textScale: localStorage.getItem('mihomo-text-scale') || 'md',
-    pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
-    accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
-    themeMode: (function () {
-      const stored = localStorage.getItem('mihomo-theme-mode');
-      if (stored === 'auto' || stored === 'light' || stored === 'dark') return stored;
-      return localStorage.getItem('mihomo-theme') === 'dark' ? 'dark' : 'light';
-    })(),
     egressHidden: localStorage.getItem('mihomo-egress-hidden') === '1',
     homeLogPaused: false,
   };
@@ -154,118 +143,17 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
-  const ACCENTS = [
-    { name: '默认蓝', hex: '#2f6bff' },
-    { name: '靛蓝', hex: '#4f46e5' },
-    { name: '紫罗兰', hex: '#7c5cff' },
-    { name: '玫红', hex: '#e5488f' },
-    { name: '赤红', hex: '#e5484d' },
-    { name: '暖橙', hex: '#f08a24' },
-    { name: '琥珀', hex: '#d9a11a' },
-    { name: '翠绿', hex: '#22a06b' },
-    { name: '青碧', hex: '#0ea5a4' },
-    { name: '石墨', hex: '#5b6478' },
-  ];
-  const TEXT_SCALES = [['sm', '小', 0.92], ['md', '标准', 1], ['lg', '大', 1.08]];
-  const THEME_MODES = [['auto', '自动'], ['light', '浅色'], ['dark', '深色']];
-  const DARK_MEDIA = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-
-  function themeModeLabel(mode) {
-    const hit = THEME_MODES.find((m) => m[0] === mode);
-    return hit ? hit[1] : '浅色';
-  }
-
-  function accentName(hex) {
-    const hit = ACCENTS.find((a) => a.hex === hex);
-    return hit ? hit.name : '自定义';
-  }
-
-  function hexToRgb(hex) {
-    const h = String(hex || '').replace('#', '');
-    const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
-    const n = parseInt(full || '2f6bff', 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
-
-  function tintColor(rgb, ratio) {
-    const mix = rgb.map((v) => Math.round(v + (255 - v) * ratio));
-    return 'rgb(' + mix.join(', ') + ')';
-  }
-
-  function applyAccent() {
-    const root = document.documentElement;
-    const rgb = hexToRgb(state.accent);
-    const dark = state.theme === 'dark';
-    root.style.setProperty('--blue', state.accent);
-    root.style.setProperty('--a', state.accent);
-    root.style.setProperty('--b', state.accent);
-    root.style.setProperty('--blue-soft', 'rgba(' + rgb.join(', ') + ',' + (dark ? '.18' : '.10') + ')');
-    root.style.setProperty('--blue-tint', dark ? tintColor(rgb, .55) : state.accent);
-  }
-
-  function resolveTheme() {
-    if (state.themeMode === 'auto') {
-      return DARK_MEDIA && DARK_MEDIA.matches ? 'dark' : 'light';
-    }
-    return state.themeMode === 'dark' ? 'dark' : 'light';
-  }
-
-  function applyTheme() {
-    state.theme = resolveTheme();
-    const root = document.documentElement;
-    root.setAttribute('data-theme', state.theme);
-    root.setAttribute('data-black', state.pureBlack ? '1' : '0');
-    const scale = (TEXT_SCALES.find((s) => s[0] === state.textScale) || TEXT_SCALES[1])[2];
-    root.style.setProperty('--ui-scale', String(scale));
-    applyAccent();
-    try {
-      localStorage.setItem('mihomo-theme', state.theme);
-      localStorage.setItem('mihomo-theme-mode', state.themeMode);
-      localStorage.setItem('mihomo-accent', state.accent);
-      localStorage.setItem('mihomo-pure-black', state.pureBlack ? '1' : '0');
-      localStorage.setItem('mihomo-text-scale', state.textScale);
-    } catch (e) { /* ignore */ }
-  }
-
   function setTheme(theme) {
-    state.themeMode = theme === 'dark' ? 'dark' : 'light';
-    applyTheme();
-  }
-
-  function renderTheme(box) {
-    const resolved = state.theme === 'dark' ? '深色' : '浅色';
-    let html = '<div class="stack">' +
-      '<section class="card"><div class="card-head"><h2 class="card-title">主题模式</h2>' +
-      '<span class="pill blue">' + resolved + '</span></div>' +
-      '<div class="card-note">自动：跟随系统外观在浅色和深色之间切换。</div>' +
-      '<div class="segmented pill-seg mt-14">' +
-      THEME_MODES.map((m) => '<button data-theme-mode="' + m[0] + '" class="' + (state.themeMode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') +
-      '</div></section>' +
-      '<section class="card"><div class="card-head"><h2 class="card-title">主题色彩</h2>' +
-      '<span class="card-note" style="margin-top:0">' + esc(accentName(state.accent)) + '</span></div>' +
-      '<div class="swatch-grid">' +
-      ACCENTS.map((a) => {
-        const on = a.hex.toLowerCase() === String(state.accent).toLowerCase();
-        return '<button class="swatch' + (on ? ' on' : '') + '" data-accent="' + a.hex + '" title="' + a.name + '">' +
-          '<span class="swatch-dot" style="background:' + a.hex + '">' + (on ? svg('check') : '') + '</span>' +
-          '<span class="swatch-name">' + a.name + '</span></button>';
-      }).join('') +
-      '</div></section>' +
-      '<section class="card"><div class="card-head"><h2 class="card-title">纯黑模式</h2>' +
-      '<button class="switch' + (state.pureBlack ? ' on' : '') + '" data-pure-black role="switch" aria-checked="' + (state.pureBlack ? 'true' : 'false') + '"><i></i></button></div>' +
-      '<div class="card-note">深色模式下使用纯黑背景，OLED 屏更省电。</div></section>' +
-      '<section class="card"><div class="card-head"><h2 class="card-title">文本缩放</h2></div>' +
-      '<div class="segmented pill-seg mt-14">' +
-      TEXT_SCALES.map((t) => '<button data-text-scale="' + t[0] + '" class="' + (state.textScale === t[0] ? 'active' : '') + '">' + t[1] + '</button>').join('') +
-      '</div></section></div>';
-    box.innerHTML = html;
+    state.theme = theme;
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('mihomo-theme', theme);
   }
 
   const TABS = [
     { id: 'home', label: '主页', icon: 'home' },
     { id: 'proxies', label: '代理', icon: 'proxy' },
     { id: 'profiles', label: '配置', icon: 'config' },
-    { id: 'tools', label: '工具', icon: 'tools' },
+    { id: 'substore', label: 'Sub-Store', icon: 'resource' },
   ];
 
   function accHead(icon, title, summary, open, attr) {
@@ -308,13 +196,16 @@
         '</div>';
       return;
     }
-    const titles = { home: '主页', proxies: '代理', profiles: '配置', tools: '工具', substore: 'Sub' };
+    const titles = { home: '主页', proxies: '代理', profiles: '配置', tools: '工具', substore: 'Sub-Store' };
     const ov = state.overview || {};
     const ver = 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '');
     const sub = state.tab === 'home' ? '内核运行状态 · ' + ver
       : state.tab === 'substore' ? 'Sub-Store 订阅管理'
       : ver;
     let actions = '';
+    if (state.tab === 'home') {
+      actions += '<button class="round-btn" id="homeBurger" title="更多功能" style="font-size:16px">☰</button>';
+    }
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
@@ -342,6 +233,13 @@
       '</div></div>';
   }
 
+  function sRow(icon, color, name, desc, right) {
+    return '<div class="s-row"><span class="s-ic" style="background:' + color + '">' + icon + '</span>' +
+      '<span class="s-main"><span class="s-name">' + name + '</span>' +
+      (desc ? '<span class="s-desc">' + desc + '</span>' : '') + '</span>' +
+      '<span class="s-right">' + (right || '') + '</span></div>';
+  }
+
   function renderHome() {
     const ov = state.overview || {};
     const cfg = ov.configs || {};
@@ -349,106 +247,85 @@
     const acc = state.homeAcc;
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
     const stackLabel = state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN');
-    return '' +
-      '<div class="stack">' +
-        '<section class="card status-card">' +
-          '<div class="status-row">' +
-            '<div class="status-left">' +
-              '<span class="status-pill" id="coreStatusPill"><span class="dot"></span><span id="coreStatusText">连接中</span></span>' +
-              '<button class="core-chip" id="coreSwitchBtn" title="导入 / 切换内核">' + svg('chip') + '<span id="coreChipText">内置内核</span></button>' +
-            '</div>' +
-            '<button class="gear-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button>' +
-          '</div>' +
-          '<div class="mini-pills">' +
-            '<span class="mini-pill" id="pillPid">PID —</span>' +
-            '<span class="mini-pill" id="pillCpu">CPU —</span>' +
-            '<span class="mini-pill" id="pillMem">MEM —</span>' +
-          '</div>' +
-          '<div class="tiles-3">' +
-            '<div class="tile"><div class="tile-label">运行时长</div><div class="tile-value" id="tileUptime">00:00:00</div></div>' +
-            '<div class="tile"><div class="tile-label">混合端口</div><div class="tile-value" id="tilePort">—</div></div>' +
-            '<div class="tile"><div class="tile-label">代理模式</div><div class="tile-value" id="tileStack">' + esc(stackLabel) + '</div></div>' +
-          '</div>' +
-          '<div class="card-note" id="heroNodeLine">当前节点：—</div>' +
-        '</section>' +
+    return '<div class="surge">' +
+      '<div class="s-sec"><div class="s-group">' +
+        '<div class="s-row"><span class="s-ic" style="background:#34c759">⏻</span>' +
+          '<span class="s-main"><span class="s-name" id="coreStatusText">连接中</span>' +
+          '<span class="s-desc"><span id="heroNodeLine">—</span></span><span class="s-desc"><span id="pillPid">PID —</span> · <span id="pillCpu">CPU —</span> · <span id="pillMem">MEM —</span></span></span>' +
+          '<button class="s-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button></div>' +
+        sRow('◷', '#007aff', '运行时长', '', '<span class="s-val" id="tileUptime">00:00:00</span>') +
+        '<div class="s-row" data-tun-stack="' + (state.tunStack === 'mips' ? 'gvisor' : 'mips') + '" title="点击切换 TUN 栈"><span class="s-ic" style="background:#ff9500">▦</span>' +
+          '<span class="s-main"><span class="s-name">TUN 栈</span><span class="s-desc">点击切换 gVisor / Mips</span></span>' +
+          '<span class="s-val" id="tileStack">' + esc(stackLabel) + '</span><span class="s-chev">›</span></div>' +
+      '</div></div>' +
 
-        '<section class="card egress-card">' +
-          '<div class="eg-head"><h3>国内出口</h3>' +
-            '<span class="eg-acts">' +
-              '<button class="eg-act" id="egressToggle" title="隐藏 / 显示出口">' + svg('eyeoff') + '</button>' +
-              '<button class="eg-act" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button>' +
-            '</span></div>' +
-          '<p class="eg-line" id="egressDirect">正在获取…</p>' +
-          '<div class="eg-head"><h3>国外出口</h3></div>' +
-          '<p class="eg-line" id="egressProxied">正在获取…</p>' +
-        '</section>' +
 
-        '<section class="card traffic-card">' +
-          '<div class="traffic-top"><h3>实时流量</h3><button class="conn-pill" id="connToggle" title="实时会话">连接 <span id="tileConns">0</span> ' + (acc.conns ? '▾' : '▸') + '</button></div>' +
-          '<div class="traffic-speeds">' +
-            '<span class="sp-down"><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></span>' +
-            '<span class="sp-up"><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></span>' +
-            '<canvas class="traffic-spark" id="spark"></canvas>' +
-          '</div>' +
-          '<div class="traffic-chips">' +
-            '<span>累计 <span id="tileTotal">0 B</span></span>' +
-            '<span>下载 <span id="tileDownTotal">0 B</span></span>' +
-            '<span>上传 <span id="tileUpTotal">0 B</span></span>' +
-          '</div>' +
-          (acc.conns ?
-            '<div class="traffic-conns">' +
-              '<div class="card-note" id="sessionNote">当前配置：—</div>' +
-              '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
-              '<div class="acc-actions"><button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>' +
-            '</div>' : '') +
-        '</section>' +
+      '<div class="s-sec"><div class="s-sec-t">流量</div><div class="s-stats">' +
+        '<div class="s-stat"><div class="s-lab">↓ 下载</div><div class="s-num"><span id="tileDownSpeed">0</span> <small id="tileDownUnit">B/s</small></div><div class="s-tot">累计 <span id="tileDownTotal">0 B</span></div></div>' +
+        '<div class="s-stat"><div class="s-lab">↑ 上传</div><div class="s-num"><span id="tileUpSpeed">0</span> <small id="tileUpUnit">B/s</small></div><div class="s-tot">累计 <span id="tileUpTotal">0 B</span></div></div>' +
+      '</div>' +
 
-        '<section class="card mode-card">' +
-          '<div class="mode-row"><label>运行模式</label>' +
-            '<div class="mode-seg" id="modeSeg">' +
-            ['rule', 'global', 'direct'].map((m) =>
-              '<button data-mode="' + m + '" class="' + (mode === m ? 'on' : '') + '">' + modeLabel(m) + '</button>'
-            ).join('') +
-            '</div></div>' +
-          tunStackCard() +
-        '</section>' +
+      '<div class="s-sec"><div class="s-sec-t">出口</div><div class="s-group">' +
+        '<div class="s-row"><span class="s-ic" style="background:#34c759">◎</span>' +
+          '<span class="s-main"><span class="s-name">国内出口</span><span class="s-desc" id="egressDirect">正在获取…</span></span>' +
+          '<button class="eg-act" id="egressToggle" title="隐藏 / 显示出口">' + svg('eyeoff') + '</button>' +
+          '<button class="eg-act" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button></div>' +
+        sRow('◉', '#007aff', '国外出口', '<span id="egressProxied">正在获取…</span>', '') +
+      '</div></div>' +
+      '<div class="s-drawer-mask" id="drawerMask"></div>' +
+      '<aside class="s-drawer" id="homeDrawer">' +
+        '<div class="s-drawer-head"><b>更多功能</b><button class="eg-act" id="drawerClose">✕</button></div>' +
+            '<div class="s-sec"><div class="s-group s-modecard">' +
+        '<div class="tun-stack-head"><h4>代理模式</h4><span class="pill blue">' + modeLabel(mode) + '</span></div>' +
+        '<p class="tun-stack-note">规则模式按配置分流；全局模式全部走代理；直连模式全部不走代理。切换立即生效。</p>' +
+        '<div class="mode-seg s-seg" id="modeSeg">' +
+        ['rule', 'global', 'direct'].map((m) =>
+          '<button data-mode="' + m + '" class="' + (mode === m ? 'on' : '') + '">' + modeLabel(m) + '</button>'
+        ).join('') + '</div>' + tunStackCard() + '</div></div>' +
 
-        '<section class="card quick-card">' +
-          '<button data-quick="restart"><i>↻</i>重启</button>' +
-          '<button data-quick="validate"><i>🛡</i>校验</button>' +
-          '<button data-quick="refresh-sub"><i>↓</i>订阅</button>' +
-          '<button data-quick="sub"><i>🔗</i>Sub</button>' +
-        '</section>' +
+      '<div class="s-sec"><div class="s-sec-t">会话</div>' +
+      '<div class="s-group" style="margin-top:12px">' +
+        '<div class="s-row" id="connToggle"><span class="s-ic" style="background:#ff9500">▤</span>' +
+          '<span class="s-main"><span class="s-name">实时会话</span><span class="s-desc">累计流量 <span id="tileTotal">0 B</span></span></span>' +
+          '<span class="s-val">连接 <span id="tileConns">0</span></span><span class="s-chev">' + (acc.conns ? '▾' : '›') + '</span></div>' +
+        (acc.conns ?
+          '<div class="traffic-conns s-conns"><div class="card-note" id="sessionNote">当前配置：—</div>' +
+          '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
+          '<div class="acc-actions"><button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div></div>' : '') +
+      '</div></div>' +
+      '<div class="s-sec"><div class="s-sec-t">快捷</div><div class="s-group">' +
+        '<div class="s-row" data-quick="restart"><span class="s-ic" style="background:#ff9500">↻</span><span class="s-main"><span class="s-name">重启内核</span></span><span class="s-chev">›</span></div>' +
+        '<div class="s-row" data-quick="validate"><span class="s-ic" style="background:#5856d6">✓</span><span class="s-main"><span class="s-name">校验配置</span></span><span class="s-chev">›</span></div>' +
+        '<div class="s-row" data-quick="refresh-sub"><span class="s-ic" style="background:#007aff">↓</span><span class="s-main"><span class="s-name">更新订阅</span></span><span class="s-chev">›</span></div>' +
+        '<div class="s-row" data-quick="sub"><span class="s-ic" style="background:#ff2d55">S</span><span class="s-main"><span class="s-name">Sub-Store</span><span class="s-desc">订阅管理</span></span><span class="s-chev">›</span></div>' +
+      '</div></div>' +
 
-        '<div class="acc">' +
-          '<section class="acc-item' + (acc.quota ? ' open' : '') + '">' +
-            accHead('◔', '通用流量', '<span id="quotaSummary">—</span>', acc.quota, 'home-quota') +
-            (acc.quota ?
-              '<div class="acc-body quota-card">' +
-                '<div class="quota-line"><span class="quota-used" id="quotaText">—</span>' +
-                '<span class="quota-total" id="quotaTotal"></span></div>' +
-                '<div class="bar"><i id="quotaBar" style="width:0%"></i></div>' +
-                '<div class="bar-foot"><span id="quotaLeft">—</span><span id="quotaExpire"></span></div>' +
-                '<div class="card-note" id="quotaNote">正在读取订阅流量信息…</div>' +
-                '<div class="acc-actions">' +
-                  '<button class="btn sm" id="quotaEdit">' + svg('edit') + '设置配额</button>' +
-                  '<button class="btn sm" id="quotaRefresh">' + svg('refresh') + '刷新配额</button>' +
-                '</div>' +
-              '</div>' : '') +
-          '</section>' +
+      '<div class="acc" style="margin-top:18px">' +
+        '<section class="acc-item' + (acc.quota ? ' open' : '') + '">' +
+          accHead('◔', '通用流量', '<span id="quotaSummary">—</span>', acc.quota, 'home-quota') +
+          (acc.quota ?
+            '<div class="acc-body quota-card">' +
+              '<div class="quota-line"><span class="quota-used" id="quotaText">—</span>' +
+              '<span class="quota-total" id="quotaTotal"></span></div>' +
+              '<div class="bar"><i id="quotaBar" style="width:0%"></i></div>' +
+              '<div class="bar-foot"><span id="quotaLeft">—</span><span id="quotaExpire"></span></div>' +
+              '<div class="card-note" id="quotaNote">正在读取订阅流量信息…</div>' +
+              '<div class="acc-actions">' +
+                '<button class="btn sm" id="quotaEdit">' + svg('edit') + '设置配额</button>' +
+                '<button class="btn sm" id="quotaRefresh">' + svg('refresh') + '刷新配额</button>' +
+              '</div></div>' : '') +
+        '</section></div>' +
 
-        '</div>' +
-
-        '<section class="card log-card">' +
-          '<div class="log-head"><h3>mihomo 输出</h3>' +
-            '<span class="log-acts">' +
-              '<button class="btn sm" id="homeLogCopy">复制</button>' +
-              '<button class="btn sm" id="homeLogPause">' + (state.homeLogPaused ? '继续' : '暂停') + '</button>' +
-              '<button class="btn sm" id="homeLogClear">清空</button>' +
-            '</span></div>' +
-          '<div class="home-logs" id="homeLogs"><div class="empty">暂无日志</div></div>' +
-        '</section>' +
-      '</div>';
+      '<div class="s-sec"><div class="s-sec-t">mihomo 输出</div><div class="s-group s-logcard">' +
+        '<div class="log-head"><span></span><span class="log-acts">' +
+          '<button class="btn sm" id="homeLogCopy">复制</button>' +
+          '<button class="btn sm" id="homeLogPause">' + (state.homeLogPaused ? '继续' : '暂停') + '</button>' +
+          '<button class="btn sm" id="homeLogClear">清空</button>' +
+        '</span></div>' +
+        '<div class="home-logs" id="homeLogs"><div class="empty">暂无日志</div></div>' +
+      '</div></div>' +
+      '</aside>' +
+    '</div>';
   }
 
   function el(id) { return document.getElementById(id); }
@@ -511,8 +388,6 @@
     const pill = el('coreStatusPill');
     if (pill) pill.classList.toggle('off', !running);
     set('coreStatusText', running ? '运行中' : '已停止');
-    const coreChip = el('coreChipText');
-    if (coreChip) coreChip.textContent = coreLabel(ov);
     const toggle = el('coreToggle');
     if (toggle) toggle.innerHTML = running ? svg('pause') : svg('play');
     set('pillPid', 'PID ' + (ov.pid || '—'));
@@ -1062,105 +937,6 @@
     }
   }
 
-  function coreLabel(ov) {
-    const c = (ov && ov.core) || null;
-    if (!c || !c.id || c.id === 'builtin') return '内置内核';
-    return c.name || '外部内核';
-  }
-
-  function coreRow(id, name, meta, active, removable) {
-    return '<div class="core-row' + (active ? ' active' : '') + '">' +
-      '<button class="core-pick" data-core-pick="' + esc(id) + '">' +
-        '<span class="core-row-main">' +
-          '<span class="core-name">' + esc(name) + '</span>' +
-          '<span class="core-meta">' + esc(meta) + '</span>' +
-        '</span>' +
-        (active ? svg('check', 'pick-check') : '') +
-      '</button>' +
-      (removable ? '<button class="core-del" data-core-del="' + esc(id) + '" title="删除">' + svg('trash') + '</button>' : '') +
-      '</div>';
-  }
-
-  function renderCoreModal() {
-    const d = state.cores || {};
-    const cur = d.current || 'builtin';
-    const builtin = d.builtin || {};
-    const ov = state.overview || {};
-    const bv = cur === 'builtin' && ov.version ? ov.version : (builtin.version || '');
-    const builtinMeta = (bv ? String(bv).replace(/^alpha-smart-/, '') + ' · ' : '') + 'arm64 · 随 App 内置';
-    const list = d.cores || [];
-    const curEntry = list.find((c) => c.id === cur);
-    const curName = cur === 'builtin' ? '内置内核' : ((curEntry && curEntry.name) || '外部内核');
-    let html = '<div class="core-modal">' +
-      '<div class="core-summary">当前内核：<b>' + esc(curName) + '</b></div>' +
-      '<div class="core-list">' +
-      coreRow('builtin', '内置内核', builtinMeta, cur === 'builtin', false) +
-      list.map((c) => coreRow(
-        c.id,
-        c.name || '未命名内核',
-        [c.preset ? '随 App 预置' : '', c.version || '版本未知', c.arch || '—', fmtBytes(c.size)].filter(Boolean).join(' · '),
-        cur === c.id,
-        !c.preset
-      )).join('') +
-      '</div>' +
-      '<div class="core-import">' +
-        '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
-        '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
-        '<div class="card-note">列表中标「随 App 预置」的内核已打包在安装包内，首次使用时自动解压（无需联网）。也支持自行导入 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）；官方发布的 <b>.gz</b> / <b>.zip</b> 压缩包可直接选择，会自动解压校验。点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
-      '</div>' +
-      '</div>';
-    openModal('内核管理', html);
-    const input = el('coreFile');
-    if (input) input.addEventListener('change', () => uploadCore(input));
-  }
-
-  async function openCoreModal() {
-    let data = null;
-    try {
-      data = await api('/api/cores');
-    } catch (e) {
-      toast(e.message || '当前环境不支持导入内核');
-      return;
-    }
-    state.cores = data;
-    renderCoreModal();
-  }
-
-  async function uploadCore(input) {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    if (file.size > 160 * 1024 * 1024) {
-      toast('文件过大（上限 160 MB）');
-      input.value = '';
-      return;
-    }
-    const label = el('coreImportBtn');
-    if (label) {
-      label.textContent = '导入中…';
-      label.classList.add('disabled');
-    }
-    try {
-      const res = await fetch('/api/cores/import?name=' + encodeURIComponent(file.name || 'core'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file,
-      });
-      const text = await res.text();
-      let data = null;
-      try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
-      if (!res.ok) throw new Error((data && data.detail) || ('导入失败 (' + res.status + ')'));
-      toast('内核已导入：' + ((data && data.core && data.core.name) || file.name || 'core'));
-      await openCoreModal();
-    } catch (e) {
-      toast(e.message);
-      if (label) {
-        label.classList.remove('disabled');
-        label.innerHTML = svg('plus') + '导入内核文件';
-      }
-      input.value = '';
-    }
-  }
-
   function openQuotaModal() {
     const q = state.quota || {};
     const GB = 1073741824;
@@ -1604,7 +1380,6 @@
     { id: 'rules', label: '规则', icon: '▦' },
     { id: 'logs', label: '日志', icon: '☰' },
     { id: 'settings', label: '设置', icon: '⚙' },
-    { id: 'theme', label: '主题', icon: '◐' },
     { id: 'about', label: '关于', icon: 'ⓘ' },
   ];
 
@@ -1615,7 +1390,6 @@
       rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
       logs: '实时',
       settings: '内核更新',
-      theme: themeModeLabel(state.themeMode),
       about: '免责声明',
     };
     el('view').innerHTML = '<div class="acc">' + TOOL_SECTIONS.map((t) => {
@@ -1649,8 +1423,6 @@
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
-    } else if (state.toolsTab === 'theme') {
-      renderTheme(box);
     } else if (state.toolsTab === 'about') {
       renderAbout(box);
     } else {
@@ -1730,19 +1502,6 @@
       html += '<div class="tool-row"><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + '</span></div>';
     });
     html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>';
-    const MEM_MODES = [['off', '关闭'], ['balanced', '均衡'], ['low', '省内存']];
-    if (state.memMode) {
-      const curMem = state.memMode;
-      const memLabel = (MEM_MODES.find((m) => m[0] === curMem) || ['', curMem])[1];
-      html += '<section class="card"><div class="card-head"><h2 class="card-title">内存优化</h2>' +
-        '<span class="pill blue">' + memLabel + '</span></div>' +
-        '<div class="card-note">均衡：回收更积极，内核内存软上限 224 MB；省内存：回收更激进（软上限 160 MB），并每 2 分钟自动释放空闲内存；关闭：使用内核默认值。内存紧张时优先选省内存，若觉得耗电/卡顿再切回均衡。</div>' +
-        '<div class="segmented pill-seg mt-14">' +
-        MEM_MODES.map((m) => '<button data-mem-mode="' + m[0] + '" class="' + (curMem === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') +
-        '</div>' +
-        '<div class="row gap-10 mt-14"><button class="btn sm" data-mem-release>立即释放内存</button>' +
-        '<span class="card-note" id="memNote" style="margin-top:0"></span></div></section>';
-    }
     html += '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
       '<div class="card-note">内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
@@ -1835,8 +1594,6 @@
         state.tools.rules = (data && data.rules) || [];
       } else if (tab === 'logs') {
         await loadLogs(false);
-      } else if (tab === 'theme') {
-        // 主题设置全部保存在本地
       } else {
         await refreshOverview();
         try {
@@ -1844,12 +1601,6 @@
           state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
         } catch (e) {
           state.tunStack = null;
-        }
-        try {
-          const ms = await api('/api/memory-mode');
-          state.memMode = ms && ms.mode ? ms.mode : null;
-        } catch (e) {
-          state.memMode = null;
         }
       }
     } catch (e) {
@@ -1976,126 +1727,13 @@
       return;
     }
 
-    const memBtn = target.closest('[data-mem-mode]');
-    if (memBtn) {
-      const next = memBtn.dataset.memMode;
-      if (next === state.memMode || memBtn.disabled) return;
-      memBtn.disabled = true;
-      try {
-        const res = await api('/api/memory-mode', { method: 'PUT', body: JSON.stringify({ mode: next }) });
-        state.memMode = res && res.mode ? res.mode : next;
-        const lbl = { off: '关闭', balanced: '均衡', low: '省内存' }[state.memMode] || state.memMode;
-        toast('内存模式已切换为 ' + lbl);
-        await refreshOverview();
-        if (state.tab === 'tools' && state.toolsTab === 'settings') renderTools();
-        else renderHeader();
-      } catch (e) {
-        toast(e.message);
-        memBtn.disabled = false;
-      }
-      return;
-    }
-
-    const memRelease = target.closest('[data-mem-release]');
-    if (memRelease) {
-      if (memRelease.disabled) return;
-      memRelease.disabled = true;
-      const prevText = memRelease.textContent;
-      memRelease.textContent = '释放中…';
-      try {
-        const res = await api('/api/memory/release', { method: 'POST' });
-        const note = el('memNote');
-        if (note) note.textContent = '已释放，当前 ' + (res && res.rss_mib != null ? res.rss_mib + ' MiB' : '完成');
-        toast('已释放空闲内存');
-        await refreshOverview();
-      } catch (e) {
-        toast(e.message);
-      } finally {
-        memRelease.disabled = false;
-        memRelease.textContent = prevText;
-      }
-      return;
-    }
-
-    const themeModeBtn = target.closest('[data-theme-mode]');
-    if (themeModeBtn) {
-      state.themeMode = themeModeBtn.dataset.themeMode;
-      applyTheme();
-      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
-      return;
-    }
-
-    const accentBtn = target.closest('[data-accent]');
-    if (accentBtn) {
-      state.accent = accentBtn.dataset.accent;
-      applyTheme();
-      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
-      return;
-    }
-
-    if (target.closest('[data-pure-black]')) {
-      state.pureBlack = !state.pureBlack;
-      applyTheme();
-      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
-      return;
-    }
-
-    const scaleBtn = target.closest('[data-text-scale]');
-    if (scaleBtn) {
-      state.textScale = scaleBtn.dataset.textScale;
-      applyTheme();
-      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
-      return;
-    }
-
-    if (target.closest('#coreSwitchBtn')) { openCoreModal(); return; }
-
-    const coreDel = target.closest('[data-core-del]');
-    if (coreDel) {
-      const id = coreDel.dataset.coreDel;
-      if (!confirm('确定删除这个内核文件吗？')) return;
-      coreDel.disabled = true;
-      try {
-        await api('/api/cores/' + encodeURIComponent(id), { method: 'DELETE' });
-        toast('已删除内核');
-        await refreshOverview();
-        await openCoreModal();
-      } catch (e) {
-        toast(e.message);
-        coreDel.disabled = false;
-      }
-      return;
-    }
-
-    const corePick = target.closest('[data-core-pick]');
-    if (corePick) {
-      const id = corePick.dataset.corePick;
-      const cur = (state.cores && state.cores.current) || 'builtin';
-      if (id === cur || corePick.disabled) return;
-      corePick.disabled = true;
-      try {
-        const res = await api('/api/cores/current', { method: 'PUT', body: JSON.stringify({ id: id }) });
-        toast('已切换内核' + (res && res.restarted ? '，正在重启' : ''));
-        await refreshOverview();
-        await openCoreModal();
-      } catch (e) {
-        toast(e.message);
-        corePick.disabled = false;
-      }
-      return;
-    }
-
     const tabBtn = target.closest('[data-tab]');
     if (tabBtn) { closeProfileMenu(); go(tabBtn.dataset.tab); return; }
 
     const headBtn = target.closest('[data-head]');
     if (headBtn) {
       const act = headBtn.dataset.head;
-      if (act === 'theme') {
-        setTheme(state.theme === 'dark' ? 'light' : 'dark');
-        if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
-        return;
-      }
+      if (act === 'theme') { setTheme(state.theme === 'dark' ? 'light' : 'dark'); return; }
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
       if (act === 'resources') { openResources(); return; }
@@ -2189,6 +1827,8 @@
       return;
     }
 
+    if (target.closest('#homeBurger')) { document.body.classList.add('drawer-open'); return; }
+    if (target.closest('#drawerClose') || target.id === 'drawerMask') { document.body.classList.remove('drawer-open'); return; }
     const quickBtn = target.closest('[data-quick]');
     if (quickBtn) {
       const act = quickBtn.dataset.quick;
@@ -3152,16 +2792,7 @@
   }
 
   function init() {
-    applyTheme();
-    if (DARK_MEDIA) {
-      const onSystemTheme = () => {
-        if (state.themeMode !== 'auto') return;
-        applyTheme();
-        if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
-      };
-      if (DARK_MEDIA.addEventListener) DARK_MEDIA.addEventListener('change', onSystemTheme);
-      else if (DARK_MEDIA.addListener) DARK_MEDIA.addListener(onSystemTheme);
-    }
+    setTheme(state.theme);
     $('#modalClose').addEventListener('click', closeModal);
     $('#modal').addEventListener('click', (ev) => {
       if (ev.target && ev.target.id === 'modal') closeModal();
@@ -3189,7 +2820,7 @@
       } else if (state.tab === 'tools' && state.toolsTab === 'logs') {
         loadLogs(true);
       }
-    }, 2000);
+    }, 1600);
   }
 
   init();
