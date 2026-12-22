@@ -292,7 +292,7 @@
     document.body.classList.toggle('has-bg', !!bg);
     document.body.style.backgroundImage = bg ? 'url(' + bg + ')' : '';
     const op = (localStorage.getItem('mihomo-bg-opacity') || 78) / 100;
-    document.documentElement.style.setProperty('--card-alpha', op);
+    document.documentElement.style.setProperty('--card-alpha', String(Math.round(parseFloat(op) * 50) / 100));
   }
 
   const TABS = [
