@@ -101,7 +101,7 @@
     unicomOverlay: null,
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
-    accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
+    accent: localStorage.getItem('mihomo-accent') || '#3482ff',
     themeMode: (function () {
       const stored = localStorage.getItem('mihomo-theme-mode');
       if (stored === 'auto' || stored === 'light' || stored === 'dark') return stored;
@@ -157,7 +157,7 @@
   }
 
   const ACCENTS = [
-    { name: '默认蓝', hex: '#2f6bff' },
+    { name: '默认蓝', hex: '#3482ff' },
     { name: '靛蓝', hex: '#4f46e5' },
     { name: '紫罗兰', hex: '#7c5cff' },
     { name: '玫红', hex: '#e5488f' },
@@ -407,7 +407,7 @@
           '<span class="s-main"><span class="s-name" id="coreStatusText">连接中</span>' +
           '<span class="s-desc"><span id="heroNodeLine">—</span></span><span class="s-desc"><span id="pillPid">PID —</span> · <span id="pillCpu">CPU —</span> · <span id="pillMem">MEM —</span></span></span>' +
           '<button class="s-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button></div>' +
-        sRow('◷', '#007aff', '运行时长', '', '<span class="s-val" id="tileUptime">00:00:00</span>') +
+        sRow('◷', '#3482ff', '运行时长', '', '<span class="s-val" id="tileUptime">00:00:00</span>') +
       '<div class="acc acc-in-group">' +
         '<section class="acc-item' + (acc.quota ? ' open' : '') + '">' +
           accHead('▥', '通用流量', '<span id="quotaSummary">—</span>', acc.quota, 'home-quota') +
@@ -443,7 +443,7 @@
           '<span class="s-main"><span class="s-name">国内出口</span><span class="s-desc" id="egressDirect">正在获取…</span></span>' +
           '<button class="eg-act" id="egressToggle" title="隐藏 / 显示出口">' + svg('eyeoff') + '</button>' +
           '<button class="eg-act" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button></div>' +
-        sRow('◉', '#007aff', '国外出口', '<span id="egressProxied">正在获取…</span>', '') +
+        sRow('◉', '#3482ff', '国外出口', '<span id="egressProxied">正在获取…</span>', '') +
       '</div></div>' +
       '<div class="s-drawer-mask" id="drawerMask"></div>' +
       '<aside class="s-drawer" id="homeDrawer">' +
@@ -459,7 +459,7 @@
       '<div class="s-sec"><div class="s-sec-t">快捷</div><div class="s-group">' +
         '<div class="s-row" data-quick="restart"><span class="s-ic" style="background:#ff9500">↻</span><span class="s-main"><span class="s-name">重启内核</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="validate"><span class="s-ic" style="background:#5856d6">✓</span><span class="s-main"><span class="s-name">校验配置</span></span><span class="s-chev">›</span></div>' +
-        '<div class="s-row" data-quick="refresh-sub"><span class="s-ic" style="background:#007aff">↓</span><span class="s-main"><span class="s-name">更新订阅</span></span><span class="s-chev">›</span></div>' +
+        '<div class="s-row" data-quick="refresh-sub"><span class="s-ic" style="background:#3482ff">↓</span><span class="s-main"><span class="s-name">更新订阅</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" id="coreSwitchBtn"><span class="s-ic" style="background:#34c759">▣</span><span class="s-main"><span class="s-name">内核管理</span><span class="s-desc">导入 / 切换 mihomo 内核</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="sub"><span class="s-ic" style="background:#ff2d55">S</span><span class="s-main"><span class="s-name">Sub-Store</span><span class="s-desc">订阅管理</span></span><span class="s-chev">›</span></div>' +
       '</div></div>' +
@@ -519,7 +519,7 @@
       const y = h - (v / max) * h * 0.85 - 6;
       if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     });
-    ctx.strokeStyle = '#2f6bff';
+    ctx.strokeStyle = '#3482ff';
     ctx.lineWidth = 3.4;
     ctx.lineJoin = 'round';
     ctx.stroke();
@@ -527,8 +527,8 @@
     ctx.lineTo(0, h);
     ctx.closePath();
     const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, 'rgba(47,107,255,.28)');
-    g.addColorStop(1, 'rgba(47,107,255,0)');
+    g.addColorStop(0, 'rgba(52,130,255,.28)');
+    g.addColorStop(1, 'rgba(52,130,255,0)');
     ctx.fillStyle = g;
     ctx.fill();
   }
@@ -1752,7 +1752,7 @@
     const sync = !state.hostOverride || state.hostOverride.sync_sni !== false;
     return '<div class="s-row" style="gap:10px"><span class="s-ic" style="background:#ff9500">⚡</span>' +
       '<b style="flex:none">' + (on ? '自定义 Host' : '普通模式') + '</b>' +
-      '<button id="hostSwitch" style="width:52px;height:30px;border:none;border-radius:15px;background:' + (on ? '#2f6bff' : '#c7cbd1') + ';position:relative;cursor:pointer;flex:none">' +
+      '<button id="hostSwitch" style="width:52px;height:30px;border:none;border-radius:15px;background:' + (on ? '#3482ff' : '#c7cbd1') + ';position:relative;cursor:pointer;flex:none">' +
       '<span style="position:absolute;top:3px;' + (on ? 'right:3px' : 'left:3px') + ';width:24px;height:24px;border-radius:50%;background:#fff"></span></button>' +
       '<button id="hostPill" style="flex:1;min-width:0;border:1px solid #e58bb1;background:rgba(229,139,177,.12);color:#d6336c;border-radius:20px;padding:8px 12px;font-weight:700;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Host: ' + esc(cur || '未设置') + ' ⚙</button></div>' +
       '<div id="hostEdit" style="display:none;padding:4px 16px 14px">' +
@@ -1949,7 +1949,7 @@
       '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
       '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
       "</section>" +
-      '<button id="ucFab" title="悬浮窗设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:#2f6bff;color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(47,107,255,.45);z-index:60;cursor:pointer">⚙</button></div>';
+      '<button id="ucFab" title="悬浮窗设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:#3482ff;color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(52,130,255,.45);z-index:60;cursor:pointer">⚙</button></div>';
     box.innerHTML = html;
 
     const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
