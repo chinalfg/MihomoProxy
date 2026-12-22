@@ -113,15 +113,22 @@
 
   async function api(path, options) {
     const opts = Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {});
-    const res = await fetch(path, opts);
-    const text = await res.text();
-    let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
-    if (!res.ok) {
-      const detail = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : null;
-      throw new Error(detail || ('请求失败 (' + res.status + ')'));
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
+    try {
+      if (ctrl) opts.signal = ctrl.signal;
+      const res = await fetch(path, opts);
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+      if (!res.ok) {
+        const detail = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : null;
+        throw new Error(detail || ('请求失败 (' + res.status + ')'));
+      }
+      return data;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return data;
   }
 
   function fmtBytes(n) {
@@ -647,7 +654,10 @@
     if (state.speedHist.length > 48) state.speedHist = state.speedHist.slice(-48);
   }
 
+  let overviewBusy = false;
   async function refreshOverview() {
+    if (overviewBusy) return;
+    overviewBusy = true;
     try {
       const ov = await api('/api/overview');
       updateSpeeds(ov);
@@ -659,6 +669,8 @@
       }
     } catch (e) {
       // 忽略轮询中的临时错误
+    } finally {
+      overviewBusy = false;
     }
   }
 
@@ -801,6 +813,34 @@
     } catch (e) { /* ignore */ }
   }
 
+  function latencyPillHtml(lat) {
+    if (typeof lat !== 'number') return '';
+    if (lat === -1) return '<span class="pill">测试中</span>';
+    if (lat === 0) return '<span class="pill red">超时</span>';
+    if (lat < 200) return '<span class="pill green">' + lat + ' ms</span>';
+    if (lat < 500) return '<span class="pill amber">' + lat + ' ms</span>';
+    return '<span class="pill red">' + lat + ' ms</span>';
+  }
+
+  // 测速过程中只更新对应节点的延迟标签，避免整页 innerHTML 重建造成闪屏。
+  function updateLatencyCell(node, delay) {
+    const view = el('view');
+    if (!view || state.tab !== 'proxies' || state.subpage) return;
+    const nowText = typeof delay === 'number' && delay > 0 ? ' · ' + delay + 'ms' : '';
+    view.querySelectorAll('[data-latency-now]').forEach((sp) => {
+      if (sp.dataset.latencyNow === node) sp.textContent = nowText;
+    });
+    view.querySelectorAll('[data-latency-node]').forEach((host) => {
+      if (host.dataset.latencyNode !== node) return;
+      const pill = host.querySelector('[data-latency-pill]');
+      if (pill) pill.innerHTML = latencyPillHtml(delay);
+      const row = host.closest('.node-row');
+      if (row && state.proxyView && state.proxyView.hideTimeout) {
+        row.style.display = (delay === 0 && !row.classList.contains('selected')) ? 'none' : '';
+      }
+    });
+  }
+
   function renderProxies() {
     if (state.tab !== 'proxies' || state.subpage) return;
     const view = el('view');
@@ -855,7 +895,7 @@
       html += '<section class="acc-item group-card' + (expanded ? ' open' : '') + '" data-group="' + gi + '">' +
         '<div class="acc-head" data-group-toggle="' + gi + '" role="button">' +
           '<span class="acc-title">' + esc(g.name) + '</span>' +
-          '<span class="acc-sub">' + esc(g.now || '未选择') + latText + '</span>' +
+          '<span class="acc-sub">' + esc(g.now || '未选择') + '<span data-latency-now="' + esc(g.now || '') + '">' + latText + '</span></span>' +
           '<button class="btn sm" data-test-group="' + gi + '">' + svg('bolt') + '测速</button>' +
           '<span class="acc-caret">' + (expanded ? '▾' : '▸') + '</span>' +
         '</div>';
@@ -868,16 +908,11 @@
           const node = row.node;
           const ni = row.ni;
           const lat = state.latency[node];
-          let latHtml = '';
-          if (typeof lat === 'number') {
-            if (lat === -1) latHtml = '<span class="pill">测试中</span>';
-            else if (lat === 0) latHtml = '<span class="pill red">超时</span>';
-            else if (lat < 200) latHtml = '<span class="pill green">' + lat + ' ms</span>';
-            else if (lat < 500) latHtml = '<span class="pill amber">' + lat + ' ms</span>';
-            else latHtml = '<span class="pill red">' + lat + ' ms</span>';
-          }
+          const latHtml = '<span data-latency-node="' + esc(node) + '"><span data-latency-pill>' + latencyPillHtml(lat) + '</span></span>';
           const iconUrl = iconForNode(node);
-          html += '<button class="node-row ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '">' +
+          const hideRow = pv.hideTimeout && g.now !== node && lat === 0;
+          html += '<button class="node-row ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '"' +
+            (hideRow ? ' style="display:none"' : '') + '>' +
             '<span class="node-name">' + esc(node) + '</span>' + latHtml +
             (g.now === node ? svg('check', 'check') : '') +
             '</button>';
@@ -921,12 +956,18 @@
 
   async function testGroup(gi) {
     const g = state.proxyGroups[gi];
-    if (!g) return;
+    if (!g || state.testingGroup) return;
     const skip = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE'];
     const nodes = g.all.filter((n) => !skip.includes(n));
     if (!nodes.length) { toast('没有可测试的节点'); return; }
+    state.testingGroup = true;
     nodes.forEach((n) => { state.latency[n] = -1; });
     renderProxies();
+    const btn = el('view').querySelector('[data-test-group="' + gi + '"]');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '测速中…';
+    }
     const queue = nodes.slice();
     const worker = async () => {
       while (queue.length) {
@@ -941,11 +982,23 @@
           delay = 0;
         }
         state.latency[node] = delay;
-        renderProxies();
+        updateLatencyCell(node, delay);
       }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
-    toast('测速完成');
+    try {
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      // 仅在按延迟排序时结束时重排一次，过程中不重建 DOM，避免闪屏。
+      const sort = state.proxyView && state.proxyView.sort;
+      if (sort === 'lat-asc' || sort === 'lat-desc') renderProxies();
+      toast('测速完成');
+    } finally {
+      state.testingGroup = false;
+      const b = el('view').querySelector('[data-test-group="' + gi + '"]');
+      if (b) {
+        b.disabled = false;
+        b.innerHTML = svg('bolt') + '测速';
+      }
+    }
   }
 
   async function setMode(mode) {
@@ -1157,15 +1210,17 @@
   }
 
   async function openCoreModal() {
-    let data = null;
+    // 有缓存时先立即渲染，避免每次点击内核管理都空白等待。
+    if (state.cores) renderCoreModal();
     try {
-      data = await api('/api/cores');
+      const data = await api('/api/cores');
+      const same = state.cores && JSON.stringify(state.cores) === JSON.stringify(data);
+      state.cores = data;
+      // 数据没变化或弹窗已关闭时不重绘，避免切内核期间闪烁。
+      if (!same && document.querySelector('[data-core-pick]')) renderCoreModal();
     } catch (e) {
-      toast(e.message || '当前环境不支持导入内核');
-      return;
+      if (!state.cores) toast(e.message || '当前环境不支持导入内核');
     }
-    state.cores = data;
-    renderCoreModal();
   }
 
   async function uploadCore(input) {
@@ -2571,16 +2626,25 @@
     if (corePick) {
       const id = corePick.dataset.corePick;
       const cur = (state.cores && state.cores.current) || 'builtin';
-      if (id === cur || corePick.disabled) return;
-      corePick.disabled = true;
+      if (id === cur || corePick.disabled || state.coreSwitching) return;
+      state.coreSwitching = true;
+      // 乐观更新选中态，后端重启内核在后台执行，页面立即响应。
+      if (state.cores) {
+        state.cores = Object.assign({}, state.cores, { current: id });
+        renderCoreModal();
+      }
       try {
         const res = await api('/api/cores/current', { method: 'PUT', body: JSON.stringify({ id: id }) });
-        toast('已切换内核' + (res && res.restarted ? '，正在重启' : ''));
-        await refreshOverview();
-        await openCoreModal();
+        toast(res && res.restarting ? '已切换内核，正在重启…' : '已切换内核');
+        state.coreSwitching = false;
+        setTimeout(() => { refreshOverview(); openCoreModal(); }, 1800);
       } catch (e) {
         toast(e.message);
-        corePick.disabled = false;
+        if (state.cores) {
+          state.cores = Object.assign({}, state.cores, { current: cur });
+          renderCoreModal();
+        }
+        state.coreSwitching = false;
       }
       return;
     }
