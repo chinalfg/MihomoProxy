@@ -144,7 +144,8 @@
 
 .tool-list { margin-top: 10px; }
 .tool-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
-.tool-row .k { color: var(--muted); }
+.tool-row .k { color: var(--muted); flex: none; white-space: nowrap; }
+.tool-row > :last-child { min-width: 0; }
 
 .conn-item { padding: 12px 0; border-top: 1px solid var(--line); }
 .conn-host { font-size: 13.5px; font-weight: 600; word-break: break-all; }
