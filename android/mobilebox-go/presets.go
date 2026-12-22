@@ -28,6 +28,12 @@ var corePresets = []corePreset{
 		File:    "preset/mihomo-smart-ebpf.gz",
 		Version: "alpha-smart-71f9b98-ebpf-zero",
 	},
+	{
+		ID:      "preset-clash-rs",
+		Name:    "Clash RS (Rust · 低内存)",
+		File:    "preset/clash-rs.gz",
+		Version: "0.4.0",
+	},
 }
 
 // openPresetFile reads a bundled preset file; tests may replace it.

@@ -50,13 +50,20 @@ func TestPresetIsListedAndNotDeletable(t *testing.T) {
 		t.Fatal(err)
 	}
 	var preset *coreEntry
+	var rustPreset *coreEntry
 	for i := range body.Cores {
-		if body.Cores[i].Preset {
+		switch body.Cores[i].ID {
+		case "preset-mihomo-smart":
 			preset = &body.Cores[i]
+		case "preset-clash-rs":
+			rustPreset = &body.Cores[i]
 		}
 	}
 	if preset == nil {
-		t.Fatalf("bundled core missing from %s", rec.Body.String())
+		t.Fatalf("bundled mihomo core missing from %s", rec.Body.String())
+	}
+	if rustPreset == nil || rustPreset.Arch != "arm64" || rustPreset.Size < 1<<20 {
+		t.Fatalf("bundled clash-rs core missing or invalid: %+v", rustPreset)
 	}
 	if preset.Name != "Mihomo Smart + eBPF + 钉钉直连" || preset.Arch != "arm64" {
 		t.Fatalf("unexpected preset entry: %+v", *preset)

@@ -1143,7 +1143,7 @@
       '<div class="core-import">' +
         '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
         '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
-        '<div class="card-note">列表中标「随 App 预置」的内核已打包在安装包内，首次使用时自动解压（无需联网）。也支持自行导入 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）；官方发布的 <b>.gz</b> / <b>.zip</b> 压缩包可直接选择，会自动解压校验。点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
+        '<div class="card-note">列表中标「随 App 预置」的内核已打包在安装包内，首次使用时自动解压（无需联网）。预置的 <b>Clash RS (Rust)</b> 内核内存占用更低，内置 mihomo 始终保留，可随时点选切换；也支持自行导入 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）；官方发布的 <b>.gz</b> / <b>.zip</b> 压缩包可直接选择，会自动解压校验。点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
       '</div>' +
       '<div class="core-import"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
