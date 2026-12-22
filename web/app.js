@@ -36,6 +36,9 @@
     preset: '<rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h5"/>',
     updown: '<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
+    tune: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+    eyeoff: '<path d="m3 3 18 18"/><path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.4 4.4 9.4 6a15 15 0 0 1-3 3.7M6.4 7.4A15 15 0 0 0 2.6 12c1 1.6 4.4 6 9.4 6 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    text: '<path d="M5 6h14M12 6v13M9 19h6"/>',
   };
 
   function svg(name, cls) {
@@ -82,6 +85,11 @@
     globalRules: null,
     proxyRes: null,
     proxyFilter: '',
+    proxyView: (function () {
+      const base = { style: 'card', sort: 'default', layout: 'grid2', size: 'md', icons: 'on', hideTimeout: false };
+      try { return Object.assign(base, JSON.parse(localStorage.getItem('mihomo-proxy-view') || '{}')); }
+      catch (e) { return base; }
+    })(),
     unfold: new Set(),
     iconCache: {},
     menu: null,
@@ -190,6 +198,9 @@
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
+    }
+    if (state.tab === 'proxies') {
+      actions += '<button class="round-btn" data-head="custom" title="自定义">' + svg('tune') + '</button>';
     }
     actions += '<button class="round-btn" data-head="theme" title="切换主题">' + svg('moon') + '</button>' +
       '<button class="round-btn" data-head="settings" title="设置">' + svg('gear') + '</button>';
@@ -586,6 +597,9 @@
         try { activeFilter = new RegExp(f.regex, 'i'); } catch (e) { activeFilter = null; }
       }
     }
+    const pv = state.proxyView;
+    const accCls = 'acc proxy-view style-' + pv.style + ' layout-' + pv.layout + ' size-' + pv.size +
+      (pv.icons === 'off' ? ' no-icons' : '');
     let html = '<div class="stack">';
     if (filters.length) {
       html += '<div class="filter-bar">' +
@@ -596,7 +610,7 @@
         ).join('') +
         '</div>';
     }
-    html += '<div class="acc">';
+    html += '<div class="' + accCls + '">';
     if (!state.proxyGroups.length) {
       html += '<div class="card"><div class="empty">当前配置没有代理组，导入包含节点的订阅后即可在这里切换。</div></div>';
     }
@@ -605,8 +619,11 @@
       const rows = [];
       if (expanded) {
         g.all.forEach((node, ni) => {
-          if (!activeFilter || activeFilter.test(node)) rows.push({ node: node, ni: ni });
+          if (activeFilter && !activeFilter.test(node)) return;
+          if (pv.hideTimeout && g.now !== node && state.latency[node] === 0) return;
+          rows.push({ node: node, ni: ni });
         });
+        sortProxyRows(rows, pv.sort);
       }
       const nowLat = state.latency[g.now];
       const latText = typeof nowLat === 'number' && nowLat > 0 ? ' · ' + nowLat + 'ms' : '';
@@ -1028,8 +1045,114 @@
     state.menu = null;
     const menu = el('ctxMenu');
     const mask = el('ctxMask');
-    if (menu) { menu.classList.remove('show'); menu.innerHTML = ''; }
+    if (menu) { menu.classList.remove('show', 'ctx-tr'); menu.innerHTML = ''; }
     if (mask) mask.classList.remove('show');
+  }
+
+  const PROXY_VIEW_DEFS = [
+    { key: 'style', label: '风格', icon: 'rules', options: [['card', '卡片'], ['flat', '列表']] },
+    { key: 'sort', label: '排序', icon: 'updown', options: [['default', '默认'], ['lat-asc', '延迟从低到高'], ['lat-desc', '延迟从高到低'], ['name', '按名称']] },
+    { key: 'layout', label: '布局', icon: 'config', options: [['grid2', '双列'], ['grid1', '单列']] },
+    { key: 'size', label: '尺寸', icon: 'text', options: [['sm', '小'], ['md', '标准'], ['lg', '大']] },
+    { key: 'icons', label: '图标样式', icon: 'image', options: [['on', '显示'], ['off', '隐藏']] },
+  ];
+
+  function proxyViewOptionLabel(def, value) {
+    const hit = def.options.find((o) => o[0] === value);
+    return hit ? hit[1] : value;
+  }
+
+  function saveProxyView() {
+    try { localStorage.setItem('mihomo-proxy-view', JSON.stringify(state.proxyView)); } catch (e) { /* ignore */ }
+  }
+
+  function sortProxyRows(rows, sort) {
+    if (!sort || sort === 'default') return rows;
+    const rank = (n) => {
+      const lat = state.latency[n];
+      if (typeof lat === 'number' && lat > 0) return lat;
+      if (lat === 0) return 2000000;
+      if (lat === -1) return 1999999;
+      return 1999998;
+    };
+    if (sort === 'lat-asc') {
+      rows.sort((a, b) => rank(a.node) - rank(b.node));
+    } else if (sort === 'lat-desc') {
+      const has = (n) => { const l = state.latency[n]; return typeof l === 'number' && l > 0; };
+      rows.sort((a, b) => {
+        const ha = has(a.node), hb = has(b.node);
+        if (ha && hb) return state.latency[b.node] - state.latency[a.node];
+        if (ha !== hb) return ha ? -1 : 1;
+        return 0;
+      });
+    } else if (sort === 'name') {
+      rows.sort((a, b) => a.node.localeCompare(b.node, 'zh-Hans-CN'));
+    }
+    return rows;
+  }
+
+  function openProxyMenu() {
+    closeProfileMenu();
+    state.menu = { kind: 'proxy', view: 'main', at: Date.now() };
+    renderProxyMenu();
+  }
+
+  function renderProxyMenu() {
+    const m = state.menu;
+    if (!m || m.kind !== 'proxy') return;
+    const menu = el('ctxMenu');
+    const mask = el('ctxMask');
+    const pv = state.proxyView;
+    if (!menu || !mask) { closeProfileMenu(); return; }
+    let html = '';
+    if (m.view === 'main') {
+      PROXY_VIEW_DEFS.forEach((def) => {
+        html += '<button class="ctx-item" data-px="view:' + def.key + '">' +
+          svg(def.icon) + '<span>' + def.label + '</span>' +
+          '<span class="ctx-val">' + esc(proxyViewOptionLabel(def, pv[def.key])) + '</span>' +
+          svg('chev', 'ctx-chev') + '</button>';
+      });
+      html += '<div class="ctx-sep"></div>';
+      html += '<button class="ctx-item" data-px="toggle:hideTimeout">' + svg('eyeoff') +
+        '<span>隐藏超时代理</span><span class="ctx-val">' + (pv.hideTimeout ? '开' : '关') + '</span></button>';
+    } else {
+      const def = PROXY_VIEW_DEFS.find((d) => d.key === m.view);
+      if (!def) { m.view = 'main'; renderProxyMenu(); return; }
+      html += '<button class="ctx-item muted" data-px="back">' + svg('back') + '<span>' + def.label + '</span></button>';
+      def.options.forEach((o) => {
+        const active = pv[def.key] === o[0];
+        html += '<button class="ctx-item" data-px="set:' + def.key + ':' + o[0] + '">' +
+          '<span>' + o[1] + '</span>' + (active ? svg('check', 'ctx-chev') : '') + '</button>';
+      });
+    }
+    menu.innerHTML = html;
+    menu.classList.add('show', 'ctx-tr');
+    mask.classList.add('show');
+    menu.style.left = '';
+    menu.style.top = '';
+  }
+
+  function handleProxyMenu(act) {
+    const m = state.menu;
+    if (!m || m.kind !== 'proxy') return;
+    if (act === 'back') { m.view = 'main'; renderProxyMenu(); return; }
+    const parts = act.split(':');
+    if (parts[0] === 'view') { m.view = parts[1]; renderProxyMenu(); return; }
+    if (parts[0] === 'set') {
+      state.proxyView[parts[1]] = parts[2];
+      saveProxyView();
+      m.view = 'main';
+      if (state.tab === 'proxies' && !state.subpage) renderProxies();
+      renderProxyMenu();
+      return;
+    }
+    if (parts[0] === 'toggle' && parts[1] === 'hideTimeout') {
+      state.proxyView.hideTimeout = !state.proxyView.hideTimeout;
+      saveProxyView();
+      if (state.tab === 'proxies' && !state.subpage) renderProxies();
+      renderProxyMenu();
+      return;
+    }
   }
 
   function profileMenuItem(act, icon, label, opts) {
@@ -1422,6 +1545,9 @@
 
     if (target && target.id === 'ctxMask') { closeProfileMenu(); return; }
 
+    const pxBtn = target.closest('[data-px]');
+    if (pxBtn) { handleProxyMenu(pxBtn.dataset.px); return; }
+
     const pmenuBtn = target.closest('[data-pmenu]');
     if (pmenuBtn) {
       const act = pmenuBtn.dataset.pmenu;
@@ -1447,6 +1573,7 @@
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
       if (act === 'resources') { openResources(); return; }
+      if (act === 'custom') { openProxyMenu(); return; }
       if (act === 'back') {
         if (state.subpageStack && state.subpageStack.length) {
           state.subpage = state.subpageStack.pop();
