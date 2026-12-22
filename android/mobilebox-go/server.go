@@ -101,6 +101,12 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleUnicomOnlineAppID(w, r)
 	case path == "/api/unicom/online/login" && method == http.MethodPost:
 		s.handleUnicomOnlineLogin(w, r)
+	case path == "/api/unicom/overlay" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleOverlay(w, r)
+	case path == "/api/unicom/overlay/toggle" && method == http.MethodPost:
+		s.handleOverlayToggle(w, r)
+	case path == "/api/unicom/overlay/query" && method == http.MethodPost:
+		s.handleOverlayQuery(w, r)
 	case path == "/api/quota" && method == http.MethodGet:
 		writeJSON(w, 200, s.quotaPayload())
 	case path == "/api/quota/refresh" && method == http.MethodPost:

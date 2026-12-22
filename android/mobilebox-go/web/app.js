@@ -97,6 +97,8 @@
     tunStack: null,
     memMode: null,
     cores: null,
+    unicom: null,
+    unicomOverlay: null,
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
     accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
@@ -1787,6 +1789,44 @@
     return '<div class="uc-diff"><span>通用 <b>' + ucFmt(g) + '</b></span>' +
       '<span>定向 <b>' + ucFmt(f) + '</b></span></div>';
   }
+  function overlayCardHtml() {
+    const ov = state.unicomOverlay || { enabled: false, font_size: 8, template: '时: t2\\n剩: g1\\n耗: c\\n免: f', padding: 5, radius: 5, bg_color: '#0B1B3A', fg_color: '#35D07F', interval_min: 5 };
+    const hasBridge = typeof window.OverlayBridge !== 'undefined' && window.OverlayBridge;
+    const running = hasBridge ? !!window.OverlayBridge.running() : false;
+    const hasPerm = hasBridge ? !!window.OverlayBridge.hasPermission() : true;
+    const show = !!ov.enabled || running;
+    let html = '<section class="card uc-overlay"><div class="card-head">' +
+      '<h2 class="card-title">联通流量悬浮窗</h2>' +
+      '<span class="pill ' + (show ? 'green' : '') + '">' + (show ? '运行中' : '未启动') + '</span></div>';
+    if (!hasPerm) {
+      html += '<div class="uc-err">悬浮窗权限未授予，点击「启动」后将引导你到系统设置开启「显示在其他应用上层」。</div>';
+    }
+    html += '<div class="uc-ov-grid">' +
+      '<div class="field"><label class="field-label">字体大小（sp）</label>' +
+      '<input class="input" id="ovFont" type="number" step="0.5" min="4" max="40" value="' + esc(ov.font_size) + '"></div>' +
+      '<div class="field"><label class="field-label">统一边距（dp）</label>' +
+      '<input class="input" id="ovPad" type="number" step="1" min="0" max="60" value="' + esc(ov.padding) + '"></div>' +
+      '<div class="field"><label class="field-label">边角弧度（dp）</label>' +
+      '<input class="input" id="ovRadius" type="number" step="1" min="0" max="60" value="' + esc(ov.radius) + '"></div>' +
+      '<div class="field"><label class="field-label">查询间隔（分钟）</label>' +
+      '<input class="input" id="ovInterval" type="number" step="1" min="1" max="1440" value="' + esc(ov.interval_min) + '"></div>' +
+      '<div class="field"><label class="field-label">背景颜色</label>' +
+      '<div class="uc-ov-color"><input type="color" id="ovBg" value="' + esc(ov.bg_color) + '"><code id="ovBgTxt">' + esc(ov.bg_color) + '</code></div></div>' +
+      '<div class="field"><label class="field-label">字体颜色</label>' +
+      '<div class="uc-ov-color"><input type="color" id="ovFg" value="' + esc(ov.fg_color) + '"><code id="ovFgTxt">' + esc(ov.fg_color) + '</code></div></div>' +
+      '</div>' +
+      '<div class="field"><label class="field-label">显示内容模板</label>' +
+      '<textarea class="input uc-ov-tpl" id="ovTpl" rows="3" spellcheck="false">' + esc(ov.template) + '</textarea>' +
+      '<div class="card-note">占位符：<code>t1</code>日期 <code>t2</code>时间 <code>g1</code>通用剩余 <code>g2</code>通用总量 <code>c</code>通用已用 <code>f</code>定向已用 <code>f2</code>定向总量 <code>m</code>余额 <code>p</code>套餐名；<code>\\n</code> 换行。</div></div>';
+    html += '<div class="row gap-10">' +
+      '<button class="btn sm" id="ovSave">保存</button>' +
+      '<button class="btn sm primary" id="ovToggle">' + (show ? '停止' : '启动') + '</button>' +
+      '</div>' +
+      '<div class="card-note">启动后可在任何界面显示一个可拖动的悬浮窗，实时显示套餐流量；点击悬浮窗回到 Mihomo Box。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
+      '</section>';
+    return html;
+  }
+
   function renderUnicom(box) {
     const d = state.unicom;
     if (!d) {
@@ -1847,7 +1887,7 @@
       '<input class="input" id="ucPhone" inputmode="numeric" placeholder="11 位手机号" autocomplete="off"></div>' +
       '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
       '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
-      '</section></div>';
+      '</section>' + overlayCardHtml() + '</div>';
     box.innerHTML = html;
 
     const queryBtn = el('ucQuery');
@@ -1883,6 +1923,101 @@
         saveBtn.textContent = '保存并查询';
       }
     });
+
+    bindOverlayControls();
+  }
+
+  function overlayFormValues() {
+    const num = (id) => {
+      const v = parseFloat((el(id) || {}).value);
+      return isNaN(v) ? null : v;
+    };
+    return {
+      font_size: num('ovFont'),
+      padding: num('ovPad'),
+      radius: num('ovRadius'),
+      interval_min: num('ovInterval'),
+      bg_color: ((el('ovBg') || {}).value || '').trim(),
+      fg_color: ((el('ovFg') || {}).value || '').trim(),
+      template: ((el('ovTpl') || {}).value || ''),
+    };
+  }
+
+  async function saveOverlaySettings(showToast) {
+    const v = overlayFormValues();
+    const body = {};
+    if (v.font_size != null) body.font_size = v.font_size;
+    if (v.padding != null) body.padding = v.padding;
+    if (v.radius != null) body.radius = v.radius;
+    if (v.interval_min != null) body.interval_min = v.interval_min;
+    if (v.bg_color) body.bg_color = v.bg_color;
+    if (v.fg_color) body.fg_color = v.fg_color;
+    if (v.template) body.template = v.template;
+    state.unicomOverlay = await api('/api/unicom/overlay', { method: 'PUT', body: JSON.stringify(body) });
+    if (showToast) toast('悬浮窗设置已保存');
+    return state.unicomOverlay;
+  }
+
+  function bindOverlayControls() {
+    const syncColor = (inpId, txtId) => {
+      const inp = el(inpId), txt = el(txtId);
+      if (!inp || !txt) return;
+      inp.addEventListener('input', () => { txt.textContent = inp.value; });
+    };
+    syncColor('ovBg', 'ovBgTxt');
+    syncColor('ovFg', 'ovFgTxt');
+
+    const saveBtn = el('ovSave');
+    if (saveBtn) saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        await saveOverlaySettings(true);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    const toggleBtn = el('ovToggle');
+    if (toggleBtn) toggleBtn.addEventListener('click', async () => {
+      const hasBridge = typeof window.OverlayBridge !== 'undefined' && window.OverlayBridge;
+      const running = hasBridge ? !!window.OverlayBridge.running() : false;
+      toggleBtn.disabled = true;
+      try {
+        if (running) {
+          // stopping
+          try { window.OverlayBridge.stop(); } catch (e) {}
+          try { await api('/api/unicom/overlay/toggle', { method: 'POST', body: JSON.stringify({ enabled: false }) }); } catch (e) {}
+          await loadUnicomOverlay();
+          toast('悬浮窗已停止');
+        } else {
+          // starting
+          await saveOverlaySettings(false);
+          if (hasBridge && !window.OverlayBridge.hasPermission()) {
+            window.OverlayBridge.openPermission();
+            toast('请先在系统设置中开启「显示在其他应用上层」，再回来点启动');
+            toggleBtn.disabled = false;
+            return;
+          }
+          try { await api('/api/unicom/overlay/toggle', { method: 'POST', body: JSON.stringify({ enabled: true }) }); } catch (e) {}
+          let ok = false;
+          if (hasBridge) {
+            ok = window.OverlayBridge.start();
+          }
+          await loadUnicomOverlay();
+          if (!hasBridge || !ok) {
+            toast('悬浮窗服务启动失败，请检查悬浮窗权限');
+          } else {
+            toast('悬浮窗已启动，拖动可移动位置');
+          }
+        }
+        if (state.tab === 'unicom') render();
+      } catch (e) {
+        toast(e.message);
+        toggleBtn.disabled = false;
+      }
+    });
   }
 
   async function runUnicomQuery(btn) {
@@ -1903,7 +2038,16 @@
     } catch (e) {
       state.unicom = { configured: false };
     }
+    loadUnicomOverlay();
     if (state.tab === 'unicom') render();
+  }
+
+  async function loadUnicomOverlay() {
+    try {
+      state.unicomOverlay = await api('/api/unicom/overlay');
+    } catch (e) {
+      state.unicomOverlay = null;
+    }
   }
 
   function renderSettings(box) {

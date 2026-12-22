@@ -1251,3 +1251,16 @@ body.has-bg .segmented button.active, body.has-bg .s-seg button.active, body.has
 body.has-bg .round-btn { background:rgba(255,255,255,var(--card-alpha,.3)) !important; box-shadow:none !important; }
 body.has-bg .btn, body.has-bg .pill { background:rgba(255,255,255,var(--card-alpha,.3)) !important; }
 body.has-bg .s-log-toggle, body.has-bg .s-logcard, body.has-bg .log-box { background:rgba(255,255,255,var(--card-alpha,.3)) !important; box-shadow:none !important; }
+.uc-overlay { margin-top: 4px; }
+.uc-ov-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 4px; }
+.uc-ov-grid .field { margin: 0; }
+.uc-ov-color { display: flex; align-items: center; gap: 10px; }
+.uc-ov-color input[type="color"] {
+  width: 42px; height: 34px; padding: 0; border: 1px solid var(--line);
+  border-radius: 10px; background: transparent; cursor: pointer;
+}
+.uc-ov-color code { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.uc-ov-tpl { font-family: var(--mono); font-size: 13px; line-height: 1.5; width: 100%; resize: vertical; }
+@media (max-width: 420px) {
+  .uc-ov-grid { grid-template-columns: 1fr; }
+}

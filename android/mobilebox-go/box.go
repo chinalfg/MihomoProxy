@@ -77,6 +77,7 @@ type appState struct {
 	cores        []coreEntry
 	presetMu     sync.Mutex
 	unicomMu     sync.Mutex
+	overlayMu    sync.Mutex
 	webFS        fs.FS
 	meta         map[string]map[string]any
 	profileState map[string]any
