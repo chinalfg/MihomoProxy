@@ -1648,6 +1648,7 @@
     const summaries = {
       rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
       logs: '实时',
+      unicom: '联通',
       params: '可修改',
       settings: '内存优化',
       theme: themeModeLabel(state.themeMode),
@@ -1684,6 +1685,8 @@
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
+    } else if (state.toolsTab === 'unicom') {
+      renderUnicom(box);
     } else if (state.toolsTab === 'params') {
       renderParams(box);
     } else if (state.toolsTab === 'theme') {
@@ -1833,22 +1836,9 @@
       '<div class="card-note">「本次查询的流量」为与上一次查询的差值，「首次查询流量」为与首次查询（或点「重置」后）的差值；运营商接口有几分钟延迟，手动查询即可。</div>' +
       '</section>';
 
-    html += '<section class="card"><div class="card-head"><h2 class="card-title">在线获取 Cookie</h2>' +
-      '<span class="pill ' + (d.has_cookie ? 'green' : '') + '">' + (d.has_cookie ? '已登录' : '未登录') + '</span></div>' +
-      '<div class="card-note">填写联通手机号与短信验证码，由 <b>get-cookie.mxzu.net</b> 代为完成联通登录并返回 Cookie（仅在本机使用，手机号与验证码会发送给该第三方服务）。验证码在「中国联通」App 的登录页获取；AppID 点「生成」自动取。</div>' +
-      '<div class="field"><label class="field-label">手机号</label>' +
-      '<input class="input" id="ucOnlineMobile" inputmode="numeric" maxlength="11" placeholder="11 位联通手机号" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label">验证码</label>' +
-      '<input class="input" id="ucOnlineCode" inputmode="numeric" maxlength="8" placeholder="联通 App 获取的短信验证码" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label">AppID</label>' +
-      '<div class="uc-appid-row"><input class="input" id="ucOnlineAppId" placeholder="点右侧生成" autocomplete="off">' +
-      '<button class="btn sm" id="ucGenAppId">生成</button></div></div>' +
-      '<div class="row gap-10"><button class="btn primary" id="ucOnlineLogin">登录并查询</button></div>' +
-      '</section>';
-
-    html += '<details class="card uc-adv"><summary>已有 AppID / token_online？点此手动填写' +
-      (d.has_token ? '（已保存）' : '') + '</summary>' +
-      '<div class="card-note">在联通 App 登录后，从手机里 <b>Unicom/appid</b> 文件或抓包中取出 AppID 与 token_online 填入（仅保存在本机，不会上传）。Cookie 失效或约 2 小时后会自动用这份凭据重新登录；token_online 过期后需重新获取一次。与上面的在线登录二选一即可。</div>' +
+    html += '<section class="card"><div class="card-head"><h2 class="card-title">查询凭据</h2>' +
+      '<span class="pill ' + (d.configured ? 'green' : '') + '">' + (d.configured ? '已配置' : '未配置') + '</span></div>' +
+      '<div class="card-note">在联通 App 登录后，从手机里 <b>Unicom/appid</b> 文件或抓包中取出 AppID 与 token_online 填入（仅保存在本机，不会上传）。Cookie 失效或约 2 小时后会自动用这份凭据重新登录；token_online 过期后需重新获取一次。</div>' +
       '<div class="field"><label class="field-label">AppID' + (d.has_token ? '（已保存 ' + esc(d.appid) + '，留空不修改）' : '') + '</label>' +
       '<input class="input" id="ucAppId" placeholder="联通 App 的 appId" autocomplete="off"></div>' +
       '<div class="field"><label class="field-label">token_online' + (d.has_token ? '（已保存，留空不修改）' : '') + '</label>' +
@@ -1857,48 +1847,11 @@
       '<input class="input" id="ucPhone" inputmode="numeric" placeholder="11 位手机号" autocomplete="off"></div>' +
       '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
       '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
-      '</details></div>';
+      '</section></div>';
     box.innerHTML = html;
 
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
-    const genBtn = el('ucGenAppId');
-    if (genBtn) genBtn.addEventListener('click', async () => {
-      genBtn.disabled = true;
-      genBtn.textContent = '获取中…';
-      try {
-        const res = await api('/api/unicom/online/appid', { method: 'POST' });
-        const inp = el('ucOnlineAppId');
-        if (inp) inp.value = (res && res.appid) || '';
-        toast('已生成 AppID');
-      } catch (e) {
-        toast(e.message);
-      } finally {
-        genBtn.disabled = false;
-        genBtn.textContent = '生成';
-      }
-    });
-    const onlineBtn = el('ucOnlineLogin');
-    if (onlineBtn) onlineBtn.addEventListener('click', async () => {
-      const mobile = ((el('ucOnlineMobile') || {}).value || '').trim();
-      const code = ((el('ucOnlineCode') || {}).value || '').trim();
-      const appid = ((el('ucOnlineAppId') || {}).value || '').trim();
-      if (!mobile || !code || !appid) { toast('请填写手机号、验证码，并先生成 AppID'); return; }
-      onlineBtn.disabled = true;
-      onlineBtn.textContent = '登录中…';
-      try {
-        state.unicom = await api('/api/unicom/online/login', {
-          method: 'POST',
-          body: JSON.stringify({ mobile: mobile, code: code, appid: appid }),
-        });
-        toast('登录成功，正在查询');
-        await runUnicomQuery(onlineBtn);
-      } catch (e) {
-        toast(e.message);
-        onlineBtn.disabled = false;
-        onlineBtn.textContent = '登录并查询';
-      }
-    });
     const resetBtn = el('ucReset');
     if (resetBtn) resetBtn.addEventListener('click', async () => {
       if (!confirm('重置后「本次 / 首次查询的流量」基准会清空，确定吗？')) return;
