@@ -94,6 +94,8 @@
     iconCache: {},
     menu: null,
     tunStack: null,
+    egressHidden: localStorage.getItem('mihomo-egress-hidden') === '1',
+    homeLogPaused: false,
   };
 
   async function api(path, options) {
@@ -152,7 +154,6 @@
     { id: 'proxies', label: '代理', icon: 'proxy' },
     { id: 'profiles', label: '配置', icon: 'config' },
     { id: 'tools', label: '工具', icon: 'tools' },
-    { id: 'substore', label: '订阅', icon: 'doc' },
   ];
 
   function accHead(icon, title, summary, open, attr) {
@@ -195,7 +196,12 @@
         '</div>';
       return;
     }
-    const version = state.overview && state.overview.version ? state.overview.version : '—';
+    const titles = { home: '主页', proxies: '代理', profiles: '配置', tools: '工具', substore: 'Sub' };
+    const ov = state.overview || {};
+    const ver = 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '');
+    const sub = state.tab === 'home' ? '内核运行状态 · ' + ver
+      : state.tab === 'substore' ? 'Sub-Store 订阅管理'
+      : ver;
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
@@ -206,8 +212,22 @@
     actions += '<button class="round-btn" data-head="theme" title="切换主题">' + svg('moon') + '</button>' +
       '<button class="round-btn" data-head="settings" title="设置">' + svg('gear') + '</button>';
     $('#pageHead').innerHTML =
-      '<div class="brand"><span class="brand-logo">◈</span><span class="brand-name">Mihomo Box</span></div>' +
+      '<div><h1 class="page-title">' + (titles[state.tab] || '主页') + '</h1>' +
+      '<p class="page-sub">' + esc(sub) + '</p></div>' +
       '<div class="head-actions">' + actions + '</div>';
+  }
+
+  function tunStackCard() {
+    if (!state.tunStack) return '';
+    const cur = state.tunStack;
+    return '<div class="tun-stack">' +
+      '<div class="tun-stack-head"><h4>TUN 栈</h4>' +
+      '<span class="pill blue">' + (cur === 'mips' ? 'Mips' : 'gVisor') + '</span></div>' +
+      '<p class="tun-stack-note">gVisor 兼容稳定；Mips 是内核默认的高性能栈，内存占用更低、吞吐更高。切换后会自动重启内核生效。</p>' +
+      '<div class="segmented pill-seg">' +
+      '<button data-tun-stack="gvisor" class="' + (cur === 'gvisor' ? 'active' : '') + '">gVisor</button>' +
+      '<button data-tun-stack="mips" class="' + (cur === 'mips' ? 'active' : '') + '">Mips</button>' +
+      '</div></div>';
   }
 
   function renderHome() {
@@ -215,41 +235,71 @@
     const cfg = ov.configs || {};
     const mode = cfg.mode || 'rule';
     const acc = state.homeAcc;
+    const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
+    const stackLabel = state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN');
     return '' +
       '<div class="stack">' +
-        '<section class="hero">' +
-          '<div class="hero-st"><span class="hero-dot" id="coreDot"></span><span id="coreStatusText">连接中</span>' +
-          '<span class="hero-uptime" id="tileUptime"></span></div>' +
-          '<h1 class="hero-node" id="heroNode">—</h1>' +
-          '<div class="hero-ver" id="heroVer">alpha-smart 内核 ' + esc(String(ov.version || '—').replace(/^alpha-smart-/, '')) + '</div>' +
-          '<div class="hero-speeds">' +
-            '<div class="hero-sp"><small>↓ 下载</small><b id="tileDownSpeed">0 B/s</b><span>累计 <span id="tileDownTotal">0 B</span></span></div>' +
-            '<div class="hero-sp"><small>↑ 上传</small><b id="tileUpSpeed">0 B/s</b><span>累计 <span id="tileUpTotal">0 B</span></span></div>' +
+        '<section class="card status-card">' +
+          '<div class="status-row">' +
+            '<span class="status-pill" id="coreStatusPill"><span class="dot"></span><span id="coreStatusText">连接中</span></span>' +
+            '<button class="gear-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button>' +
           '</div>' +
-          '<canvas class="hero-spark" id="spark"></canvas>' +
-          '<div class="hero-foot"><span id="heroMeta">PID — · CPU — · MEM —</span>' +
-          '<button class="hero-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button></div>' +
+          '<div class="mini-pills">' +
+            '<span class="mini-pill" id="pillPid">PID —</span>' +
+            '<span class="mini-pill" id="pillCpu">CPU —</span>' +
+            '<span class="mini-pill" id="pillMem">MEM —</span>' +
+          '</div>' +
+          '<div class="tiles-3">' +
+            '<div class="tile"><div class="tile-label">运行时长</div><div class="tile-value" id="tileUptime">00:00:00</div></div>' +
+            '<div class="tile"><div class="tile-label">混合端口</div><div class="tile-value" id="tilePort">—</div></div>' +
+            '<div class="tile"><div class="tile-label">代理模式</div><div class="tile-value" id="tileStack">' + esc(stackLabel) + '</div></div>' +
+          '</div>' +
+          '<div class="card-note" id="heroNodeLine">当前节点：—</div>' +
         '</section>' +
 
-        '<div class="modes" id="modeSeg">' +
-          ['rule', 'global', 'direct'].map((m) =>
-            '<button data-mode="' + m + '" class="' + (mode === m ? 'on' : '') + '">' + modeLabel(m) + '</button>'
-          ).join('') +
-        '</div>' +
+        '<section class="card egress-card">' +
+          '<div class="eg-head"><h3>国内出口</h3>' +
+            '<span class="eg-acts">' +
+              '<button class="eg-act" id="egressToggle" title="隐藏 / 显示出口">' + svg('eyeoff') + '</button>' +
+              '<button class="eg-act" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button>' +
+            '</span></div>' +
+          '<p class="eg-line" id="egressDirect">正在获取…</p>' +
+          '<div class="eg-head"><h3>国外出口</h3></div>' +
+          '<p class="eg-line" id="egressProxied">正在获取…</p>' +
+        '</section>' +
+
+        '<section class="card traffic-card">' +
+          '<div class="traffic-top"><h3>实时流量</h3><span class="conn-pill">连接 <span id="tileConns">0</span></span></div>' +
+          '<div class="traffic-speeds">' +
+            '<span class="sp-down"><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></span>' +
+            '<span class="sp-up"><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></span>' +
+            '<canvas class="traffic-spark" id="spark"></canvas>' +
+          '</div>' +
+          '<div class="traffic-chips">' +
+            '<span>累计 <span id="tileTotal">0 B</span></span>' +
+            '<span>下载 <span id="tileDownTotal">0 B</span></span>' +
+            '<span>上传 <span id="tileUpTotal">0 B</span></span>' +
+          '</div>' +
+        '</section>' +
+
+        '<section class="card mode-card">' +
+          '<div class="mode-row"><label>运行模式</label>' +
+            '<div class="mode-seg" id="modeSeg">' +
+            ['rule', 'global', 'direct'].map((m) =>
+              '<button data-mode="' + m + '" class="' + (mode === m ? 'on' : '') + '">' + modeLabel(m) + '</button>'
+            ).join('') +
+            '</div></div>' +
+          tunStackCard() +
+        '</section>' +
+
+        '<section class="card quick-card">' +
+          '<button data-quick="restart"><i>↻</i>重启</button>' +
+          '<button data-quick="validate"><i>🛡</i>校验</button>' +
+          '<button data-quick="refresh-sub"><i>↓</i>订阅</button>' +
+          '<button data-quick="sub"><i>🔗</i>Sub</button>' +
+        '</section>' +
 
         '<div class="acc">' +
-          '<section class="acc-item' + (acc.egress ? ' open' : '') + '">' +
-            accHead('◎', '出口', '<span id="egressSummary">—</span>', acc.egress, 'home-egress') +
-            (acc.egress ?
-              '<div class="acc-body">' +
-                '<div class="egress-cards">' +
-                  '<div class="eg-card"><small>国内出口</small><div class="egress-value" id="egressDirect">正在获取…</div></div>' +
-                  '<div class="eg-card"><small>国外出口</small><div class="egress-value" id="egressProxied">正在获取…</div></div>' +
-                '</div>' +
-                '<div class="acc-actions"><button class="btn sm" id="refreshNet">' + svg('refresh') + '刷新出口</button></div>' +
-              '</div>' : '') +
-          '</section>' +
-
           '<section class="acc-item' + (acc.quota ? ' open' : '') + '">' +
             accHead('◔', '通用流量', '<span id="quotaSummary">—</span>', acc.quota, 'home-quota') +
             (acc.quota ?
@@ -267,7 +317,7 @@
           '</section>' +
 
           '<section class="acc-item' + (acc.conns ? ' open' : '') + '">' +
-            accHead('⇄', '实时会话', '<span id="tileConns">0</span> 个连接', acc.conns, 'home-conns') +
+            accHead('⇄', '实时会话', '<span id="tileConns2">0</span> 个连接', acc.conns, 'home-conns') +
             (acc.conns ?
               '<div class="acc-body">' +
                 '<div class="card-note" id="sessionNote">当前配置：—</div>' +
@@ -276,6 +326,16 @@
               '</div>' : '') +
           '</section>' +
         '</div>' +
+
+        '<section class="card log-card">' +
+          '<div class="log-head"><h3>mihomo 输出</h3>' +
+            '<span class="log-acts">' +
+              '<button class="btn sm" id="homeLogCopy">复制</button>' +
+              '<button class="btn sm" id="homeLogPause">' + (state.homeLogPaused ? '继续' : '暂停') + '</button>' +
+              '<button class="btn sm" id="homeLogClear">清空</button>' +
+            '</span></div>' +
+          '<div class="home-logs" id="homeLogs"><div class="empty">暂无日志</div></div>' +
+        '</section>' +
       '</div>';
   }
 
@@ -297,7 +357,7 @@
     const cv = el('spark');
     if (!cv || !cv.getContext) return;
     const w = cv.width = (cv.offsetWidth || 300) * 2;
-    const h = cv.height = 108;
+    const h = cv.height = 104;
     let ctx = null;
     try { ctx = cv.getContext('2d'); } catch (e) { return; }
     if (!ctx) return;
@@ -310,7 +370,7 @@
       const y = h - (v / max) * h * 0.85 - 6;
       if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     });
-    ctx.strokeStyle = 'rgba(255,255,255,.95)';
+    ctx.strokeStyle = '#2f6bff';
     ctx.lineWidth = 3.4;
     ctx.lineJoin = 'round';
     ctx.stroke();
@@ -318,10 +378,16 @@
     ctx.lineTo(0, h);
     ctx.closePath();
     const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, 'rgba(255,255,255,.34)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
+    g.addColorStop(0, 'rgba(47,107,255,.28)');
+    g.addColorStop(1, 'rgba(47,107,255,0)');
     ctx.fillStyle = g;
     ctx.fill();
+  }
+
+  function splitSpeed(n) {
+    const text = fmtBytes(n);
+    const parts = text.split(' ');
+    return { num: parts[0], unit: (parts[1] || 'B') + '/s' };
   }
 
   function updateHome() {
@@ -330,22 +396,28 @@
     const running = !!ov.running;
     const cfg = ov.configs || {};
     const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
-    const dot = el('coreDot');
-    if (dot) dot.classList.toggle('off', !running);
+    const pill = el('coreStatusPill');
+    if (pill) pill.classList.toggle('off', !running);
     set('coreStatusText', running ? '运行中' : '已停止');
-    set('tileUptime', running ? '· 已运行 ' + fmtUptime(ov.uptime) : '');
     const toggle = el('coreToggle');
     if (toggle) toggle.innerHTML = running ? svg('pause') : svg('play');
-    set('heroNode', currentNodeName());
-    set('heroVer', 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '') +
-      ' · 混合端口 ' + (cfg['mixed-port'] || cfg.port || '—'));
-    set('heroMeta', 'PID ' + (ov.pid || '—') + ' · CPU ' + (running ? (ov.cpu || 0).toFixed(1) + '%' : '—') +
-      ' · MEM ' + (running ? (ov.mem_mib || 0) + ' MiB' : '—'));
-    set('tileDownSpeed', fmtSpeed(state.speeds.down));
-    set('tileUpSpeed', fmtSpeed(state.speeds.up));
+    set('pillPid', 'PID ' + (ov.pid || '—'));
+    set('pillCpu', 'CPU ' + (running ? (ov.cpu || 0).toFixed(1) + '%' : '—'));
+    set('pillMem', 'MEM ' + (running ? (ov.mem_mib || 0) + ' MiB' : '—'));
+    set('tileUptime', fmtUptime(ov.uptime));
+    set('tilePort', String(cfg['mixed-port'] || cfg.port || '—'));
+    const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
+    set('tileStack', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN'));
+    set('heroNodeLine', '当前节点：' + currentNodeName());
+    const ds = splitSpeed(state.speeds.down);
+    const us = splitSpeed(state.speeds.up);
+    set('tileDownSpeed', ds.num); set('tileDownUnit', ds.unit);
+    set('tileUpSpeed', us.num); set('tileUpUnit', us.unit);
+    set('tileTotal', fmtBytes((ov.downloadTotal || 0) + (ov.uploadTotal || 0)));
     set('tileDownTotal', fmtBytes(ov.downloadTotal));
     set('tileUpTotal', fmtBytes(ov.uploadTotal));
     set('tileConns', String(ov.connections || 0));
+    set('tileConns2', String(ov.connections || 0));
     set('sessionNote', '当前配置：' + (ov.active || '—'));
     $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (cfg.mode || 'rule')));
     drawSpark();
@@ -360,6 +432,7 @@
       const list = ((data && data.connections) || []).slice()
         .sort((a, b) => (b.download || 0) - (a.download || 0));
       if (el('tileConns')) el('tileConns').textContent = String(list.length);
+      if (el('tileConns2')) el('tileConns2').textContent = String(list.length);
       if (!list.length) { box.innerHTML = '<div class="empty">当前没有活动连接</div>'; return; }
       const shown = state.homeConnsAll ? list : list.slice(0, 8);
       box.innerHTML = shown.map((c) => {
@@ -439,10 +512,6 @@
   function renderEgress() {
     if (state.tab !== 'home') return;
     const data = state.egress;
-    const summary = el('egressSummary');
-    if (summary) {
-      summary.textContent = data && data.proxied && data.proxied.label ? data.proxied.label : '—';
-    }
     const direct = el('egressDirect');
     const proxied = el('egressProxied');
     if (!direct || !proxied) return;
@@ -452,8 +521,10 @@
       return;
     }
     const fill = (node, item) => {
-      if (!item) { node.innerHTML = '<span class="muted">未获取到出口信息</span>'; return; }
-      node.innerHTML = esc(item.label || '未知位置') + '<div class="egress-ip">' + esc(item.ip || '—') + '</div>';
+      if (!item) { node.textContent = '未获取到出口信息'; return; }
+      const ip = state.egressHidden ? '***.***.***.***' : (item.ip || '—');
+      node.textContent = (item.label || '未知位置') + ' (' + ip + ')';
+      node.title = node.textContent;
     };
     fill(direct, data.direct);
     fill(proxied, data.proxied);
@@ -1392,10 +1463,34 @@
         state.logs = items;
       }
       if (state.tab === 'tools' && state.toolsTab === 'logs') renderLogs();
+      if (state.tab === 'home' && !state.homeLogPaused) renderHomeLogs();
     } catch (e) {
       // 忽略
     }
   }
+  function renderHomeLogs() {
+    const box = el('homeLogs');
+    if (!box) return;
+    if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
+    box.innerHTML = state.logs.slice(-80).map((l) => {
+      const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
+      return '<div class="log-line"><span class="log-time">' + esc(l.time) + '</span>' +
+        '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
+        '<span class="log-msg">' + esc(l.msg) + '</span></div>';
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function loadTunStack() {
+    try {
+      const ts = await api('/api/tun-stack');
+      state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
+    } catch (e) {
+      state.tunStack = null;
+    }
+    if (state.tab === 'home') { render(); }
+  }
+
   async function checkKernelUpdate() {
     const note = el('kernelUpdateNote');
     const btn = el('kernelUpdateBtn');
@@ -1446,16 +1541,6 @@
       html += '<div class="tool-row"><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + '</span></div>';
     });
     html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>';
-    if (state.tunStack) {
-      const curStack = state.tunStack;
-      html += '<section class="card"><div class="card-head"><h2 class="card-title">TUN 栈</h2>' +
-        '<span class="pill blue">' + (curStack === 'mips' ? 'Mips' : 'gVisor') + '</span></div>' +
-        '<div class="card-note">gVisor 兼容稳定；Mips 是内核默认的高性能栈，内存占用更低、吞吐更高。切换后会自动重启内核生效。</div>' +
-        '<div class="segmented mt-14">' +
-        '<button data-tun-stack="gvisor" class="' + (curStack === 'gvisor' ? 'active' : '') + '">gVisor</button>' +
-        '<button data-tun-stack="mips" class="' + (curStack === 'mips' ? 'active' : '') + '">Mips</button>' +
-        '</div></section>';
-    }
     html += '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
       '<div class="card-note">内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
@@ -1498,6 +1583,7 @@
       loadHomeConns();
       renderEgress();
       updateQuota();
+      renderHomeLogs();
     } else if (state.tab === 'proxies') {
       renderProxies();
     } else if (state.tab === 'profiles') {
@@ -1523,6 +1609,8 @@
       loadProxies();
       if (!state.egress) loadEgress(false);
       loadQuota(false);
+      loadTunStack();
+      loadLogs(false);
     } else if (tab === 'proxies') {
       refreshOverview();
       loadProxyRes();
@@ -1592,7 +1680,8 @@
         const suffix = res && res.restarted ? '，内核重启中' : '';
         toast('TUN 栈已切换为 ' + (state.tunStack === 'mips' ? 'Mips' : 'gVisor') + suffix);
         await refreshOverview();
-        if (state.tab === 'tools' && state.toolsTab === 'settings') renderTools();
+        if (state.tab === 'home') render();
+        else if (state.tab === 'tools' && state.toolsTab === 'settings') renderTools();
         else renderHeader();
       } catch (e) {
         toast(e.message);
@@ -1698,6 +1787,72 @@
     if (proxyFilterBtn) {
       state.proxyFilter = proxyFilterBtn.dataset.proxyFilter;
       renderProxies();
+      return;
+    }
+
+    const quickBtn = target.closest('[data-quick]');
+    if (quickBtn) {
+      const act = quickBtn.dataset.quick;
+      if (act === 'sub') { go('substore'); return; }
+      quickBtn.disabled = true;
+      try {
+        if (act === 'restart') {
+          await api('/api/core/restart', { method: 'POST' });
+          toast('内核已重启');
+          await refreshOverview();
+        } else if (act === 'validate') {
+          const data = await api('/api/profiles');
+          const list = (data && data.profiles) || [];
+          const active = list.find((x) => x.active) || list[0];
+          if (!active) throw new Error('还没有配置可校验');
+          const raw = await api('/api/profiles/' + encodeURIComponent(active.name) + '/raw');
+          const content = raw && (raw.content != null ? raw.content : raw);
+          if (!content || !String(content).trim()) throw new Error('配置「' + active.name + '」内容为空');
+          await refreshOverview();
+          toast('配置「' + active.name + '」校验通过');
+        } else if (act === 'refresh-sub') {
+          const data = await api('/api/profiles');
+          const list = (data && data.profiles) || [];
+          const active = list.find((x) => x.active) || list[0];
+          if (!active) throw new Error('还没有配置');
+          if (!active.source_url) throw new Error('当前配置没有订阅链接');
+          await api('/api/profiles/' + encodeURIComponent(active.name) + '/refresh', { method: 'POST' });
+          toast('订阅已更新');
+          await refreshOverview();
+          loadQuota(false);
+        }
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        quickBtn.disabled = false;
+      }
+      return;
+    }
+
+    if (target.closest('#egressToggle')) {
+      state.egressHidden = !state.egressHidden;
+      try { localStorage.setItem('mihomo-egress-hidden', state.egressHidden ? '1' : '0'); } catch (e) { /* ignore */ }
+      renderEgress();
+      return;
+    }
+
+    if (target.closest('#homeLogCopy')) {
+      const text = state.logs.slice(-80).map((l) => (l.time || '') + ' [' + (l.level || 'info') + '] ' + (l.msg || '')).join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast('日志已复制')).catch(() => toast('复制失败'));
+      } else { toast('复制失败'); }
+      return;
+    }
+    if (target.closest('#homeLogPause')) {
+      state.homeLogPaused = !state.homeLogPaused;
+      const btn = el('homeLogPause');
+      if (btn) btn.textContent = state.homeLogPaused ? '继续' : '暂停';
+      if (!state.homeLogPaused) loadLogs(true);
+      return;
+    }
+    if (target.closest('#homeLogClear')) {
+      state.logs = [];
+      renderHomeLogs();
       return;
     }
 
@@ -2611,6 +2766,7 @@
       if (state.tab === 'home') {
         refreshOverview();
         loadHomeConns();
+        if (!state.homeLogPaused) loadLogs(true);
       } else if (state.tab === 'tools' && state.toolsTab === 'logs') {
         loadLogs(true);
       }
