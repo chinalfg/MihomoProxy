@@ -1518,6 +1518,82 @@
     box.innerHTML = html;
   }
 
+  function renderLogs() {
+    const box = el('logList');
+    if (!box) return;
+    if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
+    box.innerHTML = state.logs.slice(-300).map((l) => {
+      const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
+      return '<div class="log-line"><span class="log-time">' + esc(l.time) + '</span>' +
+        '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
+        '<span class="log-msg">' + esc(l.msg) + '</span></div>';
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function loadLogs(append) {
+    try {
+      const lastId = state.logs.length ? state.logs[state.logs.length - 1].id : 0;
+      const data = await api('/api/logs?after=' + (append ? lastId : 0));
+      const items = (data && data.logs) || [];
+      if (append) {
+        const known = new Set(state.logs.map((l) => l.id));
+        items.forEach((l) => { if (!known.has(l.id)) state.logs.push(l); });
+        if (state.logs.length > 500) state.logs = state.logs.slice(-500);
+      } else {
+        state.logs = items;
+      }
+      if (state.tab === 'tools' && state.toolsTab === 'logs') renderLogs();
+      if (state.tab === 'home' && !state.homeLogPaused) renderHomeLogs();
+    } catch (e) {
+      // 忽略
+    }
+  }
+
+  function renderHomeLogs() {
+    const box = el('homeLogs');
+    if (!box) return;
+    if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
+    box.innerHTML = state.logs.slice(-80).map((l) => {
+      const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
+      return '<div class="log-line"><span class="log-time">' + esc(l.time) + '</span>' +
+        '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
+        '<span class="log-msg">' + esc(l.msg) + '</span></div>';
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function loadTunStack() {
+    try {
+      const ts = await api('/api/tun-stack');
+      state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
+    } catch (e) {
+      state.tunStack = null;
+    }
+    if (state.tab === 'home') { render(); }
+  }
+
+  async function checkKernelUpdate() {
+    const note = el('kernelUpdateNote');
+    const btn = el('kernelUpdateBtn');
+    if (btn) btn.disabled = true;
+    if (note) note.textContent = '正在检查…';
+    try {
+      const res = await fetch('https://api.github.com/repos/chinalfg/mihomobox/releases/latest');
+      if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
+      const rel = await res.json();
+      const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
+      if (note) {
+        note.innerHTML = '最新版 ' + esc(rel.tag_name || '') +
+          (apk ? ' · <a href="' + esc(apk.browser_download_url) + '" target="_blank" rel="noopener">下载 APK</a>' : ' · 无 APK 附件');
+      }
+    } catch (e) {
+      if (note) note.textContent = e.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function loadToolsData() {
     const tab = state.toolsTab;
     try {
