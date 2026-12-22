@@ -105,7 +105,7 @@ public class UnicomOverlayService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("联通流量悬浮窗")
-                .setContentText("点击回到 Mihomo Box")
+                .setContentText("点击回到 Mihomo Proxy")
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentIntent(pi)
                 .setOngoing(true)
