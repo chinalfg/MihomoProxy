@@ -170,7 +170,7 @@ func (s *appState) overview() map[string]any {
 	pid := any(nil)
 	if running {
 		cpu, mem = s.stats()
-		pid = os.Getpid()
+		pid = s.corePID()
 		s.coreMu.Lock()
 		started := s.startedAt
 		s.coreMu.Unlock()
@@ -193,6 +193,7 @@ func (s *appState) overview() map[string]any {
 		"uptime":        uptime,
 		"version":       strOr(version["version"], ""),
 		"active":        s.activeName(),
+		"core":          s.currentCoreInfo(),
 		"configs":       outConfigs,
 		"downloadTotal": conns.downloadTotal,
 		"uploadTotal":   conns.uploadTotal,
@@ -201,10 +202,14 @@ func (s *appState) overview() map[string]any {
 }
 
 func (s *appState) stats() (float64, int64) {
-	ticks := selfTicks()
-	rssKB := selfRSSKB()
-	now := time.Now()
 	s.coreMu.Lock()
+	pid := os.Getpid()
+	if s.ext.pid > 0 {
+		pid = s.ext.pid
+	}
+	ticks := procTicks(pid)
+	rssKB := procRSSKB(pid)
+	now := time.Now()
 	lastTicks := s.cpuTicks
 	lastAt := s.cpuAt
 	cpu := 0.0
@@ -226,8 +231,23 @@ func (s *appState) stats() (float64, int64) {
 	return cpu, rssKB / 1024
 }
 
-func selfTicks() int64 {
-	raw, err := os.ReadFile("/proc/self/stat")
+// corePID returns the pid shown in the UI: the external core child when one is
+// running, otherwise this process (the builtin core).
+func (s *appState) corePID() int {
+	s.coreMu.Lock()
+	defer s.coreMu.Unlock()
+	if s.ext.pid > 0 {
+		return s.ext.pid
+	}
+	return os.Getpid()
+}
+
+func selfTicks() int64 { return procTicks(os.Getpid()) }
+
+func selfRSSKB() int64 { return procRSSKB(os.Getpid()) }
+
+func procTicks(pid int) int64 {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return 0
 	}
@@ -245,8 +265,8 @@ func selfTicks() int64 {
 	return utime + stime
 }
 
-func selfRSSKB() int64 {
-	raw, err := os.ReadFile("/proc/self/status")
+func procRSSKB(pid int) int64 {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
 		return 0
 	}

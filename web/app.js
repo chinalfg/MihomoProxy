@@ -39,6 +39,7 @@
     tune: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
     eyeoff: '<path d="m3 3 18 18"/><path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.4 4.4 9.4 6a15 15 0 0 1-3 3.7M6.4 7.4A15 15 0 0 0 2.6 12c1 1.6 4.4 6 9.4 6 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
     text: '<path d="M5 6h14M12 6v13M9 19h6"/>',
+    chip: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v2M14 3v2M10 19v2M14 19v2M3 10h2M3 14h2M19 10h2M19 14h2"/>',
   };
 
   function svg(name, cls) {
@@ -95,6 +96,7 @@
     menu: null,
     tunStack: null,
     memMode: null,
+    cores: null,
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
     accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
@@ -351,7 +353,10 @@
       '<div class="stack">' +
         '<section class="card status-card">' +
           '<div class="status-row">' +
-            '<span class="status-pill" id="coreStatusPill"><span class="dot"></span><span id="coreStatusText">连接中</span></span>' +
+            '<div class="status-left">' +
+              '<span class="status-pill" id="coreStatusPill"><span class="dot"></span><span id="coreStatusText">连接中</span></span>' +
+              '<button class="core-chip" id="coreSwitchBtn" title="导入 / 切换内核">' + svg('chip') + '<span id="coreChipText">内置内核</span></button>' +
+            '</div>' +
             '<button class="gear-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button>' +
           '</div>' +
           '<div class="mini-pills">' +
@@ -506,6 +511,8 @@
     const pill = el('coreStatusPill');
     if (pill) pill.classList.toggle('off', !running);
     set('coreStatusText', running ? '运行中' : '已停止');
+    const coreChip = el('coreChipText');
+    if (coreChip) coreChip.textContent = coreLabel(ov);
     const toggle = el('coreToggle');
     if (toggle) toggle.innerHTML = running ? svg('pause') : svg('play');
     set('pillPid', 'PID ' + (ov.pid || '—'));
@@ -1052,6 +1059,105 @@
       });
     } catch (e) {
       toast(e.message);
+    }
+  }
+
+  function coreLabel(ov) {
+    const c = (ov && ov.core) || null;
+    if (!c || !c.id || c.id === 'builtin') return '内置内核';
+    return c.name || '外部内核';
+  }
+
+  function coreRow(id, name, meta, active, removable) {
+    return '<div class="core-row' + (active ? ' active' : '') + '">' +
+      '<button class="core-pick" data-core-pick="' + esc(id) + '">' +
+        '<span class="core-row-main">' +
+          '<span class="core-name">' + esc(name) + '</span>' +
+          '<span class="core-meta">' + esc(meta) + '</span>' +
+        '</span>' +
+        (active ? svg('check', 'pick-check') : '') +
+      '</button>' +
+      (removable ? '<button class="core-del" data-core-del="' + esc(id) + '" title="删除">' + svg('trash') + '</button>' : '') +
+      '</div>';
+  }
+
+  function renderCoreModal() {
+    const d = state.cores || {};
+    const cur = d.current || 'builtin';
+    const builtin = d.builtin || {};
+    const ov = state.overview || {};
+    const bv = cur === 'builtin' && ov.version ? ov.version : (builtin.version || '');
+    const builtinMeta = (bv ? String(bv).replace(/^alpha-smart-/, '') + ' · ' : '') + 'arm64 · 随 App 内置';
+    const list = d.cores || [];
+    const curEntry = list.find((c) => c.id === cur);
+    const curName = cur === 'builtin' ? '内置内核' : ((curEntry && curEntry.name) || '外部内核');
+    let html = '<div class="core-modal">' +
+      '<div class="core-summary">当前内核：<b>' + esc(curName) + '</b></div>' +
+      '<div class="core-list">' +
+      coreRow('builtin', '内置内核', builtinMeta, cur === 'builtin', false) +
+      list.map((c) => coreRow(
+        c.id,
+        c.name || '未命名内核',
+        [c.version || '版本未知', c.arch || '—', fmtBytes(c.size)].join(' · '),
+        cur === c.id,
+        true
+      )).join('') +
+      '</div>' +
+      '<div class="core-import">' +
+        '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
+        '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
+        '<div class="card-note">支持 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）。导入后点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
+      '</div>' +
+      '</div>';
+    openModal('内核管理', html);
+    const input = el('coreFile');
+    if (input) input.addEventListener('change', () => uploadCore(input));
+  }
+
+  async function openCoreModal() {
+    let data = null;
+    try {
+      data = await api('/api/cores');
+    } catch (e) {
+      toast(e.message || '当前环境不支持导入内核');
+      return;
+    }
+    state.cores = data;
+    renderCoreModal();
+  }
+
+  async function uploadCore(input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 160 * 1024 * 1024) {
+      toast('文件过大（上限 160 MB）');
+      input.value = '';
+      return;
+    }
+    const label = el('coreImportBtn');
+    if (label) {
+      label.textContent = '导入中…';
+      label.classList.add('disabled');
+    }
+    try {
+      const res = await fetch('/api/cores/import?name=' + encodeURIComponent(file.name || 'core'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+      if (!res.ok) throw new Error((data && data.detail) || ('导入失败 (' + res.status + ')'));
+      toast('内核已导入：' + ((data && data.core && data.core.name) || file.name || 'core'));
+      await openCoreModal();
+    } catch (e) {
+      toast(e.message);
+      if (label) {
+        label.classList.remove('disabled');
+        label.innerHTML = svg('plus') + '导入内核文件';
+      }
+      input.value = '';
     }
   }
 
@@ -1939,6 +2045,43 @@
       state.textScale = scaleBtn.dataset.textScale;
       applyTheme();
       if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+      return;
+    }
+
+    if (target.closest('#coreSwitchBtn')) { openCoreModal(); return; }
+
+    const coreDel = target.closest('[data-core-del]');
+    if (coreDel) {
+      const id = coreDel.dataset.coreDel;
+      if (!confirm('确定删除这个内核文件吗？')) return;
+      coreDel.disabled = true;
+      try {
+        await api('/api/cores/' + encodeURIComponent(id), { method: 'DELETE' });
+        toast('已删除内核');
+        await refreshOverview();
+        await openCoreModal();
+      } catch (e) {
+        toast(e.message);
+        coreDel.disabled = false;
+      }
+      return;
+    }
+
+    const corePick = target.closest('[data-core-pick]');
+    if (corePick) {
+      const id = corePick.dataset.corePick;
+      const cur = (state.cores && state.cores.current) || 'builtin';
+      if (id === cur || corePick.disabled) return;
+      corePick.disabled = true;
+      try {
+        const res = await api('/api/cores/current', { method: 'PUT', body: JSON.stringify({ id: id }) });
+        toast('已切换内核' + (res && res.restarted ? '，正在重启' : ''));
+        await refreshOverview();
+        await openCoreModal();
+      } catch (e) {
+        toast(e.message);
+        corePick.disabled = false;
+      }
       return;
     }
 

@@ -72,6 +72,9 @@ type appState struct {
 	activePath   string
 	statePath    string
 	indexPath    string
+	coresDir     string
+	coreIndex    string
+	cores        []coreEntry
 	webFS        fs.FS
 	meta         map[string]map[string]any
 	profileState map[string]any
@@ -86,6 +89,7 @@ type appState struct {
 	lastFD    int
 	cpuTicks  int64
 	cpuAt     time.Time
+	ext       extCoreState
 
 	logMu  sync.Mutex
 	logs   []logEntry
@@ -117,12 +121,14 @@ func Init(dataDir string) error {
 	st.activePath = filepath.Join(st.configDir, "active.yaml")
 	st.statePath = filepath.Join(st.configDir, "state.json")
 	st.indexPath = filepath.Join(st.profilesDir, "index.json")
+	st.coresDir = filepath.Join(dataDir, "cores")
+	st.coreIndex = filepath.Join(st.coresDir, "index.json")
 	st.meta = map[string]map[string]any{}
 	st.profileState = map[string]any{}
 	st.secret = randomSecret()
 	st.mu.Unlock()
 
-	for _, dir := range []string{st.configDir, st.profilesDir} {
+	for _, dir := range []string{st.configDir, st.profilesDir, st.coresDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -134,6 +140,7 @@ func Init(dataDir string) error {
 	st.webFS = webFS
 
 	st.loadState()
+	st.initCores()
 	applyMemoryProfile(st.memoryMode())
 	st.startMemoryJanitor()
 	initResources(st.configDir)
@@ -329,6 +336,9 @@ func (s *appState) startCore(fd int) error {
 	if fd <= 0 {
 		return errors.New("无效的 TUN 文件描述符")
 	}
+	if entry, ok := s.selectedCore(); ok {
+		return s.startExternalCore(fd, entry)
+	}
 	raw, err := os.ReadFile(s.activePath)
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
@@ -378,6 +388,17 @@ func (s *appState) stopCore() {
 	if !s.running {
 		return
 	}
+	if s.ext.cmd != nil {
+		s.killExternalCoreLocked()
+		s.running = false
+		s.startedAt = time.Time{}
+		s.lastFD = 0
+		s.cpuTicks = 0
+		s.cpuAt = time.Time{}
+		s.appendLog("info", "external core stopped")
+		go releaseOSMemory()
+		return
+	}
 	executor.Shutdown()
 	s.running = false
 	s.startedAt = time.Time{}
@@ -411,9 +432,21 @@ func (s *appState) tunStack() string {
 	return normalizeTunStack(s.profileState["tun_stack"])
 }
 
+type patchOptions struct {
+	controller string
+	secret     string
+	mode       string
+}
+
 // patchConfig injects Android TUN fields into the active profile without
 // touching the stored YAML.
 func patchConfig(raw []byte, fd int, stack string) ([]byte, error) {
+	return patchConfigWith(raw, fd, stack, patchOptions{})
+}
+
+// patchConfigWith is patchConfig plus optional controller/mode fields used
+// when the profile is handed to an external core process.
+func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("YAML 解析失败: %w", err)
@@ -425,6 +458,15 @@ func patchConfig(raw []byte, fd int, stack string) ([]byte, error) {
 		doc["mixed-port"] = 7890
 	}
 	doc["allow-lan"] = false
+	if opts.controller != "" {
+		doc["external-controller"] = opts.controller
+	}
+	if opts.secret != "" {
+		doc["secret"] = opts.secret
+	}
+	if opts.mode != "" {
+		doc["mode"] = opts.mode
+	}
 	tun, _ := doc["tun"].(map[string]any)
 	if tun == nil {
 		tun = map[string]any{}

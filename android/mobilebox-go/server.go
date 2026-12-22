@@ -63,6 +63,14 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleLogs(w, r)
 	case path == "/api/tun-stack" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleTunStack(w, r)
+	case path == "/api/cores" && method == http.MethodGet:
+		s.handleCores(w, r)
+	case path == "/api/cores/import" && method == http.MethodPost:
+		s.handleCoreImport(w, r)
+	case path == "/api/cores/current" && (method == http.MethodPut || method == http.MethodPost):
+		s.handleCoreCurrent(w, r)
+	case strings.HasPrefix(path, "/api/cores/") && method == http.MethodDelete:
+		s.handleCoreDelete(w, r, strings.TrimPrefix(path, "/api/cores/"))
 	case path == "/api/memory-mode" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleMemoryMode(w, r)
 	case path == "/api/memory/release" && method == http.MethodPost:

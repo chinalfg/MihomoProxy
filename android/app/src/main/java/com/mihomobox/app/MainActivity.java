@@ -4,10 +4,13 @@ import android.app.Activity;
 import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.util.Log;
 
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -18,7 +21,9 @@ import mobilebox.Mobilebox;
 
 public class MainActivity extends Activity {
     private static final int VPN_REQUEST = 1001;
+    private static final int FILE_CHOOSER = 1002;
     private WebView webView;
+    private ValueCallback<Uri[]> filePathCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,6 +49,35 @@ public class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         webView.setWebViewClient(new WebViewClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }
+                filePathCallback = callback;
+                Intent intent = null;
+                try {
+                    intent = params != null ? params.createIntent() : null;
+                } catch (Throwable ignored) {
+                }
+                if (intent == null) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.setType("*/*");
+                }
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                try {
+                    startActivityForResult(Intent.createChooser(intent, "选择内核文件"), FILE_CHOOSER);
+                } catch (Throwable t) {
+                    Log.e(MihomoBoxApp.TAG, "file chooser failed", t);
+                    filePathCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                return true;
+            }
+        });
         webView.setBackgroundColor(Color.parseColor("#EEF0F5"));
 
         try {
@@ -71,6 +105,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == FILE_CHOOSER) {
+            if (filePathCallback != null) {
+                Uri[] result = null;
+                if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+                filePathCallback.onReceiveValue(result);
+                filePathCallback = null;
+            }
+            return;
+        }
         if (requestCode == VPN_REQUEST) {
             if (resultCode == RESULT_OK) {
                 VpnController.log("info", "VPN 权限已授予");

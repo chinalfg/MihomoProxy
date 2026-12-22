@@ -1,0 +1,259 @@
+package mobilebox
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func fakeELF(machine uint16) []byte {
+	buf := make([]byte, 64)
+	copy(buf, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0})
+	binary.LittleEndian.PutUint16(buf[16:], 2) // ET_EXEC
+	binary.LittleEndian.PutUint16(buf[18:], machine)
+	binary.LittleEndian.PutUint32(buf[20:], 1)
+	binary.LittleEndian.PutUint16(buf[52:], 64)
+	binary.LittleEndian.PutUint16(buf[54:], 56)
+	binary.LittleEndian.PutUint16(buf[58:], 64)
+	return buf
+}
+
+func TestInspectCoreELF(t *testing.T) {
+	dir := t.TempDir()
+	arm := filepath.Join(dir, "arm64")
+	if err := os.WriteFile(arm, fakeELF(183), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := inspectCoreELF(arm); err != nil || got != "arm64" {
+		t.Fatalf("arm64: got %q err %v", got, err)
+	}
+	amd := filepath.Join(dir, "amd64")
+	if err := os.WriteFile(amd, fakeELF(62), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := inspectCoreELF(amd); err != nil || got != "amd64" {
+		t.Fatalf("amd64: got %q err %v", got, err)
+	}
+	bad := filepath.Join(dir, "bad")
+	if err := os.WriteFile(bad, []byte("not an elf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspectCoreELF(bad); err == nil {
+		t.Fatal("expected error for non-ELF file")
+	}
+}
+
+func TestPatchConfigExternal(t *testing.T) {
+	raw := []byte("mixed-port: 7890\nmode: rule\n")
+	out, err := patchConfigWith(raw, 4, "mips", patchOptions{
+		controller: "127.0.0.1:19090",
+		secret:     "s3cret",
+		mode:       "global",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["external-controller"] != "127.0.0.1:19090" || doc["secret"] != "s3cret" || doc["mode"] != "global" {
+		t.Fatalf("unexpected doc: %s", out)
+	}
+	tun, _ := doc["tun"].(map[string]any)
+	if fd, _ := tun["file-descriptor"].(int); fd != 4 {
+		t.Fatalf("file-descriptor = %v, want 4", tun["file-descriptor"])
+	}
+	if tun["stack"] != "mips" || tun["enable"] != true {
+		t.Fatalf("unexpected tun: %v", tun)
+	}
+}
+
+func TestMemfdFromFile(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "core")
+	payload := []byte("hello core binary")
+	if err := os.WriteFile(src, payload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := memfdFromFile(src)
+	if err != nil {
+		t.Skipf("memfd not supported here: %v", err)
+	}
+	defer f.Close()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("memfd content = %q", got)
+	}
+}
+
+func TestHandleCoresFlow(t *testing.T) {
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{},
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+	}
+	if err := os.MkdirAll(s.coresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.initCores()
+
+	body := fakeELF(183)
+	body = append(body, make([]byte, 1024)...)
+	copy(body[128:], []byte("Mihomo Meta v1.19.12"))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/cores/import?name=mihomo-test", bytes.NewReader(body))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("import: %d %s", rec.Code, rec.Body.String())
+	}
+	var imported struct {
+		Core coreEntry `json:"core"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if imported.Core.ID == "" || imported.Core.Arch != "arm64" || imported.Core.Name != "mihomo-test" {
+		t.Fatalf("unexpected import body: %s", rec.Body.String())
+	}
+	if imported.Core.Version == "" {
+		t.Fatalf("expected probed version, got empty: %s", rec.Body.String())
+	}
+
+	// non-arm64 is rejected
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/cores/import?name=x", bytes.NewReader(append(fakeELF(62), make([]byte, 1024)...)))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("expected 400 for amd64, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// list contains the imported core and current is builtin
+	rec = httptest.NewRecorder()
+	s.handleCores(rec, httptest.NewRequest(http.MethodGet, "/api/cores", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"builtin"`) || !strings.Contains(rec.Body.String(), imported.Core.ID) {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// switch to imported core
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/cores/current", strings.NewReader(`{"id":"`+imported.Core.ID+`"}`))
+	s.handleCoreCurrent(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"`+imported.Core.ID+`"`) {
+		t.Fatalf("switch: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := s.coreID(); got != imported.Core.ID {
+		t.Fatalf("coreID() = %s", got)
+	}
+	if entry, ok := s.selectedCore(); !ok || entry.ID != imported.Core.ID {
+		t.Fatalf("selectedCore() = %v %v", entry, ok)
+	}
+	if info := s.currentCoreInfo(); info["name"] != "mihomo-test" {
+		t.Fatalf("currentCoreInfo() = %v", info)
+	}
+
+	// unknown id rejected
+	rec = httptest.NewRecorder()
+	s.handleCoreCurrent(rec, httptest.NewRequest(http.MethodPut, "/api/cores/current", strings.NewReader(`{"id":"c_deadbeef"}`)))
+	if rec.Code != 404 {
+		t.Fatalf("unknown id: %d", rec.Code)
+	}
+
+	// delete falls back to builtin and removes files
+	rec = httptest.NewRecorder()
+	s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/"+imported.Core.ID, nil), imported.Core.ID)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"builtin"`) {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := s.coreID(); got != coreBuiltin {
+		t.Fatalf("coreID() after delete = %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.coresDir, imported.Core.ID)); !os.IsNotExist(err) {
+		t.Fatalf("core dir still exists: %v", err)
+	}
+	if rec := httptest.NewRecorder(); func() int {
+		s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/builtin", nil), coreBuiltin)
+		return rec.Code
+	}() != 400 {
+		t.Fatalf("builtin delete should be rejected: %d", rec.Code)
+	}
+}
+
+func TestExternalCoreStartStop(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:19090")
+	if err != nil {
+		t.Skipf("controller port busy: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			_, _ = w.Write([]byte(`{"version":"v1.19.12"}`))
+			return
+		}
+		w.WriteHeader(404)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{"core_id": "ctest"},
+		configDir:    dir,
+		activePath:   filepath.Join(dir, "active.yaml"),
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+		secret:       "test-secret",
+	}
+	if err := os.MkdirAll(filepath.Join(s.coresDir, "ctest"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.activePath, []byte("mixed-port: 7890\nmode: rule\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(s.coresDir, "ctest", "core")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.cores = []coreEntry{{ID: "ctest", Name: "fake"}}
+
+	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startCore(int(devnull.Fd())); err != nil {
+		t.Fatalf("startCore: %v", err)
+	}
+	if !s.isRunning() {
+		t.Fatal("expected running after startCore")
+	}
+	runCfg, err := os.ReadFile(filepath.Join(dir, "core-run.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(runCfg), "127.0.0.1:19090") || !strings.Contains(string(runCfg), "test-secret") {
+		t.Fatalf("runtime config missing controller fields: %s", runCfg)
+	}
+	if cpu, mem := s.stats(); cpu < 0 || mem < 0 {
+		t.Fatalf("stats: %v %v", cpu, mem)
+	}
+	s.stopCore()
+	if s.isRunning() {
+		t.Fatal("expected stopped after stopCore")
+	}
+}

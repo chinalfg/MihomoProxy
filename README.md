@@ -15,7 +15,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.4.4-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.4.5-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -24,6 +24,8 @@
 ## 功能
 
 - **主页**：hero 大卡显示当前节点、内核版本（alpha-smart 内核 + 版本号）、运行状态与时长、
+  状态旁「内核」按钮可管理内核：导入 mihomo / Clash.Meta 兼容的 arm64 内核文件（ELF 可执行文件），
+  在「内置内核」与已导入内核之间随时切换，正在运行时自动重启生效，可删除已导入的内核。
   实时上下行速度与速度曲线、累计流量、PID / CPU / 内存、混合端口，电源按钮启停内核；
   代理模式分段开关（规则 / 全局 / 直连）一键切换；
   出口 / 通用流量 / 实时会话三张折叠卡（状态自动记忆）：
