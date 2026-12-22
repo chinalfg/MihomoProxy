@@ -1637,6 +1637,7 @@
   const TOOL_SECTIONS = [
     { id: 'rules', label: '规则', icon: '▦' },
     { id: 'logs', label: '日志', icon: '☰' },
+    { id: 'unicom', label: '流量监控', icon: '⇅' },
     { id: 'params', label: '运行参数', icon: '▤' },
     { id: 'theme', label: '主题', icon: '◐' },
     { id: 'about', label: '关于', icon: 'ⓘ' },
@@ -1647,6 +1648,7 @@
     const summaries = {
       rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
       logs: '实时',
+      unicom: '联通',
       params: '可修改',
       settings: '内存优化',
       theme: themeModeLabel(state.themeMode),
@@ -1683,6 +1685,8 @@
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
+    } else if (state.toolsTab === 'unicom') {
+      renderUnicom(box);
     } else if (state.toolsTab === 'params') {
       renderParams(box);
     } else if (state.toolsTab === 'theme') {
@@ -1761,6 +1765,145 @@
     });
     html += (state.paramsOpen === false ? '' : '</div><div class="card-note">点每行可修改，保存后自动重启内核。</div>') + '</section>';
     box.innerHTML = html;
+  }
+
+  // ===== 联通流量监控 =====
+  const UC_MB = 1048576;
+  function ucFmt(mb) {
+    const v = Math.max(0, Number(mb) || 0);
+    return fmtBytes(Math.round(v * UC_MB));
+  }
+  function ucTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    if (isNaN(d.getTime())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function ucDeltaText(cur, base, label) {
+    if (!cur || !base) return '<div class="uc-diff empty">暂无数据</div>';
+    const g = Math.max(0, (cur.general_used || 0) - (base.general_used || 0));
+    const f = Math.max(0, (cur.free_used || 0) - (base.free_used || 0));
+    return '<div class="uc-diff"><span>通用 <b>' + ucFmt(g) + '</b></span>' +
+      '<span>定向 <b>' + ucFmt(f) + '</b></span></div>';
+  }
+  function renderUnicom(box) {
+    const d = state.unicom;
+    if (!d) {
+      box.innerHTML = '<div class="empty">正在读取…</div>';
+      loadUnicom();
+      return;
+    }
+    const cur = d.current || null;
+    const queried = ucTime(d.queried_at);
+    let html = '<div class="stack">' +
+      '<section class="card"><div class="card-head uc-head">' +
+        '<div class="uc-head-main"><h2 class="card-title">联通流量监控</h2>' +
+        '<div class="card-note" style="margin-top:2px">' +
+          (queried ? '上次查询 ' + esc(queried) : '尚未查询') +
+          (d.package ? ' · ' + esc(d.package) : '') +
+        '</div></div>' +
+        '<div class="row gap-10">' +
+          '<button class="btn sm primary" id="ucQuery">查询</button>' +
+          '<button class="btn sm" id="ucReset">重置</button>' +
+        '</div>' +
+      '</div>' +
+      (d.error ? '<div class="uc-err">' + esc(d.error) + '</div>' : '') +
+      '</section>';
+
+    const genSub = cur
+      ? (cur.general_total > 0
+          ? '总量 ' + ucFmt(cur.general_total) + ' · 剩余 ' + ucFmt(Math.max(0, cur.general_total - cur.general_used))
+          : '总量 —')
+      : '';
+    const freeSub = cur
+      ? (cur.free_unlimited ? '定向免流包（不限量）' : (cur.free_total > 0 ? '总量 ' + ucFmt(cur.free_total) : ''))
+      : '';
+    html += '<div class="uc-grid">' +
+      '<section class="card uc-tile"><div class="uc-label">已用通用流量</div>' +
+        '<div class="uc-value">' + (cur ? ucFmt(cur.general_used) : '—') + '</div>' +
+        '<div class="uc-sub">' + esc(genSub || '暂无数据') + '</div></section>' +
+      '<section class="card uc-tile"><div class="uc-label">已用定向流量</div>' +
+        '<div class="uc-value">' + (cur ? ucFmt(cur.free_used) : '—') + '</div>' +
+        '<div class="uc-sub">' + esc(freeSub || '暂无数据') + '</div></section>' +
+      '</div>';
+
+    html += '<section class="card"><div class="card-head"><h2 class="card-title">流量监控</h2>' +
+      '<span class="pill">' + (queried ? '运行 · ' + esc(queried) : '运行 —') + '</span></div>' +
+      '<div class="uc-block"><div class="uc-block-title">本次查询的流量</div>' + ucDeltaText(cur, d.prev) + '</div>' +
+      '<div class="uc-block"><div class="uc-block-title">首次查询流量</div>' + ucDeltaText(cur, d.first) + '</div>' +
+      (d.balance ? '<div class="uc-balance">可用余额：<b>¥' + esc(d.balance) + '</b></div>' : '') +
+      '<div class="card-note">「本次查询的流量」为与上一次查询的差值，「首次查询流量」为与首次查询（或点「重置」后）的差值；运营商接口有几分钟延迟，手动查询即可。</div>' +
+      '</section>';
+
+    html += '<section class="card"><div class="card-head"><h2 class="card-title">查询凭据</h2>' +
+      '<span class="pill ' + (d.configured ? 'green' : '') + '">' + (d.configured ? '已配置' : '未配置') + '</span></div>' +
+      '<div class="card-note">在联通 App 登录后，从手机里 <b>Unicom/appid</b> 文件或抓包中取出 AppID 与 token_online 填入（仅保存在本机，不会上传）。Cookie 失效或约 2 小时后会自动用这份凭据重新登录；token_online 过期后需重新获取一次。</div>' +
+      '<div class="field"><label class="field-label">AppID' + (d.has_token ? '（已保存 ' + esc(d.appid) + '，留空不修改）' : '') + '</label>' +
+      '<input class="input" id="ucAppId" placeholder="联通 App 的 appId" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label">token_online' + (d.has_token ? '（已保存，留空不修改）' : '') + '</label>' +
+      '<input class="input" id="ucToken" type="password" placeholder="登录 token" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label">手机号（可选，共享套餐按号码统计）' + (d.phone ? '（当前 ' + esc(d.phone) + '）' : '') + '</label>' +
+      '<input class="input" id="ucPhone" inputmode="numeric" placeholder="11 位手机号" autocomplete="off"></div>' +
+      '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
+      '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
+      '</section></div>';
+    box.innerHTML = html;
+
+    const queryBtn = el('ucQuery');
+    if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
+    const resetBtn = el('ucReset');
+    if (resetBtn) resetBtn.addEventListener('click', async () => {
+      if (!confirm('重置后「本次 / 首次查询的流量」基准会清空，确定吗？')) return;
+      try {
+        state.unicom = await api('/api/unicom/reset', { method: 'POST' });
+        renderTools();
+        toast('已重置流量基准');
+      } catch (e) { toast(e.message); }
+    });
+    const saveBtn = el('ucSave');
+    if (saveBtn) saveBtn.addEventListener('click', async () => {
+      const body = {};
+      const appid = (el('ucAppId') || {}).value || '';
+      const token = (el('ucToken') || {}).value || '';
+      const phone = (el('ucPhone') || {}).value || '';
+      if (appid.trim()) body.appid = appid.trim();
+      if (token.trim()) body.token_online = token.trim();
+      if (phone.trim()) body.phone = phone.trim();
+      if (!body.appid && !body.token_online && !body.phone) { toast('请填写 AppID 或 token_online'); return; }
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+      try {
+        state.unicom = await api('/api/unicom', { method: 'PUT', body: JSON.stringify(body) });
+        toast('凭据已保存');
+        await runUnicomQuery(saveBtn);
+      } catch (e) {
+        toast(e.message);
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存并查询';
+      }
+    });
+  }
+
+  async function runUnicomQuery(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = '查询中…'; }
+    try {
+      state.unicom = await api('/api/unicom/query', { method: 'POST' });
+      toast('查询完成');
+    } catch (e) {
+      toast(e.message);
+      try { state.unicom = await api('/api/unicom'); } catch (err) {}
+    }
+    if (state.tab === 'tools' && state.toolsTab === 'unicom') renderTools();
+  }
+
+  async function loadUnicom() {
+    try {
+      state.unicom = await api('/api/unicom');
+    } catch (e) {
+      state.unicom = { configured: false };
+    }
+    if (state.tab === 'tools' && state.toolsTab === 'unicom') renderTools();
   }
 
   function renderSettings(box) {

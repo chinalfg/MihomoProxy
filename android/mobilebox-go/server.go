@@ -91,6 +91,12 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleMihomoProxy(w, r)
 	case strings.HasPrefix(path, "/api/profiles/"):
 		s.handleProfile(w, r)
+	case path == "/api/unicom" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleUnicom(w, r)
+	case path == "/api/unicom/query" && method == http.MethodPost:
+		s.handleUnicomQuery(w, r)
+	case path == "/api/unicom/reset" && method == http.MethodPost:
+		s.handleUnicomReset(w, r)
 	case path == "/api/quota" && method == http.MethodGet:
 		writeJSON(w, 200, s.quotaPayload())
 	case path == "/api/quota/refresh" && method == http.MethodPost:
