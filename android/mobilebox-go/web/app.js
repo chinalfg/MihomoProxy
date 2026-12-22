@@ -62,6 +62,13 @@
     profiles: null,
     toolsTab: 'rules',
     homeConnsOpen: localStorage.getItem('mihomo-home-conns-open') !== '0',
+    homeAcc: (function () {
+      const base = { egress: true, quota: false, conns: localStorage.getItem('mihomo-home-conns-open') !== '0' };
+      try { return Object.assign(base, JSON.parse(localStorage.getItem('mihomo-home-acc') || '{}')); }
+      catch (e) { return base; }
+    })(),
+    profileOpen: null,
+    speedHist: [],
     tools: { connections: null, rules: null },
     logs: [],
     logsLoaded: false,
@@ -139,6 +146,14 @@
     { id: 'substore', label: '订阅', icon: 'doc' },
   ];
 
+  function accHead(icon, title, summary, open, attr) {
+    return '<div class="acc-head" data-acc="' + attr + '" role="button">' +
+      '<span class="acc-ic">' + icon + '</span>' +
+      '<span class="acc-title">' + title + '</span>' +
+      '<span class="acc-sub">' + summary + '</span>' +
+      '<span class="acc-caret">' + (open ? '▾' : '▸') + '</span></div>';
+  }
+
   function renderTabbar() {
     $('#tabbar').innerHTML = TABS.map((t) =>
       '<button class="tab-item ' + (state.tab === t.id ? 'active' : '') + '" data-tab="' + t.id + '">' +
@@ -171,119 +186,157 @@
         '</div>';
       return;
     }
-    const titles = {
-      home: ['主页', '内核运行状态'],
-      proxies: ['代理', '切换代理组与节点'],
-      profiles: ['配置', '订阅与本地 YAML 配置'],
-      tools: ['工具', '连接、规则、日志与内核设置'],
-      substore: ['Sub-Store', '订阅管理'],
-    };
-    const info = titles[state.tab] || ['主页', ''];
     const version = state.overview && state.overview.version ? state.overview.version : '—';
-    let sub = info[1];
-    if (state.tab === 'home') sub = '内核运行状态 · alpha-smart 内核 ' + version.replace(/^alpha-smart-/, '');
     let actions = '';
-    if (state.tab === 'home') {
-      actions =
-        '<button class="round-btn" data-head="logs" title="日志">' + svg('doc') + '</button>' +
-        '<button class="round-btn" data-head="settings" title="设置">' + svg('gear') + '</button>';
-    }
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
-    actions += '<button class="round-btn" data-head="theme" title="切换主题">' + svg('moon') + '</button>';
+    actions += '<button class="round-btn" data-head="theme" title="切换主题">' + svg('moon') + '</button>' +
+      '<button class="round-btn" data-head="settings" title="设置">' + svg('gear') + '</button>';
     $('#pageHead').innerHTML =
-      '<div><h1 class="page-title">' + info[0] + '</h1><p class="page-sub">' + esc(sub) + '</p></div>' +
+      '<div class="brand"><span class="brand-logo">◈</span><span class="brand-name">Mihomo Box</span></div>' +
       '<div class="head-actions">' + actions + '</div>';
   }
 
   function renderHome() {
+    const ov = state.overview || {};
+    const cfg = ov.configs || {};
+    const mode = cfg.mode || 'rule';
+    const acc = state.homeAcc;
     return '' +
       '<div class="stack">' +
-        '<section class="card core-card">' +
-          '<div class="core-top">' +
-            '<span class="status-pill" id="coreStatus"><span class="dot"></span><span id="coreStatusText">连接中</span></span>' +
-            '<button class="gear-btn" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button>' +
+        '<section class="hero">' +
+          '<div class="hero-st"><span class="hero-dot" id="coreDot"></span><span id="coreStatusText">连接中</span>' +
+          '<span class="hero-uptime" id="tileUptime"></span></div>' +
+          '<h1 class="hero-node" id="heroNode">—</h1>' +
+          '<div class="hero-ver" id="heroVer">alpha-smart 内核 ' + esc(String(ov.version || '—').replace(/^alpha-smart-/, '')) + '</div>' +
+          '<div class="hero-speeds">' +
+            '<div class="hero-sp"><small>↓ 下载</small><b id="tileDownSpeed">0 B/s</b><span>累计 <span id="tileDownTotal">0 B</span></span></div>' +
+            '<div class="hero-sp"><small>↑ 上传</small><b id="tileUpSpeed">0 B/s</b><span>累计 <span id="tileUpTotal">0 B</span></span></div>' +
           '</div>' +
-          '<div class="mini-pills">' +
-            '<span class="mini-pill" id="pillPid">PID —</span>' +
-            '<span class="mini-pill" id="pillCpu">CPU —</span>' +
-            '<span class="mini-pill" id="pillMem">MEM —</span>' +
-          '</div>' +
-          '<div class="tiles-3">' +
-            '<div class="tile"><div class="tile-label">运行时长</div><div class="tile-value" id="tileUptime">00:00:00</div></div>' +
-            '<div class="tile"><div class="tile-label">混合端口</div><div class="tile-value" id="tilePort">—</div></div>' +
-            '<div class="tile tile-clickable" id="tileModeBox" title="点击切换代理模式"><div class="tile-label">代理模式 ⇅</div><div class="tile-value" id="tileMode">—</div></div>' +
-          '</div>' +
+          '<canvas class="hero-spark" id="spark"></canvas>' +
+          '<div class="hero-foot"><span id="heroMeta">PID — · CPU — · MEM —</span>' +
+          '<button class="hero-power" id="coreToggle" title="启动 / 停止内核">' + svg('pause') + '</button></div>' +
         '</section>' +
 
-        '<section class="card">' +
-          '<div class="card-head">' +
-            '<h2 class="card-title">网络状态</h2>' +
-            '<button class="sm-round" id="refreshNet" title="刷新">' + svg('refresh') + '</button>' +
-          '</div>' +
-          '<div class="tiles-2">' +
-            '<div class="tile"><div class="tile-label">下载速度</div><div class="tile-value" id="tileDownSpeed">0 B/s</div></div>' +
-            '<div class="tile"><div class="tile-label">上传速度</div><div class="tile-value" id="tileUpSpeed">0 B/s</div></div>' +
-            '<div class="tile"><div class="tile-label">累计下载</div><div class="tile-value" id="tileDownTotal">0 B</div></div>' +
-            '<div class="tile"><div class="tile-label">累计上传</div><div class="tile-value" id="tileUpTotal">0 B</div></div>' +
-          '</div>' +
-          '<div class="egress" id="egressBox">' +
-            '<div class="egress-row"><div class="egress-label">国内出口</div><div class="egress-value" id="egressDirect">正在获取…</div></div>' +
-            '<div class="egress-row"><div class="egress-label">国外出口</div><div class="egress-value" id="egressProxied">正在获取…</div></div>' +
-          '</div>' +
-        '</section>' +
+        '<div class="modes" id="modeSeg">' +
+          ['rule', 'global', 'direct'].map((m) =>
+            '<button data-mode="' + m + '" class="' + (mode === m ? 'on' : '') + '">' + modeLabel(m) + '</button>'
+          ).join('') +
+        '</div>' +
 
-        '<section class="card quota-card">' +
-          '<div class="card-head">' +
-            '<h2 class="card-title">通用流量</h2>' +
-            '<div class="row gap-6">' +
-              '<button class="icon-btn" id="quotaEdit" title="设置配额">' + svg('edit') + '</button>' +
-              '<button class="sm-round" id="quotaRefresh" title="刷新配额">' + svg('refresh') + '</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="quota-line"><span class="quota-used" id="quotaText">—</span>' +
-          '<span class="quota-total" id="quotaTotal"></span></div>' +
-          '<div class="bar"><i id="quotaBar" style="width:0%"></i></div>' +
-          '<div class="bar-foot"><span id="quotaLeft">—</span><span id="quotaExpire"></span></div>' +
-          '<div class="card-note" id="quotaNote">正在读取订阅流量信息…</div>' +
-        '</section>' +
+        '<div class="acc">' +
+          '<section class="acc-item' + (acc.egress ? ' open' : '') + '">' +
+            accHead('◎', '出口', '<span id="egressSummary">—</span>', acc.egress, 'home-egress') +
+            (acc.egress ?
+              '<div class="acc-body">' +
+                '<div class="egress-cards">' +
+                  '<div class="eg-card"><small>国内出口</small><div class="egress-value" id="egressDirect">正在获取…</div></div>' +
+                  '<div class="eg-card"><small>国外出口</small><div class="egress-value" id="egressProxied">正在获取…</div></div>' +
+                '</div>' +
+                '<div class="acc-actions"><button class="btn sm" id="refreshNet">' + svg('refresh') + '刷新出口</button></div>' +
+              '</div>' : '') +
+          '</section>' +
 
-        '<section class="card">' +
-          '<div class="card-head home-conns-head" id="homeConnsHead"><h2 class="card-title">实时会话 <span class="conn-caret" id="homeConnsCaret">' + (state.homeConnsOpen ? '▾' : '▸') + '</span></h2>' +
-          (state.homeConnsOpen ? '<button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button>' : '') + '</div>' +
-          '<div class="session-big"><span class="num" id="tileConns">0</span><span class="unit">个活动连接</span></div>' +
-          '<div class="card-note" id="sessionNote">当前配置：—</div>' +
-          (state.homeConnsOpen ? '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' : '') +
-        '</section>' +
+          '<section class="acc-item' + (acc.quota ? ' open' : '') + '">' +
+            accHead('◔', '通用流量', '<span id="quotaSummary">—</span>', acc.quota, 'home-quota') +
+            (acc.quota ?
+              '<div class="acc-body quota-card">' +
+                '<div class="quota-line"><span class="quota-used" id="quotaText">—</span>' +
+                '<span class="quota-total" id="quotaTotal"></span></div>' +
+                '<div class="bar"><i id="quotaBar" style="width:0%"></i></div>' +
+                '<div class="bar-foot"><span id="quotaLeft">—</span><span id="quotaExpire"></span></div>' +
+                '<div class="card-note" id="quotaNote">正在读取订阅流量信息…</div>' +
+                '<div class="acc-actions">' +
+                  '<button class="btn sm" id="quotaEdit">' + svg('edit') + '设置配额</button>' +
+                  '<button class="btn sm" id="quotaRefresh">' + svg('refresh') + '刷新配额</button>' +
+                '</div>' +
+              '</div>' : '') +
+          '</section>' +
+
+          '<section class="acc-item' + (acc.conns ? ' open' : '') + '">' +
+            accHead('⇄', '实时会话', '<span id="tileConns">0</span> 个连接', acc.conns, 'home-conns') +
+            (acc.conns ?
+              '<div class="acc-body">' +
+                '<div class="card-note" id="sessionNote">当前配置：—</div>' +
+                '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
+                '<div class="acc-actions"><button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>' +
+              '</div>' : '') +
+          '</section>' +
+        '</div>' +
       '</div>';
   }
 
   function el(id) { return document.getElementById(id); }
 
+  function currentNodeName() {
+    const data = state.proxies;
+    if (data && data.proxies) {
+      const groups = Object.values(data.proxies)
+        .filter((g) => g && Array.isArray(g.all) && g.all.length && g.now);
+      const sel = groups.find((g) => g.type === 'Selector') || groups[0];
+      if (sel) return sel.now;
+    }
+    const ov = state.overview || {};
+    return ov.active || '未选择';
+  }
+
+  function drawSpark() {
+    const cv = el('spark');
+    if (!cv || !cv.getContext) return;
+    const w = cv.width = (cv.offsetWidth || 300) * 2;
+    const h = cv.height = 108;
+    let ctx = null;
+    try { ctx = cv.getContext('2d'); } catch (e) { return; }
+    if (!ctx) return;
+    const data = state.speedHist.length > 1 ? state.speedHist : [0, 0];
+    const max = Math.max.apply(null, data.concat([1024]));
+    ctx.clearRect(0, 0, w, h);
+    ctx.beginPath();
+    data.forEach((v, i) => {
+      const x = i / (data.length - 1) * w;
+      const y = h - (v / max) * h * 0.85 - 6;
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    });
+    ctx.strokeStyle = 'rgba(255,255,255,.95)';
+    ctx.lineWidth = 3.4;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.lineTo(w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, 'rgba(255,255,255,.34)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
+
   function updateHome() {
     const ov = state.overview;
     if (!ov || state.tab !== 'home') return;
     const running = !!ov.running;
-    const status = el('coreStatus');
-    if (status) {
-      status.classList.toggle('off', !running);
-      el('coreStatusText').textContent = running ? '运行中' : '已停止';
-      el('coreToggle').innerHTML = running ? svg('pause') : svg('play');
-    }
-    el('pillPid').textContent = 'PID ' + (ov.pid || '—');
-    el('pillCpu').textContent = 'CPU ' + (running ? (ov.cpu || 0).toFixed(1) + '%' : '—');
-    el('pillMem').textContent = 'MEM ' + (running ? (ov.mem_mib || 0) + ' MiB' : '—');
-    el('tileUptime').textContent = fmtUptime(ov.uptime);
     const cfg = ov.configs || {};
-    el('tilePort').textContent = String(cfg['mixed-port'] || cfg.port || '—');
-    el('tileMode').textContent = modeLabel(cfg.mode);
-    el('tileDownSpeed').textContent = fmtSpeed(state.speeds.down);
-    el('tileUpSpeed').textContent = fmtSpeed(state.speeds.up);
-    el('tileDownTotal').textContent = fmtBytes(ov.downloadTotal);
-    el('tileUpTotal').textContent = fmtBytes(ov.uploadTotal);
-    el('tileConns').textContent = String(ov.connections || 0);
-    el('sessionNote').textContent = '当前配置：' + (ov.active || '—');
+    const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
+    const dot = el('coreDot');
+    if (dot) dot.classList.toggle('off', !running);
+    set('coreStatusText', running ? '运行中' : '已停止');
+    set('tileUptime', running ? '· 已运行 ' + fmtUptime(ov.uptime) : '');
+    const toggle = el('coreToggle');
+    if (toggle) toggle.innerHTML = running ? svg('pause') : svg('play');
+    set('heroNode', currentNodeName());
+    set('heroVer', 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '') +
+      ' · 混合端口 ' + (cfg['mixed-port'] || cfg.port || '—'));
+    set('heroMeta', 'PID ' + (ov.pid || '—') + ' · CPU ' + (running ? (ov.cpu || 0).toFixed(1) + '%' : '—') +
+      ' · MEM ' + (running ? (ov.mem_mib || 0) + ' MiB' : '—'));
+    set('tileDownSpeed', fmtSpeed(state.speeds.down));
+    set('tileUpSpeed', fmtSpeed(state.speeds.up));
+    set('tileDownTotal', fmtBytes(ov.downloadTotal));
+    set('tileUpTotal', fmtBytes(ov.uploadTotal));
+    set('tileConns', String(ov.connections || 0));
+    set('sessionNote', '当前配置：' + (ov.active || '—'));
+    $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (cfg.mode || 'rule')));
+    drawSpark();
   }
 
   async function loadHomeConns() {
@@ -353,6 +406,8 @@
     } else {
       state.speeds.last = { time: now, down: ov.downloadTotal || 0, up: ov.uploadTotal || 0, total: total };
     }
+    state.speedHist.push(state.speeds.down + state.speeds.up);
+    if (state.speedHist.length > 48) state.speedHist = state.speedHist.slice(-48);
   }
 
   async function refreshOverview() {
@@ -371,10 +426,14 @@
 
   function renderEgress() {
     if (state.tab !== 'home') return;
+    const data = state.egress;
+    const summary = el('egressSummary');
+    if (summary) {
+      summary.textContent = data && data.proxied && data.proxied.label ? data.proxied.label : '—';
+    }
     const direct = el('egressDirect');
     const proxied = el('egressProxied');
     if (!direct || !proxied) return;
-    const data = state.egress;
     if (!data) {
       direct.textContent = '正在获取…';
       proxied.textContent = '正在获取…';
@@ -397,9 +456,14 @@
 
   function updateQuota() {
     if (state.tab !== 'home') return;
+    const q = state.quota;
+    const summary = el('quotaSummary');
+    if (summary) {
+      summary.textContent = q && q.available && q.total
+        ? fmtBytes(q.used) + ' / ' + fmtBytes(q.total) : '—';
+    }
     const text = el('quotaText');
     if (!text) return;
-    const q = state.quota;
     if (!q) { text.textContent = '—'; return; }
     if (!q.available || !q.total) {
       text.textContent = '—';
@@ -523,22 +587,16 @@
       }
     }
     let html = '<div class="stack">';
-    html += '<div class="card"><div class="card-head"><h2 class="card-title">代理模式</h2></div>' +
-      '<div class="segmented mt-14" id="modeSeg">' +
-      ['rule', 'global', 'direct'].map((m) =>
-        '<button data-mode="' + m + '" class="' + (mode === m ? 'active' : '') + '">' + modeLabel(m) + '</button>'
-      ).join('') +
-      '</div></div>';
     if (filters.length) {
-      html += '<div class="card"><div class="card-head"><h2 class="card-title">筛选</h2></div>' +
-        '<div class="filter-bar mt-10">' +
+      html += '<div class="filter-bar">' +
         '<button class="filter-chip ' + (state.proxyFilter === '' ? 'active' : '') + '" data-proxy-filter="">全部</button>' +
         filters.map((f, i) =>
           '<button class="filter-chip ' + (state.proxyFilter === String(i) ? 'active' : '') + '" data-proxy-filter="' + i + '">' +
           esc(f.label) + '</button>'
         ).join('') +
-        '</div></div>';
+        '</div>';
     }
+    html += '<div class="acc">';
     if (!state.proxyGroups.length) {
       html += '<div class="card"><div class="empty">当前配置没有代理组，导入包含节点的订阅后即可在这里切换。</div></div>';
     }
@@ -550,16 +608,18 @@
           if (!activeFilter || activeFilter.test(node)) rows.push({ node: node, ni: ni });
         });
       }
-      html += '<section class="card group-card' + (expanded ? '' : ' collapsed') + '" data-group="' + gi + '">' +
-        '<div class="group-head" data-group-toggle="' + gi + '">' +
-          '<div class="grow"><div class="group-name">' + esc(g.name) + '</div>' +
-          '<div class="group-current">当前：' + esc(g.now || '未选择') + '</div></div>' +
-          '<div class="row gap-6"><span class="pill">' + esc(g.type) + '</span>' +
-          '<button class="btn sm" data-test-group="' + gi + '">' + svg('bolt') + '测速</button></div>' +
-          '<span class="group-chev">' + svg('down') + '</span>' +
+      const nowLat = state.latency[g.now];
+      const latText = typeof nowLat === 'number' && nowLat > 0 ? ' · ' + nowLat + 'ms' : '';
+      html += '<section class="acc-item group-card' + (expanded ? ' open' : '') + '" data-group="' + gi + '">' +
+        '<div class="acc-head" data-group-toggle="' + gi + '" role="button">' +
+          '<span class="acc-ic">' + svg('proxy') + '</span>' +
+          '<span class="acc-title">' + esc(g.name) + '</span>' +
+          '<span class="acc-sub">' + esc(g.now || '未选择') + latText + '</span>' +
+          '<button class="btn sm" data-test-group="' + gi + '">' + svg('bolt') + '测速</button>' +
+          '<span class="acc-caret">' + (expanded ? '▾' : '▸') + '</span>' +
         '</div>';
       if (expanded) {
-        html += '<div class="node-list">';
+        html += '<div class="acc-body"><div class="node-list">';
         if (!rows.length) {
           html += '<div class="empty">没有匹配的节点</div>';
         }
@@ -582,11 +642,11 @@
             (g.now === node ? svg('check', 'check') : '') +
             '</button>';
         });
-        html += '</div>';
+        html += '</div></div>';
       }
       html += '</section>';
     });
-    html += '</div>';
+    html += '</div></div>';
     view.innerHTML = html;
   }
 
@@ -595,6 +655,7 @@
       const data = await api('/api/mihomo/proxies');
       state.proxies = data;
       if (state.tab === 'proxies') renderProxies();
+      if (state.tab === 'home') updateHome();
     } catch (e) {
       if (state.tab === 'proxies') {
         el('view').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
@@ -672,23 +733,31 @@
     if (!items.length) {
       html += '<div class="card"><div class="empty">还没有配置，点击上方按钮导入订阅链接或 YAML。</div></div>';
     }
+    html += '<div class="acc">';
     items.forEach((p, i) => {
-      html += '<section class="card profile-card" data-profile-index="' + i + '">' +
-        '<div class="row between">' +
-          '<div class="grow"><div class="profile-name">' + esc(p.name) + '</div>' +
-          '<div class="profile-meta">' + fmtBytes(p.size) + ' · 更新于 ' + esc(p.updated_at || '—') + '</div>' +
-          (p.source_url ? '<div class="profile-meta mono">' + esc(p.source_url) + '</div>' : '') +
+      const open = state.profileOpen === p.name || (state.profileOpen === null && p.active);
+      const summary = (p.active ? '使用中 · ' : '') + fmtBytes(p.size);
+      html += '<section class="acc-item profile-card' + (open ? ' open' : '') + '" data-profile-index="' + i + '">' +
+        accHead('▤', esc(p.name), esc(summary), open, 'profile-' + i);
+      if (open) {
+        html += '<div class="acc-body">' +
+          '<div class="tool-list">' +
+            '<div class="tool-row"><span class="k">来源</span><span class="mono" style="word-break:break-all;text-align:right">' +
+              esc(p.source_url || '本地文件') + '</span></div>' +
+            '<div class="tool-row"><span class="k">大小</span><span class="mono">' + fmtBytes(p.size) + '</span></div>' +
+            '<div class="tool-row"><span class="k">更新于</span><span class="mono">' + esc(p.updated_at || '—') + '</span></div>' +
+            '<div class="tool-row"><span class="k">状态</span><span>' + (p.active ? '使用中' : '未启用') + '</span></div>' +
           '</div>' +
-          '<span class="pill ' + (p.active ? 'green' : '') + '">' + (p.active ? '使用中' : '未启用') + '</span>' +
-        '</div>' +
-        '<div class="profile-actions">' +
-          (p.active ? '' : '<button class="btn sm primary" data-profile-act="activate" data-index="' + i + '">启用</button>') +
-          (p.source_url ? '<button class="btn sm" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
-          '<button class="btn sm" data-profile-act="edit" data-index="' + i + '">' + svg('edit') + '编辑 YAML</button>' +
-          (p.active ? '' : '<button class="btn sm danger" data-profile-act="delete" data-index="' + i + '">' + svg('trash') + '删除</button>') +
-        '</div></section>';
+          '<div class="profile-actions">' +
+            (p.active ? '' : '<button class="btn sm primary" data-profile-act="activate" data-index="' + i + '">启用</button>') +
+            (p.source_url ? '<button class="btn sm" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
+            '<button class="btn sm" data-profile-act="edit" data-index="' + i + '">' + svg('edit') + '编辑 YAML</button>' +
+            (p.active ? '' : '<button class="btn sm danger" data-profile-act="delete" data-index="' + i + '">' + svg('trash') + '删除</button>') +
+          '</div></div>';
+      }
+      html += '</section>';
     });
-    html += '</div>';
+    html += '</div></div>';
     view.innerHTML = html;
     const importBtn = el('importBtn');
     if (importBtn) importBtn.addEventListener('click', openImportModal);
@@ -1123,90 +1192,48 @@
     $('#piOk').addEventListener('click', closeModal);
   }
 
-  const TOOL_TABS = [
-    { id: 'rules', label: '规则' },
-    { id: 'logs', label: '日志' },
-    { id: 'settings', label: '设置' },
+  const TOOL_SECTIONS = [
+    { id: 'rules', label: '规则', icon: '▦' },
+    { id: 'logs', label: '日志', icon: '☰' },
+    { id: 'settings', label: '设置', icon: '⚙' },
   ];
 
   function renderTools() {
     if (state.tab !== 'tools') return;
-    el('view').innerHTML = '<div class="stack"><div class="card"><div class="segmented" id="toolsSeg">' +
-      TOOL_TABS.map((t) =>
-        '<button data-toolstab="' + t.id + '" class="' + (state.toolsTab === t.id ? 'active' : '') + '">' + t.label + '</button>'
-      ).join('') +
-      '</div></div><div id="toolsBody"></div></div>';
+    if (!TOOL_SECTIONS.some((t) => t.id === state.toolsTab)) state.toolsTab = 'rules';
+    const summaries = {
+      rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
+      logs: '实时',
+      settings: '内核更新',
+    };
+    el('view').innerHTML = '<div class="acc">' + TOOL_SECTIONS.map((t) => {
+      const open = state.toolsTab === t.id;
+      return '<section class="acc-item' + (open ? ' open' : '') + '">' +
+        accHead(t.icon, t.label, summaries[t.id], open, 'tools-' + t.id) +
+        (open ? '<div class="acc-body" id="toolsBody"></div>' : '') +
+        '</section>';
+    }).join('') + '</div>';
     renderToolsBody();
   }
 
   function renderToolsBody() {
     const box = el('toolsBody');
     if (!box) return;
-    if (state.toolsTab === 'connections') {
-      const data = state.tools.connections;
-      const list = (data && data.connections) || [];
-      let html = '<section class="card"><div class="card-head"><h2 class="card-title">活动连接 · ' + list.length + '</h2>' +
-        '<button class="btn sm danger" id="closeAllConns">关闭全部</button></div>';
-      if (!list.length) html += '<div class="empty">当前没有活动连接</div>';
-      list.forEach((c) => {
-        const meta = c.metadata || {};
-        const host = (meta.host || meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '');
-        const chain = (c.chains || []).slice().reverse().map((n) => '<span class="chain-node">' + esc(n) + '</span>').join('<span class="arrow">›</span>');
-        const open = state.expandedConn === c.id;
-        html += '<div class="conn-item" data-conn-id="' + esc(c.id) + '">' +
-          '<div class="conn-host">' + esc(host) + '<span class="conn-caret">' + (open ? '▾' : '▸') + '</span></div>' +
-          '<div class="conn-sub"><span class="pill blue">' + esc(meta.network || 'tcp') + '</span>' +
-          '<span>' + esc(c.rule || '') + (c.rulePayload ? ' ' + esc(c.rulePayload) : '') + '</span>' +
-          '<span>↓' + fmtBytes(c.download) + ' ↑' + fmtBytes(c.upload) + '</span></div>' +
-          (chain ? '<div class="conn-chain">' + chain + '</div>' : '');
-        if (open) {
-          const rows = [
-            ['链接', host],
-            ['域名', meta.host || '—'],
-            ['目标 IP', (meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '')],
-            ['远程目标', meta.remoteDestination || '—'],
-            ['来源', (meta.sourceIP || '—') + (meta.sourcePort ? ':' + meta.sourcePort : '')],
-            ['入站', [meta.inboundName, meta.type].filter(Boolean).join(' · ') || '—'],
-            ['DNS 模式', meta.dnsMode || '—'],
-            ['嗅探域名', meta.sniffHost || '—'],
-            ['进程', meta.process || meta.processPath || '—'],
-            ['规则', (c.rule || '—') + (c.rulePayload ? ' ' + c.rulePayload : '')],
-            ['链路', (c.chains || []).slice().reverse().join(' › ') || '—'],
-            ['流量', '↓' + fmtBytes(c.download) + ' ↑' + fmtBytes(c.upload)],
-            ['开始', c.start ? new Date(c.start).toLocaleString() : '—'],
-          ];
-          html += '<div class="conn-detail">' + rows.map((r) =>
-            '<div class="tool-row"><span class="k">' + r[0] + '</span>' +
-            '<span class="mono" style="word-break:break-all;text-align:right">' + esc(String(r[1])) + '</span></div>'
-          ).join('') +
-          '<div class="row gap-10 mt-14">' +
-          '<button class="btn sm" data-conn-copy="' + esc(host) + '">复制链接</button>' +
-          '<button class="btn sm danger" data-conn-close="' + esc(c.id) + '">关闭此会话</button>' +
-          '</div></div>';
-        }
-        html += '</div>';
-      });
-      html += '</section>';
-      box.innerHTML = html;
-      const closeAll = el('closeAllConns');
-      if (closeAll) closeAll.addEventListener('click', async () => {
-        try { await api('/api/mihomo/connections', { method: 'DELETE' }); toast('已关闭全部会话'); await loadToolsData(); }
-        catch (e) { toast(e.message); }
-      });
-    } else if (state.toolsTab === 'rules') {
+    if (state.toolsTab === 'rules') {
       const rules = state.tools.rules || [];
-      let html = '<section class="card"><div class="card-head"><h2 class="card-title">规则 · ' + rules.length + '</h2></div><div class="tool-list">';
+      let html = '<div class="tool-list">';
       if (!rules.length) html += '<div class="empty">没有规则数据</div>';
       rules.forEach((r) => {
         html += '<div class="rule-item"><span class="rule-type">' + esc(r.type) + '</span>' +
           '<span class="rule-payload">' + esc(r.payload || '') + '</span>' +
           '<span class="rule-proxy">' + esc(r.proxy || '') + '</span></div>';
       });
-      html += '</div></section>';
+      html += '</div>';
       box.innerHTML = html;
     } else if (state.toolsTab === 'logs') {
-      box.innerHTML = '<section class="card"><div class="card-head"><h2 class="card-title">内核日志</h2>' +
-        '<button class="btn sm" id="clearLogView">清空视图</button></div><div class="log-list" id="logList"></div></section>';
+      box.innerHTML = '<div class="row between"><span class="card-note" style="margin-top:0">内核日志 · 实时刷新</span>' +
+        '<button class="btn sm" id="clearLogView">清空视图</button></div>' +
+        '<div class="log-list" id="logList"></div>';
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
@@ -1305,9 +1332,7 @@
   async function loadToolsData() {
     const tab = state.toolsTab;
     try {
-      if (tab === 'connections') {
-        state.tools.connections = await api('/api/mihomo/connections');
-      } else if (tab === 'rules') {
+      if (tab === 'rules') {
         const data = await api('/api/mihomo/rules');
         state.tools.rules = (data && data.rules) || [];
       } else if (tab === 'logs') {
@@ -1316,11 +1341,10 @@
         await refreshOverview();
       }
     } catch (e) {
-      if (tab === 'connections') state.tools.connections = { connections: [] };
       if (tab === 'rules') state.tools.rules = [];
       if (tab !== 'logs' && tab !== 'settings') toast(e.message);
     }
-    if (state.tab === 'tools' && state.toolsTab === tab) renderToolsBody();
+    if (state.tab === 'tools' && state.toolsTab === tab) renderTools();
   }
 
   function render() {
@@ -1355,6 +1379,7 @@
     render();
     if (tab === 'home') {
       refreshOverview();
+      loadProxies();
       if (!state.egress) loadEgress(false);
       loadQuota(false);
     } else if (tab === 'proxies') {
@@ -1537,22 +1562,7 @@
     const modeBtn = target.closest('[data-mode]');
     if (modeBtn) { setMode(modeBtn.dataset.mode); return; }
 
-    if (target.closest('#tileModeBox')) {
-      const cur = (state.overview && state.overview.configs && state.overview.configs.mode) || 'rule';
-      const order = ['rule', 'global', 'direct'];
-      const next = order[(order.indexOf(cur) + 1) % order.length];
-      setMode(next);
-      return;
-    }
-
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
-
-    if (target.closest('#homeConnsHead') && !target.closest('#homeConnsAll')) {
-      state.homeConnsOpen = !state.homeConnsOpen;
-      try { localStorage.setItem('mihomo-home-conns-open', state.homeConnsOpen ? '1' : '0'); } catch (e) { /* ignore */ }
-      render();
-      return;
-    }
 
     if (target.closest('#homeConnsAll')) {
       state.homeConnsAll = !state.homeConnsAll;
@@ -1566,6 +1576,38 @@
       state.expandedConn = state.expandedConn === id ? null : id;
       loadHomeConns();
       return;
+    }
+
+    const accBtn = target.closest('[data-acc]');
+    if (accBtn && !target.closest('button')) {
+      const key = accBtn.dataset.acc;
+      if (key.indexOf('home-') === 0) {
+        const name = key.slice(5);
+        state.homeAcc[name] = !state.homeAcc[name];
+        state.homeConnsOpen = !!state.homeAcc.conns;
+        try {
+          localStorage.setItem('mihomo-home-acc', JSON.stringify(state.homeAcc));
+          localStorage.setItem('mihomo-home-conns-open', state.homeConnsOpen ? '1' : '0');
+        } catch (e) { /* ignore */ }
+        render();
+        return;
+      }
+      if (key.indexOf('tools-') === 0) {
+        state.toolsTab = key.slice(6);
+        renderTools();
+        loadToolsData();
+        return;
+      }
+      if (key.indexOf('profile-') === 0) {
+        const idx = Number(key.slice(8));
+        const item = state.profiles && (state.profiles.profiles || [])[idx];
+        if (item) {
+          const wasOpen = state.profileOpen === item.name || (state.profileOpen === null && item.active);
+          state.profileOpen = wasOpen ? '' : item.name;
+          renderProfiles();
+        }
+        return;
+      }
     }
 
     const connCopy = target.closest('[data-conn-copy]');
@@ -1585,14 +1627,6 @@
         state.expandedConn = null;
         await loadHomeConns();
       } catch (e) { toast(e.message); }
-      return;
-    }
-
-    const connItem = target.closest('[data-conn-id]');
-    if (connItem) {
-      const id = connItem.dataset.connId;
-      state.expandedConn = state.expandedConn === id ? null : id;
-      renderToolsBody();
       return;
     }
 
@@ -1620,14 +1654,6 @@
     const profileBtn = target.closest('[data-profile-act]');
     if (profileBtn) {
       handleProfileAction(profileBtn.dataset.profileAct, Number(profileBtn.dataset.index));
-      return;
-    }
-
-    const toolTab = target.closest('[data-toolstab]');
-    if (toolTab) {
-      state.toolsTab = toolTab.dataset.toolstab;
-      renderTools();
-      loadToolsData();
       return;
     }
 
@@ -2422,8 +2448,6 @@
         loadHomeConns();
       } else if (state.tab === 'tools' && state.toolsTab === 'logs') {
         loadLogs(true);
-      } else if (state.tab === 'tools' && state.toolsTab === 'connections') {
-        loadToolsData();
       }
     }, 1600);
   }
