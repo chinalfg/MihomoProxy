@@ -345,7 +345,7 @@ func (s *appState) startCore(fd int) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
-	patched, err := patchConfig(raw, fd, s.tunStack())
+	patched, err := patchConfigWith(raw, fd, s.tunStack(), patchOptions{overrides: s.cfgOverrides()})
 	if err != nil {
 		return err
 	}
@@ -438,6 +438,7 @@ type patchOptions struct {
 	controller string
 	secret     string
 	mode       string
+	overrides  map[string]any
 }
 
 // patchConfig injects Android TUN fields into the active profile without
@@ -460,6 +461,7 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 		doc["mixed-port"] = 7890
 	}
 	doc["allow-lan"] = false
+	for k, v := range opts.overrides { doc[k] = v }
 	if opts.controller != "" {
 		doc["external-controller"] = opts.controller
 	}
@@ -586,4 +588,13 @@ func parseUserInfo(header string) *userInfo {
 		return nil
 	}
 	return &data
+}
+
+func (s *appState) cfgOverrides() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, _ := s.profileState["cfg_overrides"].(map[string]any)
+	out := map[string]any{}
+	for k, v := range m { out[k] = v }
+	return out
 }

@@ -782,7 +782,7 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		controller: fmt.Sprintf("%s:%d", ctlHost, ctlPort),
 		secret:     s.secret,
 		mode:       s.savedMode(),
-	})
+	, overrides: s.cfgOverrides()})
 	if err != nil {
 		cleanup()
 		return nil, nil, cleanup, err
