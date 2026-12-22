@@ -1,10 +1,17 @@
 name: 打包安卓 App（手机可操作）
 
 # 手机上也能打完整 APK：
-# GitHub 网页/App → 仓库 Actions → 本 workflow → Run workflow。
+# 方式一（自动）：推送到 main 且改了 web/、android/ 时自动构建并发布 Release。
+# 方式二（手动）：GitHub 网页/App → 仓库 Actions → 本 workflow → Run workflow。
 # 会用 main 分支当前源码 + 仓库记录的内核提交构建 arm64 APK，并发布到 Releases。
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "android/**"
+      - ".github/workflows/build-app.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -130,7 +137,7 @@ jobs:
           retention-days: 30
 
       - name: 发布 Release
-        if: ${{ inputs.publish }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
