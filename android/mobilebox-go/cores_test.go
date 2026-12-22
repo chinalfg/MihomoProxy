@@ -1,7 +1,9 @@
 package mobilebox
 
 import (
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -255,5 +257,120 @@ func TestExternalCoreStartStop(t *testing.T) {
 	s.stopCore()
 	if s.isRunning() {
 		t.Fatal("expected stopped after stopCore")
+	}
+}
+
+func TestHandleCoreImportCompressed(t *testing.T) {
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{},
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+	}
+	if err := os.MkdirAll(s.coresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.initCores()
+
+	body := fakeELF(183)
+	body = append(body, make([]byte, 2048)...)
+	copy(body[128:], []byte("Mihomo Meta v1.19.14 alpha-smart"))
+
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	if _, err := w.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/cores/import?name=mihomo-android-arm64-v8-alpha-smart.gz", bytes.NewReader(gz.Bytes()))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("gz import: %d %s", rec.Code, rec.Body.String())
+	}
+	var imported struct {
+		Core coreEntry `json:"core"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if imported.Core.Name != "mihomo-android-arm64-v8-alpha-smart" {
+		t.Fatalf("name = %q", imported.Core.Name)
+	}
+	if imported.Core.Size != int64(len(body)) {
+		t.Fatalf("size = %d, want %d", imported.Core.Size, len(body))
+	}
+	if imported.Core.Version == "" {
+		t.Fatalf("version not detected: %+v", imported.Core)
+	}
+
+	// zip wrapper with the ELF inside
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	fw, err := zw.Create("mihomo-arm64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/cores/import?name=mihomo-arm64.zip", bytes.NewReader(zbuf.Bytes()))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("zip import: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if imported.Core.Name != "mihomo-arm64" || imported.Core.Size != int64(len(body)) {
+		t.Fatalf("zip core = %+v", imported.Core)
+	}
+
+	// garbage gzip is rejected with a clear message
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/cores/import?name=bad.gz", bytes.NewReader([]byte{0x1f, 0x8b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "gzip") {
+		t.Fatalf("bad gz: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// no temp leftovers in the cores dir
+	entries, err := os.ReadDir(s.coresDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file: %s", e.Name())
+		}
+	}
+}
+
+func TestHandleCoreImportRejectsUnknownGzipPayload(t *testing.T) {
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{},
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+	}
+	if err := os.MkdirAll(s.coresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	_, _ = w.Write(bytes.Repeat([]byte("not an executable payload; "), 64))
+	_ = w.Close()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/cores/import?name=text.gz", bytes.NewReader(gz.Bytes()))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "ELF") {
+		t.Fatalf("non-elf gz: %d %s", rec.Code, rec.Body.String())
 	}
 }

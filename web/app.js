@@ -1106,7 +1106,7 @@
       '<div class="core-import">' +
         '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
         '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
-        '<div class="card-note">支持 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）。导入后点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
+        '<div class="card-note">支持 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）。官方发布的 <b>.gz</b> / <b>.zip</b> 压缩包可直接选择，会自动解压校验。导入后点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
       '</div>' +
       '</div>';
     openModal('内核管理', html);

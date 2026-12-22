@@ -1,7 +1,9 @@
 package mobilebox
 
 import (
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"debug/elf"
@@ -28,7 +30,12 @@ const (
 	coreBuiltin   = "builtin"
 	maxCoreSize   = 160 << 20
 	coreReadyWait = 6 * time.Second
+	androidLinker = "/system/bin/linker64"
 )
+
+// errCoreTooLarge is returned when an uploaded (or decompressed) core exceeds
+// maxCoreSize.
+var errCoreTooLarge = errors.New("内核文件过大（上限 160 MB）")
 
 // coreEntry describes an imported, mihomo-compatible core binary stored under
 // dataDir/cores/<id>/core.
@@ -208,6 +215,23 @@ func (s *appState) handleCoreImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "保存内核失败: "+closeErr.Error())
 		return
 	}
+	// Official mihomo Android builds are shipped as .gz archives, so unwrap
+	// gzip / zip before validating the ELF.
+	expanded, size, expErr := expandCoreUpload(tmpPath, s.coresDir)
+	if expErr != nil {
+		_ = os.Remove(tmpPath)
+		if errors.Is(expErr, errCoreTooLarge) {
+			writeErr(w, 413, expErr.Error())
+			return
+		}
+		writeErr(w, 400, expErr.Error())
+		return
+	}
+	if expanded != tmpPath {
+		_ = os.Remove(tmpPath)
+		tmpPath = expanded
+	}
+	n = size
 	if n < 512 {
 		_ = os.Remove(tmpPath)
 		writeErr(w, 400, "文件太小，不是有效的内核")
@@ -338,6 +362,122 @@ func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id s
 	writeJSON(w, 200, map[string]any{"ok": true, "current": s.coreID(), "restarted": restarted})
 }
 
+// ---------------------------------------------------------------- upload unwrap
+
+// expandCoreUpload detects a gzip or zip wrapper around the uploaded core and
+// extracts the inner ELF into a temp file in dir. Plain files are returned
+// untouched.
+func expandCoreUpload(path, dir string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return path, 0, err
+	}
+	head := make([]byte, 4)
+	n, _ := io.ReadFull(f, head)
+	_ = f.Close()
+	if n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+		return gunzipCore(path, dir)
+	}
+	if n >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4 {
+		return unzipCore(path, dir)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return path, 0, err
+	}
+	return path, st.Size(), nil
+}
+
+func gunzipCore(path, dir string) (string, int64, error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return path, 0, err
+	}
+	defer src.Close()
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return path, 0, errors.New("gzip 压缩包损坏")
+	}
+	defer gz.Close()
+	out, err := os.CreateTemp(dir, "core-gz-*.tmp")
+	if err != nil {
+		return path, 0, err
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(gz, maxCoreSize+1))
+	closeErr := out.Close()
+	if n > maxCoreSize {
+		_ = os.Remove(out.Name())
+		return path, 0, errCoreTooLarge
+	}
+	if copyErr != nil {
+		_ = os.Remove(out.Name())
+		return path, 0, errors.New("gzip 解压失败: " + copyErr.Error())
+	}
+	if closeErr != nil {
+		_ = os.Remove(out.Name())
+		return path, 0, closeErr
+	}
+	return out.Name(), n, nil
+}
+
+func unzipCore(path, dir string) (string, int64, error) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return path, 0, errors.New("zip 压缩包损坏")
+	}
+	defer zr.Close()
+	var pick *zip.File
+	for _, zf := range zr.File {
+		if zf.FileInfo().IsDir() || zf.UncompressedSize64 == 0 || zf.UncompressedSize64 > maxCoreSize {
+			continue
+		}
+		if isELFMember(zf) {
+			pick = zf
+			break
+		}
+	}
+	if pick == nil {
+		return path, 0, errors.New("压缩包内没有找到可执行内核（ELF 文件）")
+	}
+	rc, err := pick.Open()
+	if err != nil {
+		return path, 0, errors.New("zip 解压失败: " + err.Error())
+	}
+	defer rc.Close()
+	out, err := os.CreateTemp(dir, "core-zip-*.tmp")
+	if err != nil {
+		return path, 0, err
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(rc, maxCoreSize+1))
+	closeErr := out.Close()
+	if n > maxCoreSize {
+		_ = os.Remove(out.Name())
+		return path, 0, errCoreTooLarge
+	}
+	if copyErr != nil {
+		_ = os.Remove(out.Name())
+		return path, 0, errors.New("zip 解压失败: " + copyErr.Error())
+	}
+	if closeErr != nil {
+		_ = os.Remove(out.Name())
+		return path, 0, closeErr
+	}
+	return out.Name(), n, nil
+}
+
+func isELFMember(zf *zip.File) bool {
+	rc, err := zf.Open()
+	if err != nil {
+		return false
+	}
+	defer rc.Close()
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(rc, head); err != nil {
+		return false
+	}
+	return head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F'
+}
+
 // ---------------------------------------------------------------- validation
 
 func inspectCoreELF(path string) (string, error) {
@@ -368,14 +508,35 @@ func inspectCoreELF(path string) (string, error) {
 // OS refuses to run it just to probe `-v`.
 var coreVersionPattern = regexp.MustCompile(`(?i)(mihomo|clash[ ._-]?meta|clash|alpha-smart)[^\x00\r\n]{0,24}?v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z._-]+)?`)
 
+// coreTagPattern matches fork build tags such as alpha-smart-71f9b98-ebpf-zero
+// that carry a commit hash instead of a semantic version.
+var coreTagPattern = regexp.MustCompile(`(?i)(mihomo|clash[ ._-]?meta|clash|alpha-smart)-[0-9a-f]{7,16}(?:[-+][0-9A-Za-z._-]+)?`)
+
 func probeCoreVersion(path string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	out, _ := exec.CommandContext(ctx, path, "-v").CombinedOutput()
-	if line := firstNonEmptyLine(string(out)); line != "" {
-		return trimVersionText(line)
+	if line := runCoreVersion(path); line != "" {
+		return line
 	}
 	return scanCoreVersion(path)
+}
+
+func runCoreVersion(path string) string {
+	try := func(name string, args ...string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		out, _ := exec.CommandContext(ctx, name, args...).CombinedOutput()
+		return trimVersionText(firstNonEmptyLine(string(out)))
+	}
+	if line := try(path, "-v"); line != "" {
+		return line
+	}
+	if runtime.GOOS == "android" {
+		// Android 10+ refuses to exec files from the app data dir; let the
+		// system linker load the binary instead.
+		if line := try(androidLinker, path, "-v"); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 func firstNonEmptyLine(text string) string {
@@ -413,6 +574,9 @@ func scanCoreVersion(path string) string {
 		if m := coreVersionPattern.Find(data); m != nil {
 			return trimVersionText(string(m))
 		}
+		if m := coreTagPattern.Find(data); m != nil {
+			return trimVersionText(string(m))
+		}
 		if len(data) > 512 {
 			copy(buf, data[len(data)-512:])
 			carry = 512
@@ -431,6 +595,23 @@ func cleanCoreName(raw string) string {
 	name = filepath.Base(name)
 	name = strings.Trim(name, ". ")
 	if name == "" || name == "." || name == "/" {
+		return "core"
+	}
+	for {
+		lower := strings.ToLower(name)
+		trimmed := false
+		for _, suf := range []string{".gz", ".gzip", ".zip", ".xz", ".tgz"} {
+			if strings.HasSuffix(lower, suf) && len(name) > len(suf) {
+				name = strings.TrimSpace(name[:len(name)-len(suf)])
+				trimmed = true
+				break
+			}
+		}
+		if !trimmed || name == "" {
+			break
+		}
+	}
+	if name == "" {
 		return "core"
 	}
 	if runes := []rune(name); len(runes) > 60 {
@@ -516,11 +697,13 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	}
 	runPath := filepath.Join(s.configDir, "core-run.yaml")
 
-	strategies := []string{"file", "memfd"}
+	strategies := []string{"file"}
 	if runtime.GOOS == "android" {
-		// Android 10+ refuses to exec files from the app data directory, so try
-		// an fd/memfd launch first and fall back to a plain exec.
-		strategies = []string{"memfd", "file"}
+		// Android 10+ refuses to exec files from the app data directory (W^X),
+		// so let the system linker64 load the core instead; plain exec is kept
+		// as a fallback. memfd no longer works on Android 14+
+		// (MFD_NOEXEC_SEAL), so it is not tried here.
+		strategies = []string{"linker64", "file"}
 	}
 	var lastErr error
 	for _, strategy := range strategies {
@@ -588,10 +771,20 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		return nil, nil, cleanup, err
 	}
 	path := bin
-	if strategy == "memfd" {
+	args := []string{"-d", s.configDir, "-f", runPath}
+	switch strategy {
+	case "memfd":
 		path = "/proc/self/fd/3"
+	case "linker64":
+		if _, err := os.Stat(androidLinker); err != nil {
+			return nil, nil, cleanup, errors.New("系统缺少 " + androidLinker)
+		}
+		// /system/bin/linker64 <core> ... : the kernel only execs the system
+		// linker, which then maps and runs the core from the app data dir.
+		path = androidLinker
+		args = append([]string{bin}, args...)
 	}
-	cmd := exec.Command(path, "-d", s.configDir, "-f", runPath)
+	cmd := exec.Command(path, args...)
 	cmd.ExtraFiles = files
 	last := &lastLineBox{}
 	cmd.Stdout = &coreLogWriter{s: s, level: "info", last: last}
