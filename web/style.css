@@ -1220,3 +1220,4 @@ body.has-bg .s-group, body.has-bg .card, body.has-bg .acc-item, body.has-bg .s-s
   .uc-value { font-size: 16px; }
   .uc-diff { gap: 10px; }
 }
+body.has-bg .tabbar, body.has-bg #tabbar { background:rgba(255,255,255,var(--card-alpha,.78)); backdrop-filter:blur(6px); }
