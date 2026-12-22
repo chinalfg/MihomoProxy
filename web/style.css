@@ -1003,3 +1003,7 @@ body { background: var(--bg); }
 .conn-pill { border: none; cursor: pointer; font-family: inherit; }
 .conn-pill:active { transform: scale(.96); }
 .traffic-conns { margin-top: 11px; border-top: 1px solid var(--line); padding-top: 4px; }
+
+.about-text { font-size: 13px; line-height: 1.75; color: var(--muted); }
+.about-text p { margin-top: 8px; }
+.about-text p:first-child { margin-top: 10px; }

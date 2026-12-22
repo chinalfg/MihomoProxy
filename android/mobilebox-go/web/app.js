@@ -1388,6 +1388,7 @@
     { id: 'rules', label: '规则', icon: '▦' },
     { id: 'logs', label: '日志', icon: '☰' },
     { id: 'settings', label: '设置', icon: '⚙' },
+    { id: 'about', label: '关于', icon: 'ⓘ' },
   ];
 
   function renderTools() {
@@ -1397,6 +1398,7 @@
       rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
       logs: '实时',
       settings: '内核更新',
+      about: '免责声明',
     };
     el('view').innerHTML = '<div class="acc">' + TOOL_SECTIONS.map((t) => {
       const open = state.toolsTab === t.id;
@@ -1429,9 +1431,30 @@
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
+    } else if (state.toolsTab === 'about') {
+      renderAbout(box);
     } else {
       renderSettings(box);
     }
+  }
+
+  function renderAbout(box) {
+    const ov = state.overview || {};
+    box.innerHTML = '<div class="stack">' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">Mihomo Box</h2>' +
+      '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
+      '<div class="about-text">' +
+      '<p>基于 jieluojun/mihomo（alpha-smart 内核）的轻量控制面板，提供 Android 完整 VPN 版与 Linux 桌面版。项目开源，源码与更新见 GitHub：chinalfg/mihomobox。</p>' +
+      '<p>本软件仅为本地代理内核的图形控制工具，本身不提供任何代理节点、订阅或网络服务。节点与订阅由用户自行添加和管理。</p>' +
+      '</div></section>' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">免责声明</h2></div>' +
+      '<div class="about-text">' +
+      '<p>1. 本软件按「现状」提供，不作任何明示或暗示的担保，包括但不限于适销性、特定用途适用性及不侵权担保。</p>' +
+      '<p>2. 使用本软件所产生的全部风险由使用者自行承担。因使用或无法使用本软件导致的任何直接或间接损失（包括数据丢失、网络中断、账号或服务受限等），作者不承担责任。</p>' +
+      '<p>3. 使用者应遵守所在国家和地区的法律法规，不得将本软件用于任何违法用途。因使用者行为产生的法律责任由使用者自行承担，与作者无关。</p>' +
+      '<p>4. 本软件内置的第三方组件（mihomo 内核等）遵循其各自的开源许可证，相关权利归原作者所有。</p>' +
+      '<p>5. 作者保留随时修改、更新或停止维护本软件的权利，恕不另行通知。继续使用即视为接受本声明。</p>' +
+      '</div></section></div>';
   }
 
   function renderLogs() {
