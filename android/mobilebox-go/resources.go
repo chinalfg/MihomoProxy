@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -643,27 +644,150 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 
 // ---------------------------------------------------------------- js scripts
 
+func isJSIdentChar(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// normalizeTopLevelReturn upgrades top-level `return ...;` statements so a
+// script mixing `function main(config)` with body-style `return config;` still
+// applies main(config) before returning. Comments and strings are skipped.
+func normalizeTopLevelReturn(src string) string {
+	var b strings.Builder
+	depth := 0
+	inSingle, inDouble, inBacktick := false, false, false
+	lineComment, blockComment := false, false
+	for i := 0; i < len(src); {
+		c := src[i]
+		next := byte(0)
+		if i+1 < len(src) {
+			next = src[i+1]
+		}
+		switch {
+		case lineComment:
+			b.WriteByte(c)
+			if c == '\n' {
+				lineComment = false
+			}
+			i++
+			continue
+		case blockComment:
+			b.WriteByte(c)
+			if c == '*' && next == '/' {
+				b.WriteByte(next)
+				i += 2
+				blockComment = false
+				continue
+			}
+			i++
+			continue
+		case inSingle || inDouble || inBacktick:
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(src) {
+				b.WriteByte(src[i+1])
+				i += 2
+				continue
+			}
+			if (inSingle && c == '\'') || (inDouble && c == '"') || (inBacktick && c == '`') {
+				inSingle, inDouble, inBacktick = false, false, false
+			}
+			i++
+			continue
+		}
+		if c == '/' && next == '/' {
+			lineComment = true
+			b.WriteString("//")
+			i += 2
+			continue
+		}
+		if c == '/' && next == '*' {
+			blockComment = true
+			b.WriteString("/*")
+			i += 2
+			continue
+		}
+		if c == '\'' {
+			inSingle = true
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '"' {
+			inDouble = true
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '`' {
+			inBacktick = true
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '{' || c == '(' || c == '[' {
+			depth++
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '}' || c == ')' || c == ']' {
+			depth--
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if depth == 0 && strings.HasPrefix(src[i:], "return") &&
+			(i == 0 || !isJSIdentChar(src[i-1])) &&
+			(i+6 >= len(src) || !isJSIdentChar(src[i+6])) {
+			j := i + 6
+			for j < len(src) && src[j] != ';' && src[j] != '\n' {
+				j++
+			}
+			if j < len(src) && src[j] == ';' {
+				j++
+			}
+			b.WriteString("config = (typeof main === 'function' ? main(config) : config); ")
+			b.WriteString(src[i:j])
+			i = j
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+// wrapJSConfig wraps a config script into a callable function so that both
+// `function main(config)` scripts and Mihomo Party style scripts ending with a
+// top-level `return config;` work without a SyntaxError.
+func wrapJSConfig(src string) string {
+	return "(function(config){\n" + normalizeTopLevelReturn(src) +
+		"\n; if (typeof main === 'function') return main(config); return config; })"
+}
+
+var jsMainDefRe = regexp.MustCompile(`(?:function\s+main\s*\(|(?:var|let|const)\s+main\s*=|\bmain\s*=\s*(?:async\s+)?function\b|\bmain\s*=\s*\()`)
+
 func checkScript(src string) error {
 	vm := goja.New()
-	if _, err := vm.RunString(src); err != nil {
+	fnVal, err := vm.RunString(wrapJSConfig(src))
+	if err != nil {
 		return err
 	}
-	mainVal := vm.Get("main")
-	if mainVal == nil || goja.IsUndefined(mainVal) || goja.IsNull(mainVal) {
-		return errors.New("脚本需要定义 main(config) 函数")
+	if _, ok := goja.AssertFunction(fnVal); !ok {
+		return errors.New("脚本编译失败")
 	}
-	if _, ok := goja.AssertFunction(mainVal); !ok {
-		return errors.New("main 必须是函数，例如 function main(config) { return config }")
+	if !jsMainDefRe.MatchString(src) {
+		return errors.New("脚本需要定义 main(config) 函数")
 	}
 	return nil
 }
 
 func runJSConfig(src string, cfg map[string]any) (map[string]any, error) {
 	vm := goja.New()
-	if _, err := vm.RunString(src); err != nil {
+	fnVal, err := vm.RunString(wrapJSConfig(src))
+	if err != nil {
 		return nil, err
 	}
-	mainFn, ok := goja.AssertFunction(vm.Get("main"))
+	mainFn, ok := goja.AssertFunction(fnVal)
 	if !ok {
 		return nil, errors.New("脚本需要定义 main(config) 函数")
 	}

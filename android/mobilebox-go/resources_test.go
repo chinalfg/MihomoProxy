@@ -140,6 +140,35 @@ func TestResourcesScriptTimeout(t *testing.T) {
 	}
 }
 
+func TestResourcesScriptTopLevelReturn(t *testing.T) {
+	// Mihomo Party style scripts may define main(config) and end with a
+	// top-level `return config;`. Both must be accepted and main must run.
+	src := `function main(config) {
+  config["mode"] = "Rule";
+  var proxies = config["proxies"] || [];
+  proxies.push({ name: "DNS_Hijack", type: "dns" });
+  config["proxies"] = proxies;
+  config["rules"] = ["DST-PORT,53,DNS_Hijack", "MATCH,DIRECT"];
+  return config;
+}
+return config;
+`
+	if err := checkScript(src); err != nil {
+		t.Fatalf("top-level return rejected: %v", err)
+	}
+	out, err := runJSConfig(src, map[string]any{"proxies": []any{}})
+	if err != nil {
+		t.Fatalf("runJSConfig: %v", err)
+	}
+	if out["mode"] != "Rule" {
+		t.Fatalf("main(config) not applied: %v", out)
+	}
+	ps, _ := out["proxies"].([]any)
+	if len(ps) != 1 {
+		t.Fatalf("expected DNS_Hijack proxy, got %v", ps)
+	}
+}
+
 func patchProfile(t *testing.T, base, name string, payload map[string]any) (int, map[string]any) {
 	t.Helper()
 	body, _ := json.Marshal(payload)
