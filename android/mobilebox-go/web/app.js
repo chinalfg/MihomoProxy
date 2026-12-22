@@ -299,7 +299,7 @@
     { id: 'home', label: '主页', icon: 'home' },
     { id: 'proxies', label: '代理', icon: 'proxy' },
     { id: 'profiles', label: '配置', icon: 'config' },
-    { id: 'core', label: '内核管理', icon: 'chip' },
+    { id: 'unicom', label: '流量监控', icon: 'chip' },
   ];
 
   function accHead(icon, title, summary, open, attr) {
@@ -342,7 +342,7 @@
         '</div>';
       return;
     }
-    const titles = { home: '主页', proxies: '代理', profiles: '配置', tools: '工具', substore: 'Sub-Store' };
+    const titles = { home: '主页', proxies: '代理', profiles: '配置', tools: '工具', substore: 'Sub-Store', unicom: '流量监控' };
     const ov = state.overview || {};
     const ver = 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '');
     const sub = state.tab === 'home' ? '内核运行状态 · ' + ver
@@ -458,6 +458,7 @@
         '<div class="s-row" data-quick="restart"><span class="s-ic" style="background:#ff9500">↻</span><span class="s-main"><span class="s-name">重启内核</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="validate"><span class="s-ic" style="background:#5856d6">✓</span><span class="s-main"><span class="s-name">校验配置</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="refresh-sub"><span class="s-ic" style="background:#007aff">↓</span><span class="s-main"><span class="s-name">更新订阅</span></span><span class="s-chev">›</span></div>' +
+        '<div class="s-row" id="coreSwitchBtn"><span class="s-ic" style="background:#34c759">▣</span><span class="s-main"><span class="s-name">内核管理</span><span class="s-desc">导入 / 切换 mihomo 内核</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="sub"><span class="s-ic" style="background:#ff2d55">S</span><span class="s-main"><span class="s-name">Sub-Store</span><span class="s-desc">订阅管理</span></span><span class="s-chev">›</span></div>' +
       '</div></div>' +
       '<div class="s-sec"><div class="s-sec-t">会话</div>' +
@@ -1637,7 +1638,6 @@
   const TOOL_SECTIONS = [
     { id: 'rules', label: '规则', icon: '▦' },
     { id: 'logs', label: '日志', icon: '☰' },
-    { id: 'unicom', label: '流量监控', icon: '⇅' },
     { id: 'params', label: '运行参数', icon: '▤' },
     { id: 'theme', label: '主题', icon: '◐' },
     { id: 'about', label: '关于', icon: 'ⓘ' },
@@ -1894,7 +1894,7 @@
       toast(e.message);
       try { state.unicom = await api('/api/unicom'); } catch (err) {}
     }
-    if (state.tab === 'tools' && state.toolsTab === 'unicom') renderTools();
+    if (state.tab === 'unicom') render();
   }
 
   async function loadUnicom() {
@@ -1903,7 +1903,7 @@
     } catch (e) {
       state.unicom = { configured: false };
     }
-    if (state.tab === 'tools' && state.toolsTab === 'unicom') renderTools();
+    if (state.tab === 'unicom') render();
   }
 
   function renderSettings(box) {
@@ -2125,6 +2125,8 @@
       renderProxies();
     } else if (state.tab === 'profiles') {
       renderProfiles();
+    } else if (state.tab === 'unicom') {
+      renderUnicom(el('view'));
     } else if (state.tab === 'tools') {
       renderTools();
     } else if (state.tab === 'substore') {
@@ -2157,6 +2159,8 @@
       loadProfiles();
     } else if (tab === 'tools') {
       loadToolsData();
+    } else if (tab === 'unicom') {
+      loadUnicom();
     }
   }
 
@@ -2338,7 +2342,6 @@
     }
 
     const tabBtn = target.closest('[data-tab]');
-    if (tabBtn && tabBtn.dataset.tab === 'core') { openCoreModal(); return; }
     if (tabBtn) { closeProfileMenu(); go(tabBtn.dataset.tab); return; }
 
     const headBtn = target.closest('[data-head]');
