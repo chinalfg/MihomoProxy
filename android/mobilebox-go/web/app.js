@@ -94,6 +94,7 @@
     iconCache: {},
     menu: null,
     tunStack: null,
+    memMode: null,
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
     accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
@@ -1623,6 +1624,19 @@
       html += '<div class="tool-row"><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + '</span></div>';
     });
     html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>';
+    const MEM_MODES = [['off', '关闭'], ['balanced', '均衡'], ['low', '省内存']];
+    if (state.memMode) {
+      const curMem = state.memMode;
+      const memLabel = (MEM_MODES.find((m) => m[0] === curMem) || ['', curMem])[1];
+      html += '<section class="card"><div class="card-head"><h2 class="card-title">内存优化</h2>' +
+        '<span class="pill blue">' + memLabel + '</span></div>' +
+        '<div class="card-note">均衡：回收更积极，内核内存软上限 224 MB；省内存：回收更激进（软上限 160 MB），并每 2 分钟自动释放空闲内存；关闭：使用内核默认值。内存紧张时优先选省内存，若觉得耗电/卡顿再切回均衡。</div>' +
+        '<div class="segmented pill-seg mt-14">' +
+        MEM_MODES.map((m) => '<button data-mem-mode="' + m[0] + '" class="' + (curMem === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') +
+        '</div>' +
+        '<div class="row gap-10 mt-14"><button class="btn sm" data-mem-release>立即释放内存</button>' +
+        '<span class="card-note" id="memNote" style="margin-top:0"></span></div></section>';
+    }
     html += '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
       '<div class="card-note">内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
@@ -1724,6 +1738,12 @@
           state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
         } catch (e) {
           state.tunStack = null;
+        }
+        try {
+          const ms = await api('/api/memory-mode');
+          state.memMode = ms && ms.mode ? ms.mode : null;
+        } catch (e) {
+          state.memMode = null;
         }
       }
     } catch (e) {
@@ -1846,6 +1866,47 @@
       } catch (e) {
         toast(e.message);
         tunBtn.disabled = false;
+      }
+      return;
+    }
+
+    const memBtn = target.closest('[data-mem-mode]');
+    if (memBtn) {
+      const next = memBtn.dataset.memMode;
+      if (next === state.memMode || memBtn.disabled) return;
+      memBtn.disabled = true;
+      try {
+        const res = await api('/api/memory-mode', { method: 'PUT', body: JSON.stringify({ mode: next }) });
+        state.memMode = res && res.mode ? res.mode : next;
+        const lbl = { off: '关闭', balanced: '均衡', low: '省内存' }[state.memMode] || state.memMode;
+        toast('内存模式已切换为 ' + lbl);
+        await refreshOverview();
+        if (state.tab === 'tools' && state.toolsTab === 'settings') renderTools();
+        else renderHeader();
+      } catch (e) {
+        toast(e.message);
+        memBtn.disabled = false;
+      }
+      return;
+    }
+
+    const memRelease = target.closest('[data-mem-release]');
+    if (memRelease) {
+      if (memRelease.disabled) return;
+      memRelease.disabled = true;
+      const prevText = memRelease.textContent;
+      memRelease.textContent = '释放中…';
+      try {
+        const res = await api('/api/memory/release', { method: 'POST' });
+        const note = el('memNote');
+        if (note) note.textContent = '已释放，当前 ' + (res && res.rss_mib != null ? res.rss_mib + ' MiB' : '完成');
+        toast('已释放空闲内存');
+        await refreshOverview();
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        memRelease.disabled = false;
+        memRelease.textContent = prevText;
       }
       return;
     }
@@ -2985,7 +3046,7 @@
       } else if (state.tab === 'tools' && state.toolsTab === 'logs') {
         loadLogs(true);
       }
-    }, 1600);
+    }, 2000);
   }
 
   init();

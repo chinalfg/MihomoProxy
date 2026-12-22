@@ -63,6 +63,10 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleLogs(w, r)
 	case path == "/api/tun-stack" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleTunStack(w, r)
+	case path == "/api/memory-mode" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleMemoryMode(w, r)
+	case path == "/api/memory/release" && method == http.MethodPost:
+		s.handleMemoryRelease(w, r)
 	case path == "/api/profiles" && method == http.MethodGet:
 		writeJSON(w, 200, s.listProfiles())
 	case path == "/api/profiles/import" && method == http.MethodPost:

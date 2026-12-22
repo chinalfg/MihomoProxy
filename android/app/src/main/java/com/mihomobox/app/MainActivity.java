@@ -1,6 +1,7 @@
 package com.mihomobox.app;
 
 import android.app.Activity;
+import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.VpnService;
@@ -83,6 +84,27 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        releaseCoreMemory();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            releaseCoreMemory();
+        }
+    }
+
+    private void releaseCoreMemory() {
+        try {
+            Mobilebox.releaseMemory();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

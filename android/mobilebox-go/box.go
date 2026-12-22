@@ -134,6 +134,8 @@ func Init(dataDir string) error {
 	st.webFS = webFS
 
 	st.loadState()
+	applyMemoryProfile(st.memoryMode())
+	st.startMemoryJanitor()
 	initResources(st.configDir)
 	if _, err := os.Stat(st.activePath); os.IsNotExist(err) {
 		if seed, err := embedded.ReadFile("seed.yaml"); err == nil {
@@ -383,6 +385,7 @@ func (s *appState) stopCore() {
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
 	s.appendLog("info", "mihomo core stopped")
+	go releaseOSMemory()
 }
 
 func (s *appState) restartCore(fd int) error {

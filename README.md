@@ -15,7 +15,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.4.3-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.4.4-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -44,6 +44,8 @@
 - **工具**：规则 / 日志 / 设置 / 主题 / 关于折叠卡；实时日志，内核启停与运行参数，
   设置页可选 TUN 栈（gVisor / Mips，Mips 为内核默认高性能栈，切换后自动重启内核生效），
   设置里可检查内核更新（跟随上游 jieluojun/mihomo 自动打包发版，见 GitHub Actions）。
+  「内存优化」可选均衡（GC 70%、软上限 224 MB）/ 省内存（GC 40%、软上限 160 MB、每 2 分钟回收）/ 关闭，
+  支持一键立即释放内存；退到后台或系统内存紧张时自动归还空闲页。主页轮询降为 2 秒。
   「主题」页参考 FlClash：主题模式（自动 / 浅色 / 深色）、10 种主题色彩、纯黑模式（OLED）、
   文本缩放（小 / 标准 / 大），设置自动保存并即时生效。
 - **订阅**：内置 Sub-Store 页签，直接管理订阅。

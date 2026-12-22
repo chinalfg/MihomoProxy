@@ -85,14 +85,25 @@ func (s *appState) triggerRestart() bool {
 	return false
 }
 
+// ctlHTTPClient is shared by every controller call so the web UI's frequent
+// overview polling reuses one keep-alive connection instead of allocating a
+// new client, transport and TCP connection per request.
+var ctlHTTPClient = &http.Client{
+	Timeout: 3 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
+
 func (s *appState) ctlGet(path string) map[string]any {
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d%s", ctlHost, ctlPort, path), nil)
 	if err != nil {
 		return nil
 	}
 	req.Header.Set("Authorization", "Bearer "+s.secret)
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := ctlHTTPClient.Do(req)
 	if err != nil {
 		return nil
 	}
@@ -107,15 +118,47 @@ func (s *appState) ctlGet(path string) map[string]any {
 	return out
 }
 
+type connSummary struct {
+	downloadTotal float64
+	uploadTotal   float64
+	count         int
+}
+
+// ctlGetConnSummary reads /connections without building the full map/any
+// tree: overview only needs totals and the connection count, so decoding into
+// a tiny typed struct avoids allocating metadata maps on every poll.
+func (s *appState) ctlGetConnSummary() connSummary {
+	var zero connSummary
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d/connections", ctlHost, ctlPort), nil)
+	if err != nil {
+		return zero
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	resp, err := ctlHTTPClient.Do(req)
+	if err != nil {
+		return zero
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return zero
+	}
+	var out struct {
+		DownloadTotal float64    `json:"downloadTotal"`
+		UploadTotal   float64    `json:"uploadTotal"`
+		Connections   []struct{} `json:"connections"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return zero
+	}
+	return connSummary{downloadTotal: out.DownloadTotal, uploadTotal: out.UploadTotal, count: len(out.Connections)}
+}
+
 func (s *appState) overview() map[string]any {
 	configs := s.ctlGet("/configs")
 	if configs == nil {
 		configs = map[string]any{}
 	}
-	conns := s.ctlGet("/connections")
-	if conns == nil {
-		conns = map[string]any{}
-	}
+	conns := s.ctlGetConnSummary()
 	version := s.ctlGet("/version")
 	if version == nil {
 		version = map[string]any{}
@@ -142,7 +185,6 @@ func (s *appState) overview() map[string]any {
 			outConfigs[key] = v
 		}
 	}
-	connList, _ := conns["connections"].([]any)
 	return map[string]any{
 		"cpu":           cpu,
 		"mem_mib":       mem,
@@ -152,9 +194,9 @@ func (s *appState) overview() map[string]any {
 		"version":       strOr(version["version"], ""),
 		"active":        s.activeName(),
 		"configs":       outConfigs,
-		"downloadTotal": numOr(conns["downloadTotal"], 0),
-		"uploadTotal":   numOr(conns["uploadTotal"], 0),
-		"connections":   len(connList),
+		"downloadTotal": conns.downloadTotal,
+		"uploadTotal":   conns.uploadTotal,
+		"connections":   conns.count,
 	}
 }
 
