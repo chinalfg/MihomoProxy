@@ -2,10 +2,13 @@ name: 打包安卓 App（手机可操作）
 
 # 手机上也能打完整 APK：
 # 方式一（自动）：推送到 main 且改了 web/、android/ 时自动构建并发布 Release。
-# 方式二（手动）：GitHub 网页/App → 仓库 Actions → 本 workflow → Run workflow。
-# 会用 main 分支当前源码 + 仓库记录的内核提交构建 arm64 APK，并发布到 Releases。
+# 方式二（自动）：每天北京时间 10:17 检查上游 jieluojun/mihomo，有新提交才用最新内核打包发版。
+# 方式三（手动）：GitHub 网页/App → 仓库 Actions → 本 workflow → Run workflow。
+# 只保留这一个 workflow，避免重复打包发两份 Release。
 
 on:
+  schedule:
+    - cron: "17 2 * * *" # 每天 UTC 02:17（北京时间 10:17）检查上游内核
   push:
     branches: [main]
     paths:
@@ -38,7 +41,25 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v4
 
+      - name: 检查上游内核（仅定时触发时决定是否打包）
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA=$(gh api repos/jieluojun/mihomo/commits/HEAD --jq .sha)
+          RECORDED=$(cat .github/upstream-kernel.txt 2>/dev/null | tr -d ' \n' || true)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "上游最新: $SHA / 已打包: ${RECORDED:-（无记录）}"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$SHA" = "$RECORDED" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "上游无更新，跳过打包。"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 确定版本号
+        if: steps.upstream.outputs.build == 'true'
         id: ver
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -60,16 +81,19 @@ jobs:
           echo "版本名: $NAME / versionCode: $CODE"
 
       - name: 同步前端资源
+        if: steps.upstream.outputs.build == 'true'
         run: |
           set -euo pipefail
           cp web/app.js web/index.html web/pages.css web/style.css android/mobilebox-go/web/
           git diff --stat -- android/mobilebox-go/web || true
 
       - name: 克隆内核源码
+        if: steps.upstream.outputs.build == 'true'
         run: |
           set -euo pipefail
           git clone --filter=blob:none https://github.com/jieluojun/mihomo.git kernel-src
           SHA=$(cat .github/upstream-kernel.txt 2>/dev/null | tr -d ' \n' || true)
+          if [ "${{ github.event_name }}" = "schedule" ]; then SHA="${{ steps.upstream.outputs.sha }}"; fi
           if [ -n "$SHA" ] && git -C kernel-src cat-file -e "$SHA^{commit}" 2>/dev/null; then
             git -C kernel-src checkout "$SHA"
             echo "使用仓库记录的内核提交: $SHA"
@@ -78,23 +102,27 @@ jobs:
           fi
 
       - name: 安装 Go
+        if: steps.upstream.outputs.build == 'true'
         uses: actions/setup-go@v5
         with:
           go-version: "stable"
           cache-dependency-path: kernel-src/go.sum
 
       - name: 安装 JDK 17
+        if: steps.upstream.outputs.build == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: 安装 Android SDK / NDK
+        if: steps.upstream.outputs.build == 'true'
         uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-36 build-tools;36.0.0 ndk;26.1.10909125"
 
       - name: 编译内核 AAR
+        if: steps.upstream.outputs.build == 'true'
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
         run: |
@@ -114,11 +142,13 @@ jobs:
           ls -lh ../android/app/libs/mobilebox.aar
 
       - name: 安装 Gradle
+        if: steps.upstream.outputs.build == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.8.2"
 
       - name: 编译 APK
+        if: steps.upstream.outputs.build == 'true'
         run: |
           set -euo pipefail
           cd android
@@ -130,6 +160,7 @@ jobs:
           ls -lh app/build/outputs/apk/release/
 
       - name: 上传 APK 产物
+        if: steps.upstream.outputs.build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MihomoBox-${{ steps.ver.outputs.name }}-android-arm64
@@ -137,7 +168,7 @@ jobs:
           retention-days: 30
 
       - name: 发布 Release
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+        if: steps.upstream.outputs.build == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -153,3 +184,14 @@ jobs:
           - 提交: ${{ github.sha }}
           - 内核: alpha-smart（arm64-v8a，gVisor TUN，cmfa）
           - 签名与正式版一致，可直接覆盖安装。"
+
+      - name: 记录已打包的上游内核提交
+        if: steps.upstream.outputs.build == 'true' && github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          echo "${{ steps.upstream.outputs.sha }}" > .github/upstream-kernel.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/upstream-kernel.txt
+          git commit -m "ci: 记录已打包内核上游 ${{ steps.upstream.outputs.sha }}"
+          git push
