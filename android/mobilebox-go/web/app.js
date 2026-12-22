@@ -1648,7 +1648,6 @@
     const summaries = {
       rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
       logs: '实时',
-      unicom: '联通',
       params: '可修改',
       settings: '内存优化',
       theme: themeModeLabel(state.themeMode),
@@ -1685,8 +1684,6 @@
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
-    } else if (state.toolsTab === 'unicom') {
-      renderUnicom(box);
     } else if (state.toolsTab === 'params') {
       renderParams(box);
     } else if (state.toolsTab === 'theme') {
