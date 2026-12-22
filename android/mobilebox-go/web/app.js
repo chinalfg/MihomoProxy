@@ -94,6 +94,14 @@
     iconCache: {},
     menu: null,
     tunStack: null,
+    textScale: localStorage.getItem('mihomo-text-scale') || 'md',
+    pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
+    accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
+    themeMode: (function () {
+      const stored = localStorage.getItem('mihomo-theme-mode');
+      if (stored === 'auto' || stored === 'light' || stored === 'dark') return stored;
+      return localStorage.getItem('mihomo-theme') === 'dark' ? 'dark' : 'light';
+    })(),
     egressHidden: localStorage.getItem('mihomo-egress-hidden') === '1',
     homeLogPaused: false,
   };
@@ -143,10 +151,111 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
+  const ACCENTS = [
+    { name: '默认蓝', hex: '#2f6bff' },
+    { name: '靛蓝', hex: '#4f46e5' },
+    { name: '紫罗兰', hex: '#7c5cff' },
+    { name: '玫红', hex: '#e5488f' },
+    { name: '赤红', hex: '#e5484d' },
+    { name: '暖橙', hex: '#f08a24' },
+    { name: '琥珀', hex: '#d9a11a' },
+    { name: '翠绿', hex: '#22a06b' },
+    { name: '青碧', hex: '#0ea5a4' },
+    { name: '石墨', hex: '#5b6478' },
+  ];
+  const TEXT_SCALES = [['sm', '小', 0.92], ['md', '标准', 1], ['lg', '大', 1.08]];
+  const THEME_MODES = [['auto', '自动'], ['light', '浅色'], ['dark', '深色']];
+  const DARK_MEDIA = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  function themeModeLabel(mode) {
+    const hit = THEME_MODES.find((m) => m[0] === mode);
+    return hit ? hit[1] : '浅色';
+  }
+
+  function accentName(hex) {
+    const hit = ACCENTS.find((a) => a.hex === hex);
+    return hit ? hit.name : '自定义';
+  }
+
+  function hexToRgb(hex) {
+    const h = String(hex || '').replace('#', '');
+    const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+    const n = parseInt(full || '2f6bff', 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function tintColor(rgb, ratio) {
+    const mix = rgb.map((v) => Math.round(v + (255 - v) * ratio));
+    return 'rgb(' + mix.join(', ') + ')';
+  }
+
+  function applyAccent() {
+    const root = document.documentElement;
+    const rgb = hexToRgb(state.accent);
+    const dark = state.theme === 'dark';
+    root.style.setProperty('--blue', state.accent);
+    root.style.setProperty('--a', state.accent);
+    root.style.setProperty('--b', state.accent);
+    root.style.setProperty('--blue-soft', 'rgba(' + rgb.join(', ') + ',' + (dark ? '.18' : '.10') + ')');
+    root.style.setProperty('--blue-tint', dark ? tintColor(rgb, .55) : state.accent);
+  }
+
+  function resolveTheme() {
+    if (state.themeMode === 'auto') {
+      return DARK_MEDIA && DARK_MEDIA.matches ? 'dark' : 'light';
+    }
+    return state.themeMode === 'dark' ? 'dark' : 'light';
+  }
+
+  function applyTheme() {
+    state.theme = resolveTheme();
+    const root = document.documentElement;
+    root.setAttribute('data-theme', state.theme);
+    root.setAttribute('data-black', state.pureBlack ? '1' : '0');
+    const scale = (TEXT_SCALES.find((s) => s[0] === state.textScale) || TEXT_SCALES[1])[2];
+    root.style.setProperty('--ui-scale', String(scale));
+    applyAccent();
+    try {
+      localStorage.setItem('mihomo-theme', state.theme);
+      localStorage.setItem('mihomo-theme-mode', state.themeMode);
+      localStorage.setItem('mihomo-accent', state.accent);
+      localStorage.setItem('mihomo-pure-black', state.pureBlack ? '1' : '0');
+      localStorage.setItem('mihomo-text-scale', state.textScale);
+    } catch (e) { /* ignore */ }
+  }
+
   function setTheme(theme) {
-    state.theme = theme;
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('mihomo-theme', theme);
+    state.themeMode = theme === 'dark' ? 'dark' : 'light';
+    applyTheme();
+  }
+
+  function renderTheme(box) {
+    const resolved = state.theme === 'dark' ? '深色' : '浅色';
+    let html = '<div class="stack">' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">主题模式</h2>' +
+      '<span class="pill blue">' + resolved + '</span></div>' +
+      '<div class="card-note">自动：跟随系统外观在浅色和深色之间切换。</div>' +
+      '<div class="segmented pill-seg mt-14">' +
+      THEME_MODES.map((m) => '<button data-theme-mode="' + m[0] + '" class="' + (state.themeMode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') +
+      '</div></section>' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">主题色彩</h2>' +
+      '<span class="card-note" style="margin-top:0">' + esc(accentName(state.accent)) + '</span></div>' +
+      '<div class="swatch-grid">' +
+      ACCENTS.map((a) => {
+        const on = a.hex.toLowerCase() === String(state.accent).toLowerCase();
+        return '<button class="swatch' + (on ? ' on' : '') + '" data-accent="' + a.hex + '" title="' + a.name + '">' +
+          '<span class="swatch-dot" style="background:' + a.hex + '">' + (on ? svg('check') : '') + '</span>' +
+          '<span class="swatch-name">' + a.name + '</span></button>';
+      }).join('') +
+      '</div></section>' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">纯黑模式</h2>' +
+      '<button class="switch' + (state.pureBlack ? ' on' : '') + '" data-pure-black role="switch" aria-checked="' + (state.pureBlack ? 'true' : 'false') + '"><i></i></button></div>' +
+      '<div class="card-note">深色模式下使用纯黑背景，OLED 屏更省电。</div></section>' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">文本缩放</h2></div>' +
+      '<div class="segmented pill-seg mt-14">' +
+      TEXT_SCALES.map((t) => '<button data-text-scale="' + t[0] + '" class="' + (state.textScale === t[0] ? 'active' : '') + '">' + t[1] + '</button>').join('') +
+      '</div></section></div>';
+    box.innerHTML = html;
   }
 
   const TABS = [
@@ -1388,6 +1497,7 @@
     { id: 'rules', label: '规则', icon: '▦' },
     { id: 'logs', label: '日志', icon: '☰' },
     { id: 'settings', label: '设置', icon: '⚙' },
+    { id: 'theme', label: '主题', icon: '◐' },
     { id: 'about', label: '关于', icon: 'ⓘ' },
   ];
 
@@ -1398,6 +1508,7 @@
       rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
       logs: '实时',
       settings: '内核更新',
+      theme: themeModeLabel(state.themeMode),
       about: '免责声明',
     };
     el('view').innerHTML = '<div class="acc">' + TOOL_SECTIONS.map((t) => {
@@ -1431,6 +1542,8 @@
       renderLogs();
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
+    } else if (state.toolsTab === 'theme') {
+      renderTheme(box);
     } else if (state.toolsTab === 'about') {
       renderAbout(box);
     } else {
@@ -1602,6 +1715,8 @@
         state.tools.rules = (data && data.rules) || [];
       } else if (tab === 'logs') {
         await loadLogs(false);
+      } else if (tab === 'theme') {
+        // 主题设置全部保存在本地
       } else {
         await refreshOverview();
         try {
@@ -1735,13 +1850,48 @@
       return;
     }
 
+    const themeModeBtn = target.closest('[data-theme-mode]');
+    if (themeModeBtn) {
+      state.themeMode = themeModeBtn.dataset.themeMode;
+      applyTheme();
+      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+      return;
+    }
+
+    const accentBtn = target.closest('[data-accent]');
+    if (accentBtn) {
+      state.accent = accentBtn.dataset.accent;
+      applyTheme();
+      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+      return;
+    }
+
+    if (target.closest('[data-pure-black]')) {
+      state.pureBlack = !state.pureBlack;
+      applyTheme();
+      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+      return;
+    }
+
+    const scaleBtn = target.closest('[data-text-scale]');
+    if (scaleBtn) {
+      state.textScale = scaleBtn.dataset.textScale;
+      applyTheme();
+      if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+      return;
+    }
+
     const tabBtn = target.closest('[data-tab]');
     if (tabBtn) { closeProfileMenu(); go(tabBtn.dataset.tab); return; }
 
     const headBtn = target.closest('[data-head]');
     if (headBtn) {
       const act = headBtn.dataset.head;
-      if (act === 'theme') { setTheme(state.theme === 'dark' ? 'light' : 'dark'); return; }
+      if (act === 'theme') {
+        setTheme(state.theme === 'dark' ? 'light' : 'dark');
+        if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+        return;
+      }
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
       if (act === 'resources') { openResources(); return; }
@@ -2798,7 +2948,16 @@
   }
 
   function init() {
-    setTheme(state.theme);
+    applyTheme();
+    if (DARK_MEDIA) {
+      const onSystemTheme = () => {
+        if (state.themeMode !== 'auto') return;
+        applyTheme();
+        if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+      };
+      if (DARK_MEDIA.addEventListener) DARK_MEDIA.addEventListener('change', onSystemTheme);
+      else if (DARK_MEDIA.addListener) DARK_MEDIA.addListener(onSystemTheme);
+    }
     $('#modalClose').addEventListener('click', closeModal);
     $('#modal').addEventListener('click', (ev) => {
       if (ev.target && ev.target.id === 'modal') closeModal();
