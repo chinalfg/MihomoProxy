@@ -1,4 +1,4 @@
-# Mihomo Box
+# Mihomo Proxy
 
 基于 [jieluojun/mihomo](https://github.com/jieluojun/mihomo)（alpha-smart，eBPF 增强版内核）的轻量控制面板，
 提供 Android 完整 VPN 版与 Linux 桌面版，同一套界面。
