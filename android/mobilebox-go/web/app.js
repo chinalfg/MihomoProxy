@@ -1481,6 +1481,43 @@
     });
   }
 
+  function renderSettings(box) {
+    const ov = state.overview || {};
+    const cfg = ov.configs || {};
+    const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
+    const running = !!ov.running;
+    const rows = [
+      ['混合端口', cfg['mixed-port'] != null ? cfg['mixed-port'] : '—'],
+      ['SOCKS 端口', cfg['socks-port'] != null ? cfg['socks-port'] : '—'],
+      ['HTTP 端口', cfg['port'] != null ? cfg['port'] : '—'],
+      ['允许局域网', cfg['allow-lan'] ? '开启' : '关闭'],
+      ['IPv6', cfg['ipv6'] ? '开启' : '关闭'],
+      ['日志等级', cfg['log-level'] || '—'],
+      ['TUN 模式', tun.enable ? '开启' : '关闭'],
+      ['TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—')],
+    ];
+    let html = '<div class="stack">' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">内核控制</h2>' +
+      '<span class="pill ' + (running ? 'green' : '') + '">' + (running ? '运行中' : '已停止') + '</span></div>' +
+      '<div class="row gap-10 mt-14">' +
+      '<button class="btn" data-core-action="restart">' + svg('refresh') + '重启</button>' +
+      (running ? '<button class="btn danger" data-core-action="stop">' + svg('power') + '停止</button>'
+               : '<button class="btn primary" data-core-action="start">' + svg('play') + '启动</button>') +
+      '<button class="btn" data-core-action="refresh">刷新信息</button>' +
+      '</div></section>' +
+      '<section class="card"><div class="card-head"><h2 class="card-title">运行参数</h2></div><div class="tool-list">';
+    rows.forEach((r) => {
+      html += '<div class="tool-row"><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + '</span></div>';
+    });
+    html += '</div><div class="card-note">更多参数可在「配置」页编辑当前 YAML。</div></section>';
+    html += '<section class="card"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
+      '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
+      '<div class="card-note">内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
+      '<div class="row gap-10 mt-14"><button class="btn primary" id="kernelUpdateBtn">检查更新</button>' +
+      '<span class="card-note" id="kernelUpdateNote" style="margin-top:0"></span></div></section></div>';
+    box.innerHTML = html;
+  }
+
   async function loadToolsData() {
     const tab = state.toolsTab;
     try {
