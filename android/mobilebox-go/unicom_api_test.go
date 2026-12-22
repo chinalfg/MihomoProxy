@@ -220,3 +220,121 @@ func TestHandleUnicomFlow(t *testing.T) {
 		t.Fatalf("expected multiple queries, got %d", queries)
 	}
 }
+
+func TestUnicomOnlineLogin(t *testing.T) {
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/getAppid":
+			_, _ = w.Write([]byte(`{"code":200,"data":"app-online-1"}`))
+		case "/login":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["platform"] != "unicom" || body["mobile"] != "13800138000" || body["appId"] != "app-online-1" {
+				_, _ = w.Write([]byte(`{"code":500,"msg":"参数错误"}`))
+				return
+			}
+			if body["code"] != "123456" {
+				_, _ = w.Write([]byte(`{"code":500,"msg":"尊敬的客户您好，请使用短信验证码登录进行身份验证!"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":200,"msg":"登录成功","cookie":"JSESSIONID=online1","token":"tk"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	var acceptCookie atomic.Value
+	acceptCookie.Store("JSESSIONID=online1")
+	flowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/query":
+			if r.Header.Get("Cookie") != acceptCookie.Load().(string) {
+				_, _ = w.Write([]byte("1"))
+				return
+			}
+			_, _ = w.Write([]byte(unicomSample))
+		case "/balance":
+			_, _ = w.Write([]byte(`{"code":"0000","curntbalancecust":"1.00","canusefeecust":"1.00"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer flowSrv.Close()
+
+	oldAPI, oldLogin, oldQuery, oldBal := unicomOnlineAPI, unicomLoginURL, unicomQueryURL, unicomBalanceURL
+	unicomOnlineAPI = apiSrv.URL
+	unicomLoginURL, unicomQueryURL, unicomBalanceURL = apiSrv.URL+"/never", flowSrv.URL+"/query", flowSrv.URL+"/balance"
+	t.Cleanup(func() {
+		unicomOnlineAPI, unicomLoginURL, unicomQueryURL, unicomBalanceURL = oldAPI, oldLogin, oldQuery, oldBal
+	})
+
+	s := &appState{configDir: t.TempDir()}
+
+	rec := httptest.NewRecorder()
+	s.handleUnicomOnlineAppID(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/appid", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "app-online-1") {
+		t.Fatalf("getAppid: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// wrong code: service message is surfaced to the user
+	rec = httptest.NewRecorder()
+	s.handleUnicomOnlineLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/login",
+		strings.NewReader(`{"mobile":"13800138000","code":"000000","appid":"app-online-1"}`)))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "短信验证码") {
+		t.Fatalf("bad code: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// empty fields are rejected locally
+	rec = httptest.NewRecorder()
+	s.handleUnicomOnlineLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/login",
+		strings.NewReader(`{"mobile":"13800138000","code":"","appid":"x"}`)))
+	if rec.Code != 400 {
+		t.Fatalf("missing code: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// good code stores the cookie and exposes a configured state
+	rec = httptest.NewRecorder()
+	s.handleUnicomOnlineLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/login",
+		strings.NewReader(`{"mobile":"13800138000","code":"123456","appid":"app-online-1"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("online login: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "online1") {
+		t.Fatalf("cookie must not leak to the client: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"has_cookie":true`) || !strings.Contains(rec.Body.String(), `"configured":true`) {
+		t.Fatalf("payload after login: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"mobile"`) {
+		t.Fatalf("unexpected field in payload: %s", rec.Body.String())
+	}
+
+	// cookie-only query works without appId/token
+	rec = httptest.NewRecorder()
+	s.handleUnicomQuery(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/query", nil))
+	if rec.Code != 200 {
+		t.Fatalf("query with online cookie: %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Current unicomUsage `json:"current"`
+		Phone   string      `json:"phone"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Current.GeneralUsed != 1224.5 {
+		t.Fatalf("usage = %+v", payload.Current)
+	}
+	if payload.Phone != "138****8000" {
+		t.Fatalf("phone not remembered: %q", payload.Phone)
+	}
+
+	// once the cookie dies and no appId/token pair exists, tell the user to re-login
+	acceptCookie.Store("JSESSIONID=gone")
+	rec = httptest.NewRecorder()
+	s.handleUnicomQuery(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/query", nil))
+	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "重新在线获取") {
+		t.Fatalf("expired cookie: %d %s", rec.Code, rec.Body.String())
+	}
+}

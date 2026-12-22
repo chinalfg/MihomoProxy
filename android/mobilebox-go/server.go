@@ -97,6 +97,10 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleUnicomQuery(w, r)
 	case path == "/api/unicom/reset" && method == http.MethodPost:
 		s.handleUnicomReset(w, r)
+	case path == "/api/unicom/online/appid" && method == http.MethodPost:
+		s.handleUnicomOnlineAppID(w, r)
+	case path == "/api/unicom/online/login" && method == http.MethodPost:
+		s.handleUnicomOnlineLogin(w, r)
 	case path == "/api/quota" && method == http.MethodGet:
 		writeJSON(w, 200, s.quotaPayload())
 	case path == "/api/quota/refresh" && method == http.MethodPost:

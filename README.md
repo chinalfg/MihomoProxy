@@ -15,7 +15,7 @@
 |---|---|
 | `MihomoBox-0.1.0-x86_64.AppImage` | Linux x86_64 桌面应用，`chmod +x` 后直接运行 |
 | `mihomo-box-0.1.0-linux-x64.tar.gz` | Linux 免安装版，解压后执行 `./mihomobox` |
-| `MihomoBox-0.4.8-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
+| `MihomoBox-0.4.9-android-arm64.apk` | Android（arm64，需 Android 8.0+）完整 VPN 版 |
 | `mihomobox-0.1.0-source.tar.gz` | 源码包 |
 
 运行后会自动启动 mihomo 内核并打开 <http://127.0.0.1:18080>；
@@ -50,8 +50,9 @@
   支持一键立即释放内存；退到后台或系统内存紧张时自动归还空闲页。主页轮询降为 2 秒。
   「主题」页参考 FlClash：主题模式（自动 / 浅色 / 深色）、10 种主题色彩、纯黑模式（OLED）、
   文本缩放（小 / 标准 / 大），设置自动保存并即时生效。
-  「流量监控」可查询中国联通套餐流量：填写联通 App 的 AppID 与 token_online（仅保存在本机），
-  查询后显示已用通用 / 定向流量，并对比上次与首次查询的用量；Cookie 失效自动重新登录。
+  「流量监控」可查询中国联通套餐流量：支持用手机号 + 短信验证码通过 get-cookie.mxzu.net 在线登录换取 Cookie，
+  也支持手动填写联通 App 的 AppID 与 token_online（凭据仅保存在本机）；查询后显示已用通用 / 定向流量，
+  并对比上次与首次查询的用量；Cookie 失效自动重新登录。
 - **订阅**：内置 Sub-Store 页签，直接管理订阅。
 
 ## 运行（源码方式）

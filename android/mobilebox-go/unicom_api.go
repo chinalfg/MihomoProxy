@@ -22,7 +22,10 @@ var (
 	unicomLoginURL   = "https://m.client.10010.com/mobileService/onLine.htm"
 	unicomQueryURL   = "https://m.client.10010.com/servicequerybusiness/operationservice/queryOcsPackageFlowLeftContentRevisedInJune"
 	unicomBalanceURL = "https://m.client.10010.com/servicequerybusiness/balancenew/accountBalancenew.htm"
-	unicomDebugHook  func(kind, url string) // tests only
+	// third-party helper (get-cookie.mxzu.net) that performs the Unicom SMS
+	// login and hands back the cookie
+	unicomOnlineAPI = "https://get-cookie.mxzu.net/api"
+	unicomDebugHook func(kind, url string) // tests only
 )
 
 const (
@@ -112,7 +115,8 @@ func (s *appState) unicomPayload(st unicomStore) map[string]any {
 	now := time.Now().Unix()
 	fresh := st.Cookie != "" && now-st.CookieAt < unicomCookieTTL-unicomCookieMin
 	return map[string]any{
-		"configured":   st.AppID != "" && st.Token != "",
+		"configured":   (st.AppID != "" && st.Token != "") || st.Cookie != "",
+		"has_cookie":   st.Cookie != "",
 		"appid":        maskSecret(st.AppID, 4),
 		"has_token":    st.Token != "",
 		"phone":        maskPhone(st.Phone),
@@ -187,8 +191,8 @@ func (s *appState) handleUnicomQuery(w http.ResponseWriter, r *http.Request) {
 	s.unicomMu.Lock()
 	defer s.unicomMu.Unlock()
 	st := s.loadUnicom()
-	if st.AppID == "" || st.Token == "" {
-		writeErr(w, 400, "请先填写并保存 AppID 与 token_online")
+	if st.Cookie == "" && (st.AppID == "" || st.Token == "") {
+		writeErr(w, 400, "请先在线获取 Cookie，或填写并保存 AppID 与 token_online")
 		return
 	}
 	if err := s.unicomDoQuery(&st); err != nil {
@@ -223,16 +227,30 @@ func (s *appState) unicomDoQuery(st *unicomStore) error {
 	login := newUnicomClient(false)
 	query := newUnicomClient(true)
 
-	if st.Cookie == "" || now-st.CookieAt >= unicomCookieTTL-unicomCookieMin {
+	hasCreds := st.AppID != "" && st.Token != ""
+	if st.Cookie == "" {
+		if !hasCreds {
+			return errors.New("登录状态已失效，请重新在线获取 Cookie")
+		}
 		cookie, err := unicomLogin(login, st.AppID, st.Token)
 		if err != nil {
 			return err
 		}
 		st.Cookie, st.CookieAt = cookie, now
+	} else if hasCreds && now-st.CookieAt >= unicomCookieTTL-unicomCookieMin {
+		// only AppID/token_online credentials can be refreshed silently; a
+		// cookie obtained through the online SMS login waits for the user
+		cookie, err := unicomLogin(login, st.AppID, st.Token)
+		if err == nil {
+			st.Cookie, st.CookieAt = cookie, now
+		}
 	}
 
 	raw, err := unicomFetchFlow(query, st.Cookie)
 	if errors.Is(err, errUnicomCookie) {
+		if !hasCreds {
+			return errors.New("Cookie 已失效，请重新在线获取")
+		}
 		cookie, lerr := unicomLogin(login, st.AppID, st.Token)
 		if lerr != nil {
 			return lerr
@@ -613,4 +631,126 @@ func unicomParseFlow(raw []byte, phone string) (unicomUsage, string, error) {
 	usage.FreeUsed = round2(usage.FreeUsed)
 	usage.FreeTotal = round2(usage.FreeTotal)
 	return usage, pkgName, nil
+}
+
+// ---------------------------------------------------------------- online cookie helper
+
+// handleUnicomOnlineAppID asks get-cookie.mxzu.net for a fresh appId.
+func (s *appState) handleUnicomOnlineAppID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "Method Not Allowed")
+		return
+	}
+	client := &http.Client{Timeout: 12 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, unicomOnlineAPI+"/getAppid", nil)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", unicomUA)
+	resp, err := client.Do(req)
+	if err != nil {
+		writeErr(w, 502, "获取 AppID 失败："+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.Code != 200 || out.Data == "" {
+		if out.Msg == "" {
+			out.Msg = "获取 AppID 失败"
+		}
+		writeErr(w, 502, out.Msg)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"appid": out.Data})
+}
+
+// handleUnicomOnlineLogin performs the SMS login through get-cookie.mxzu.net
+// and stores the returned cookie for later flow queries.
+func (s *appState) handleUnicomOnlineLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "Method Not Allowed")
+		return
+	}
+	var body struct {
+		Mobile string `json:"mobile"`
+		Code   string `json:"code"`
+		AppID  string `json:"appid"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	mobile, code, appid := strings.TrimSpace(body.Mobile), strings.TrimSpace(body.Code), strings.TrimSpace(body.AppID)
+	if mobile == "" || code == "" || appid == "" {
+		writeErr(w, 400, "请填写手机号、验证码和 AppID")
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"mobile":   mobile,
+		"platform": "unicom",
+		"code":     code,
+		"appId":    appid,
+	})
+	client := &http.Client{Timeout: 25 * time.Second}
+	req, err := http.NewRequest(http.MethodPost, unicomOnlineAPI+"/login", bytes.NewReader(payload))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", unicomUA)
+	resp, err := client.Do(req)
+	if err != nil {
+		writeErr(w, 502, "登录请求失败："+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	var out struct {
+		Code   int    `json:"code"`
+		Msg    string `json:"msg"`
+		Cookie string `json:"cookie"`
+		Token  string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		writeErr(w, 502, "登录服务返回异常")
+		return
+	}
+	if out.Code != 200 || out.Cookie == "" {
+		msg := out.Msg
+		if msg == "" {
+			msg = "登录失败"
+		}
+		writeErr(w, 400, msg)
+		return
+	}
+	now := time.Now().Unix()
+	s.unicomMu.Lock()
+	st := s.loadUnicom()
+	st.Cookie = out.Cookie
+	st.CookieAt = now
+	// remember the phone so shared-plan buckets can be attributed correctly
+	digits := ""
+	for _, c := range mobile {
+		if c >= '0' && c <= '9' {
+			digits += string(c)
+		}
+	}
+	if len(digits) >= 11 {
+		st.Phone = digits
+	}
+	st.LastError = ""
+	if st.AppID == "" {
+		st.AppID = appid
+	}
+	s.saveUnicom(st)
+	s.unicomMu.Unlock()
+	s.appendLog("info", "[app] unicom cookie updated via online login")
+	writeJSON(w, 200, s.unicomPayload(st))
 }

@@ -1220,3 +1220,17 @@ body.has-bg .s-group, body.has-bg .card, body.has-bg .acc-item, body.has-bg .s-s
   .uc-value { font-size: 16px; }
   .uc-diff { gap: 10px; }
 }
+.uc-appid-row { display: flex; gap: 8px; align-items: center; }
+.uc-appid-row .input { flex: 1; min-width: 0; }
+.uc-appid-row .btn { flex: none; white-space: nowrap; }
+.uc-adv { padding: 0; }
+.uc-adv > summary {
+  list-style: none; cursor: pointer; padding: 16px 18px;
+  font-size: 15px; font-weight: 700; color: var(--text);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.uc-adv > summary::-webkit-details-marker { display: none; }
+.uc-adv > summary::after { content: '▸'; color: var(--muted); font-weight: 400; }
+.uc-adv[open] > summary::after { content: '▾'; }
+.uc-adv > *:not(summary) { margin-left: 18px; margin-right: 18px; }
+.uc-adv > *:last-child { margin-bottom: 18px; }
