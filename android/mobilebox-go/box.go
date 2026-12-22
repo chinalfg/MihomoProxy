@@ -347,7 +347,7 @@ func (s *appState) startCore(fd int) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
-	patched, err := patchConfigWith(raw, fd, s.tunStack(), patchOptions{overrides: s.cfgOverrides()})
+	patched, err := patchConfigWith(raw, fd, s.tunStack(), patchOptions{overrides: s.cfgOverrides(), host: s.hostOverride(), syncSNI: s.hostSyncSNI()})
 	if err != nil {
 		return err
 	}
@@ -441,6 +441,8 @@ type patchOptions struct {
 	secret     string
 	mode       string
 	overrides  map[string]any
+	host       string
+	syncSNI    bool
 }
 
 // patchConfig injects Android TUN fields into the active profile without
@@ -474,6 +476,32 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 	}
 	if opts.mode != "" {
 		doc["mode"] = opts.mode
+	}
+
+	if opts.host != "" {
+		if proxies, ok := doc["proxies"].([]any); ok {
+			for _, item := range proxies {
+				proxy, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				ws, _ := proxy["ws-opts"].(map[string]any)
+				if ws == nil {
+					ws = map[string]any{}
+					proxy["ws-opts"] = ws
+				}
+				headers, _ := ws["headers"].(map[string]any)
+				if headers == nil {
+					headers = map[string]any{}
+					ws["headers"] = headers
+				}
+				headers["Host"] = opts.host
+				if opts.syncSNI {
+					proxy["servername"] = opts.host
+					proxy["sni"] = opts.host
+				}
+			}
+		}
 	}
 	tun, _ := doc["tun"].(map[string]any)
 	if tun == nil {
@@ -592,6 +620,24 @@ func parseUserInfo(header string) *userInfo {
 		return nil
 	}
 	return &data
+}
+
+
+func (s *appState) hostOverride() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on, _ := s.profileState["custom_host_on"].(bool); !on {
+		return ""
+	}
+	host, _ := s.profileState["custom_host"].(string)
+	return host
+}
+
+func (s *appState) hostSyncSNI() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.profileState["custom_host_sni"].(bool)
+	return !ok || v
 }
 
 func (s *appState) cfgOverrides() map[string]any {

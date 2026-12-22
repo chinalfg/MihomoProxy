@@ -783,6 +783,8 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		secret:     s.secret,
 		mode:       s.savedMode(),
 		overrides:  s.cfgOverrides(),
+		host:       s.hostOverride(),
+		syncSNI:    s.hostSyncSNI(),
 	})
 	if err != nil {
 		cleanup()

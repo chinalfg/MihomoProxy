@@ -71,6 +71,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleCoreCurrent(w, r)
 	case strings.HasPrefix(path, "/api/cores/") && method == http.MethodDelete:
 		s.handleCoreDelete(w, r, strings.TrimPrefix(path, "/api/cores/"))
+	case path == "/api/host-override" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleHostOverride(w, r)
 	case path == "/api/memory-mode" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleMemoryMode(w, r)
 	case path == "/api/memory/release" && method == http.MethodPost:

@@ -422,7 +422,7 @@
                 '<button class="btn sm" id="quotaEdit">' + svg('edit') + '设置配额</button>' +
                 '<button class="btn sm" id="quotaRefresh">' + svg('refresh') + '刷新配额</button>' +
               '</div></div>' : '') +
-        '</section></div>' +
+        '</section></div>' + hostRowHtml() +
       '<div class="acc acc-in-group"><section class="acc-item' + (acc.mem ? ' open' : '') + '">' +
           accHead('▦', '内存优化', '<span id="memSummary">' + ({off:'关闭',balanced:'均衡',low:'省内存'}[state.memMode] || '—') + '</span>', acc.mem, 'home-mem') +
           (acc.mem ? '<div class="acc-body"><div class="card-note">均衡：回收更积极，软上限 224 MB；省内存：更激进（160 MB），每 2 分钟释放空闲内存；关闭：内核默认值。</div>' +
@@ -550,6 +550,7 @@
     set('coreStatusText', running ? '运行中' : '已停止');
     const coreChip = el('coreChipText');
     if (coreChip) coreChip.textContent = coreLabel(ov);
+    bindHostRow();
     const toggle = el('coreToggle');
     if (toggle) toggle.innerHTML = running ? svg('pause') : svg('play');
     set('pillPid', 'PID ' + (ov.pid || '—'));
@@ -1691,6 +1692,7 @@
       renderUnicom(box);
     } else if (state.toolsTab === 'params') {
       renderParams(box);
+    } else if (false) {
     } else if (state.toolsTab === 'theme') {
       renderTheme(box);
     } else if (state.toolsTab === 'about') {
@@ -1743,6 +1745,53 @@
     });
   }
 
+
+  function hostRowHtml() {
+    const cur = (state.hostOverride && state.hostOverride.host) || '';
+    const on = !!(state.hostOverride && state.hostOverride.enabled && cur);
+    const sync = !state.hostOverride || state.hostOverride.sync_sni !== false;
+    return '<div class="s-row" style="gap:10px"><span class="s-ic" style="background:#ff9500">⚡</span>' +
+      '<b style="flex:none">' + (on ? '自定义 Host' : '普通模式') + '</b>' +
+      '<button id="hostSwitch" style="width:52px;height:30px;border:none;border-radius:15px;background:' + (on ? '#2f6bff' : '#c7cbd1') + ';position:relative;cursor:pointer;flex:none">' +
+      '<span style="position:absolute;top:3px;' + (on ? 'right:3px' : 'left:3px') + ';width:24px;height:24px;border-radius:50%;background:#fff"></span></button>' +
+      '<button id="hostPill" style="flex:1;min-width:0;border:1px solid #e58bb1;background:rgba(229,139,177,.12);color:#d6336c;border-radius:20px;padding:8px 12px;font-weight:700;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Host: ' + esc(cur || '未设置') + ' ⚙</button></div>' +
+      '<div id="hostEdit" style="display:none;padding:4px 16px 14px">' +
+      '<div class="field"><label class="field-label">自定义 Host</label>' +
+      '<input class="input" id="hostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
+      '<label class="row gap-10" style="align-items:center;margin:10px 0"><input type="checkbox" id="hostSyncSni"' + (sync ? ' checked' : '') + '> 同步 TLS SNI</label>' +
+      '<div class="row gap-10"><button class="btn primary sm" id="hostApply">保存</button></div></div>';
+  }
+
+  function bindHostRow() {
+    const sw = el('hostSwitch'); if (!sw) return;
+    if (!state.hostLoaded) {
+      state.hostLoaded = true;
+      api('/api/host-override').then((d) => { state.hostOverride = d; if (state.tab === 'home') render(); }).catch(() => {});
+    }
+    const cur = (state.hostOverride && state.hostOverride.host) || '';
+    const on = !!(state.hostOverride && state.hostOverride.enabled && cur);
+    sw.addEventListener('click', async () => {
+      if (!cur) { el('hostEdit').style.display = 'block'; toast('先填 Host'); return; }
+      try {
+        state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify({ host: cur, enabled: !on, sync_sni: !state.hostOverride || state.hostOverride.sync_sni !== false }) });
+        toast(on ? '已恢复普通模式，内核重启中' : '自定义 Host 已启用，内核重启中');
+      } catch (e) { toast(e.message); }
+      render();
+    });
+    el('hostPill').addEventListener('click', () => {
+      const e = el('hostEdit');
+      e.style.display = e.style.display === 'none' ? 'block' : 'none';
+    });
+    el('hostApply').addEventListener('click', async () => {
+      const v = el('hostInput').value.trim();
+      try {
+        state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify({ host: v, enabled: !!v, sync_sni: el('hostSyncSni').checked }) });
+        toast(v ? 'Host 已设为 ' + v + '，内核重启中' : '已清空，内核重启中');
+      } catch (e) { toast(e.message); }
+      render();
+    });
+  }
+
   function renderParams(box) {
     const ov = state.overview || {};
     const cfg = ov.configs || {};
@@ -1760,10 +1809,6 @@
     let html = '<section class="card"><div class="card-head" id="paramsToggle" style="cursor:pointer"><h2 class="card-title">运行参数</h2><span class="acc-caret">' + (state.paramsOpen === false ? '▸' : '▾') + '</span></div>' + (state.paramsOpen === false ? '' : '<div class="tool-list">');
     rows.forEach((r) => {
       html += '<div class="tool-row"' + (r[2] ? ' data-cfg="' + r[2] + '" style="cursor:pointer"' : '') + '><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + (r[2] ? ' ›' : '') + '</span></div>';
-    });
-    rows.forEach((r) => {
-      html += '<div class="tool-row"><span class="k">' + esc(r[0]) + '</span>' +
-        '<span class="v" style="word-break:break-all;text-align:right">' + esc(r[1]) + '</span></div>';
     });
     html += (state.paramsOpen === false ? '' : '</div><div class="card-note">点每行可修改，保存后自动重启内核。</div>') + '</section>';
     box.innerHTML = html;
@@ -1876,6 +1921,21 @@
       '<div class="card-note">「本次查询的流量」为与上一次查询的差值，「首次查询流量」为与首次查询（或点「重置」后）的差值；运营商接口有几分钟延迟，手动查询即可。</div>' +
       '</section>';
 
+    html += '<section class="card"><div class="card-head" id="ucOnlineToggle" style="cursor:pointer"><h2 class="card-title">在线获取 Cookie</h2>' +
+      '<span class="pill ' + (d.has_cookie ? 'green' : '') + '">' + (d.has_cookie ? '已登录' : '未登录') + '</span><span class="acc-caret">' + (state.ucOnlineOpen ? '▾' : '▸') + '</span></div>' +
+      (state.ucOnlineOpen ? '' : '<div style="display:none">') +
+      '<div class="card-note">填写联通手机号与短信验证码，由 <b>get-cookie.mxzu.net</b> 代为完成联通登录并返回 Cookie（仅在本机使用，手机号与验证码会发送给该第三方服务）。验证码在「中国联通」App 的登录页获取；AppID 点「生成」自动取。</div>' +
+      '<div class="field"><label class="field-label">手机号</label>' +
+      '<input class="input" id="ucOnlineMobile" inputmode="numeric" maxlength="11" placeholder="11 位联通手机号" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label">验证码</label>' +
+      '<input class="input" id="ucOnlineCode" inputmode="numeric" maxlength="8" placeholder="联通 App 获取的短信验证码" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label">AppID</label>' +
+      '<div class="uc-appid-row"><input class="input" id="ucOnlineAppId" placeholder="点右侧生成" autocomplete="off">' +
+      '<button class="btn sm" id="ucGenAppId">生成</button></div></div>' +
+      '<div class="row gap-10"><button class="btn primary" id="ucOnlineLogin">登录并查询</button></div>' +
+      '</section>' + (state.ucOnlineOpen ? '' : '</div>');
+
+
     html += '<section class="card"><div class="card-head" id="ucCredToggle" style="cursor:pointer"><h2 class="card-title">查询凭据</h2>' +
       '<span class="pill ' + (d.configured ? 'green' : '') + '">' + (d.configured ? '已配置' : '未配置') + '</span><span class="acc-caret">' + (state.ucCredOpen ? '▾' : '▸') + '</span></div>' +
       (state.ucCredOpen ? '' : '<div style="display:none">') +
@@ -1892,10 +1952,47 @@
       '<button id="ucFab" title="悬浮窗设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:#2f6bff;color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(47,107,255,.45);z-index:60;cursor:pointer">⚙</button></div>';
     box.innerHTML = html;
 
+    const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
     const ct = el('ucCredToggle'); if (ct) ct.addEventListener('click', () => { state.ucCredOpen = !state.ucCredOpen; render(); });
     const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('联通流量悬浮窗', overlayCardHtml()); bindOverlayControls(); });
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
+    if (genBtn) genBtn.addEventListener('click', async () => {
+      genBtn.disabled = true;
+      genBtn.textContent = '获取中…';
+      try {
+        const res = await api('/api/unicom/online/appid', { method: 'POST' });
+        const inp = el('ucOnlineAppId');
+        if (inp) inp.value = (res && res.appid) || '';
+        toast('已生成 AppID');
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        genBtn.disabled = false;
+        genBtn.textContent = '生成';
+      }
+    });
+    const onlineBtn = el('ucOnlineLogin');
+    if (onlineBtn) onlineBtn.addEventListener('click', async () => {
+      const mobile = ((el('ucOnlineMobile') || {}).value || '').trim();
+      const code = ((el('ucOnlineCode') || {}).value || '').trim();
+      const appid = ((el('ucOnlineAppId') || {}).value || '').trim();
+      if (!mobile || !code || !appid) { toast('请填写手机号、验证码，并先生成 AppID'); return; }
+      onlineBtn.disabled = true;
+      onlineBtn.textContent = '登录中…';
+      try {
+        state.unicom = await api('/api/unicom/online/login', {
+          method: 'POST',
+          body: JSON.stringify({ mobile: mobile, code: code, appid: appid }),
+        });
+        toast('登录成功，正在查询');
+        await runUnicomQuery(onlineBtn);
+      } catch (e) {
+        toast(e.message);
+        onlineBtn.disabled = false;
+        onlineBtn.textContent = '登录并查询';
+      }
+    });
     const resetBtn = el('ucReset');
     if (resetBtn) resetBtn.addEventListener('click', async () => {
       if (!confirm('重置后「本次 / 首次查询的流量」基准会清空，确定吗？')) return;
