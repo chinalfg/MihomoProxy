@@ -284,6 +284,47 @@ func TestPresetUpgradeReplacesCachedCore(t *testing.T) {
 	}
 }
 
+func TestPresetRuntimeLibs(t *testing.T) {
+	lib := append(fakeELF(183), make([]byte, 4096)...)
+	copy(lib[128:], []byte("LIBCXX_SHARED_MARKER"))
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	if _, err := w.Write(lib); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := gz.Bytes()
+	withPreset(t, nil, func(name string) (io.ReadCloser, error) {
+		if name != runtimeLibPreset {
+			return nil, os.ErrNotExist
+		}
+		return testPresetFile{bytes.NewReader(data)}, nil
+	})
+	dir := t.TempDir()
+	s := &appState{coresDir: filepath.Join(dir, "cores")}
+	if err := s.materializeRuntimeLibs("preset-test"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.coresDir, "preset-test", "libc++_shared.so"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte("LIBCXX_SHARED_MARKER")) {
+		t.Fatal("runtime library not unpacked")
+	}
+	entries, err := os.ReadDir(filepath.Join(s.coresDir, "preset-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp: %s", e.Name())
+		}
+	}
+}
+
 // testPresetFile is a readable, seekable, closable in-memory file.
 type testPresetFile struct{ *bytes.Reader }
 

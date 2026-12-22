@@ -103,6 +103,54 @@ func presetUnpackedSize(name string) int64 {
 	return int64(binary.LittleEndian.Uint32(tail))
 }
 
+// runtimeLibPreset is the NDK C++ shared runtime needed by Rust cores linked
+// against BoringSSL. Android's linker64 loads external cores outside the app
+// namespace, so the library must sit next to the core and be reachable through
+// LD_LIBRARY_PATH.
+const runtimeLibPreset = "preset/libcxx-shared.gz"
+
+// materializeRuntimeLibs unpacks libc++_shared.so into the core directory.
+func (s *appState) materializeRuntimeLibs(id string) error {
+	dir := filepath.Join(s.coresDir, id)
+	target := filepath.Join(dir, "libc++_shared.so")
+	if st, err := os.Stat(target); err == nil && st.Size() > 512 {
+		return nil
+	}
+	src, err := openPresetFile(runtimeLibPreset)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "libcxx-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	n, copyErr := io.Copy(tmp, io.LimitReader(gz, maxCoreSize+1))
+	closeErr := tmp.Close()
+	if copyErr != nil || closeErr != nil || n <= 512 {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("解压 C++ 运行库失败: %v %v", copyErr, closeErr)
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 // presetStampPath stores the SHA-256 of the bundled gzip that produced the
 // currently unpacked core, so an app upgrade replaces the cached binary.
 func (s *appState) presetStampPath(id string) string {
@@ -218,6 +266,9 @@ func (s *appState) materializePreset(id string) error {
 		s.appendLog("info", "[app] 预置内核已升级: "+p.Name+" ("+version+")")
 	} else {
 		s.appendLog("info", "[app] 解压预置内核: "+p.Name)
+	}
+	if err := s.materializeRuntimeLibs(id); err != nil {
+		s.appendLog("warn", "[app] C++ 运行库准备失败: "+err.Error())
 	}
 	return nil
 }

@@ -707,6 +707,11 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 			return fmt.Errorf("准备内置内核失败: %w", err)
 		}
 	}
+	// Rust/C++ cores need libc++_shared.so beside the binary when launched via
+	// /system/bin/linker64.
+	if err := s.materializeRuntimeLibs(entry.ID); err != nil {
+		s.appendLog("warn", "[app] C++ 运行库准备失败: "+err.Error())
+	}
 	bin := filepath.Join(s.coresDir, entry.ID, "core")
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("内核文件不存在: %s", entry.Name)
@@ -813,6 +818,24 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 	}
 	cmd := exec.Command(path, args...)
 	cmd.ExtraFiles = files
+	if strategy == "linker64" {
+		// /system/bin/linker64 resolves DT_NEEDED outside the app namespace;
+		// point it at the core directory where libc++_shared.so is unpacked.
+		libDir := filepath.Dir(bin)
+		env := os.Environ()
+		merged := false
+		for i, kv := range env {
+			if strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+				env[i] = "LD_LIBRARY_PATH=" + libDir + string(os.PathListSeparator) + strings.TrimPrefix(kv, "LD_LIBRARY_PATH=")
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			env = append(env, "LD_LIBRARY_PATH="+libDir)
+		}
+		cmd.Env = env
+	}
 	last := &lastLineBox{}
 	cmd.Stdout = &coreLogWriter{s: s, level: "info", last: last}
 	cmd.Stderr = &coreLogWriter{s: s, level: "error", last: last}

@@ -338,6 +338,33 @@
     'res-icons': ['图标集', '给代理节点匹配图标'],
   };
 
+  // 顶部副标题跟随当前选中的内核变化，不再固定写死为 alpha-smart。
+  function coreStatusText(ov) {
+    ov = ov || {};
+    const core = ov.core || {};
+    const raw = String(ov.version || '').trim();
+    let name = core.builtin ? 'alpha-smart 内核'
+      : core.name ? String(core.name)
+      : (core.id && core.id !== 'builtin' ? '外部内核' : 'alpha-smart 内核');
+    if (/Clash RS/i.test(name)) name = 'Clash RS';
+    let ver = raw.replace(/^alpha-smart-/, '').replace(/^(clash-rs|Mihomo Meta|mihomo)\s+/i, '').trim();
+    return ver && ver !== '—' ? name + ' ' + ver : name;
+  }
+
+  function headerSubText() {
+    if (state.subpage) return null;
+    const coreText = coreStatusText(state.overview);
+    return state.tab === 'home' ? '内核运行状态 · ' + coreText
+      : state.tab === 'substore' ? 'Sub-Store 订阅管理'
+      : coreText;
+  }
+
+  function updateHeaderSub() {
+    const sub = headerSubText();
+    const p = document.querySelector('#pageHead .page-sub');
+    if (sub !== null && p && p.textContent !== sub) p.textContent = sub;
+  }
+
   function renderHeader() {
     if (state.subpage) {
       const sub = SUBPAGES[state.subpage] || ['', ''];
@@ -352,11 +379,7 @@
       return;
     }
     const titles = { home: '主页', proxies: '代理', profiles: '配置', tools: '工具', substore: 'Sub-Store', unicom: '流量监控' };
-    const ov = state.overview || {};
-    const ver = 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '');
-    const sub = state.tab === 'home' ? '内核运行状态 · ' + ver
-      : state.tab === 'substore' ? 'Sub-Store 订阅管理'
-      : ver;
+    const sub = headerSubText() || '';
     let actions = '';
     if (state.tab === 'home') {
       actions += '<button class="round-btn" id="homeBurger" title="更多功能" style="font-size:16px">☰</button>';
@@ -662,6 +685,7 @@
       const ov = await api('/api/overview');
       updateSpeeds(ov);
       state.overview = ov;
+      updateHeaderSub();
       if (!state.memLoaded) { state.memLoaded = true; api('/api/memory-mode').then((ms) => { state.memMode = ms && ms.mode ? ms.mode : null; if (state.tab === 'home') render(); }).catch(() => {}); }
       if (state.tab === 'home') {
         updateHome();
@@ -2627,12 +2651,21 @@
       const id = corePick.dataset.corePick;
       const cur = (state.cores && state.cores.current) || 'builtin';
       if (id === cur || corePick.disabled || state.coreSwitching) return;
+      const prevOverview = state.overview;
       state.coreSwitching = true;
-      // 乐观更新选中态，后端重启内核在后台执行，页面立即响应。
+      // 乐观更新选中态与顶部内核状态，后端重启内核在后台执行，页面立即响应。
       if (state.cores) {
         state.cores = Object.assign({}, state.cores, { current: id });
         renderCoreModal();
       }
+      const picked = ((state.cores && state.cores.cores) || []).find((c) => c.id === id);
+      state.overview = Object.assign({}, state.overview, {
+        core: id === 'builtin'
+          ? { id: 'builtin', name: '内置内核', builtin: true }
+          : { id: id, name: (picked && picked.name) || '外部内核', builtin: false },
+        version: ''
+      });
+      updateHeaderSub();
       try {
         const res = await api('/api/cores/current', { method: 'PUT', body: JSON.stringify({ id: id }) });
         toast(res && res.restarting ? '已切换内核，正在重启…' : '已切换内核');
@@ -2644,6 +2677,8 @@
           state.cores = Object.assign({}, state.cores, { current: cur });
           renderCoreModal();
         }
+        state.overview = prevOverview;
+        updateHeaderSub();
         state.coreSwitching = false;
       }
       return;
