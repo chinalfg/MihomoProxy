@@ -35,6 +35,12 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            res.srcDir(layout.buildDirectory.dir("generated/launcherIcon/res"))
+        }
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -49,7 +55,7 @@ dependencies {
 // 启动图标以 base64 文本存仓库，构建前解码为 PNG（推送通道不支持二进制）
 val decodeLauncherIcon = tasks.register("decodeLauncherIcon") {
     val src = file("ic_launcher.png.b64")
-    val dst = file("src/main/res/drawable-nodpi/ic_launcher.png")
+    val dst = layout.buildDirectory.file("generated/launcherIcon/res/drawable-nodpi/ic_launcher.png").get().asFile
     inputs.file(src)
     outputs.file(dst)
     doLast {
