@@ -32,7 +32,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed web seed.yaml
+//go:embed web seed.yaml preset
 var embedded embed.FS
 
 const (
@@ -75,6 +75,7 @@ type appState struct {
 	coresDir     string
 	coreIndex    string
 	cores        []coreEntry
+	presetMu     sync.Mutex
 	webFS        fs.FS
 	meta         map[string]map[string]any
 	profileState map[string]any
@@ -141,6 +142,7 @@ func Init(dataDir string) error {
 
 	st.loadState()
 	st.initCores()
+	go st.warmPresets()
 	applyMemoryProfile(st.memoryMode())
 	st.startMemoryJanitor()
 	initResources(st.configDir)

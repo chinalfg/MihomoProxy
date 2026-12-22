@@ -46,6 +46,7 @@ type coreEntry struct {
 	Version    string `json:"version"`
 	Size       int64  `json:"size"`
 	ImportedAt string `json:"imported_at"`
+	Preset     bool   `json:"preset,omitempty"`
 }
 
 // extCoreState tracks the optional external core child process. All fields are
@@ -65,17 +66,21 @@ func (s *appState) initCores() {
 		return
 	}
 	_ = os.MkdirAll(s.coresDir, 0o700)
-	raw, err := os.ReadFile(s.coreIndex)
-	if err != nil {
-		return
-	}
 	var list []coreEntry
-	if json.Unmarshal(raw, &list) != nil {
-		return
+	if raw, err := os.ReadFile(s.coreIndex); err == nil {
+		_ = json.Unmarshal(raw, &list)
 	}
-	valid := make([]coreEntry, 0, len(list))
+	valid := make([]coreEntry, 0, len(list)+len(corePresets))
+	// Bundled cores come first, then user-imported ones. They are always
+	// present in the list, whether or not their binary was unpacked yet.
+	for _, p := range corePresets {
+		valid = append(valid, s.presetCoreEntry(p))
+	}
 	for _, e := range list {
-		if e.ID == "" || e.ID == coreBuiltin {
+		if e.ID == "" || e.ID == coreBuiltin || e.Preset {
+			continue
+		}
+		if _, ok := findPreset(e.ID); ok {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(s.coresDir, e.ID, "core")); err == nil {
@@ -90,7 +95,13 @@ func (s *appState) saveCoresLocked() {
 	if s.coresDir == "" || s.coreIndex == "" {
 		return
 	}
-	raw, err := json.MarshalIndent(s.cores, "", "  ")
+	persisted := make([]coreEntry, 0, len(s.cores))
+	for _, e := range s.cores {
+		if !e.Preset {
+			persisted = append(persisted, e)
+		}
+	}
+	raw, err := json.MarshalIndent(persisted, "", "  ")
 	if err == nil {
 		_ = os.WriteFile(s.coreIndex, raw, 0o600)
 	}
@@ -343,6 +354,11 @@ func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id s
 	if idx < 0 {
 		s.mu.Unlock()
 		writeErr(w, 404, "内核不存在")
+		return
+	}
+	if s.cores[idx].Preset {
+		s.mu.Unlock()
+		writeErr(w, 400, "内置内核不可删除，可在列表中直接切换")
 		return
 	}
 	s.cores = append(s.cores[:idx], s.cores[idx+1:]...)
@@ -683,6 +699,11 @@ func (w *coreLogWriter) Write(p []byte) (int, error) {
 // startExternalCore launches the imported core as a child process and hands it
 // the VPN TUN fd. Callers must hold appState.coreMu.
 func (s *appState) startExternalCore(fd int, entry coreEntry) error {
+	if entry.Preset {
+		if err := s.materializePreset(entry.ID); err != nil {
+			return fmt.Errorf("准备内置内核失败: %w", err)
+		}
+	}
 	bin := filepath.Join(s.coresDir, entry.ID, "core")
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("内核文件不存在: %s", entry.Name)
