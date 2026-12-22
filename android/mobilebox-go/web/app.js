@@ -269,7 +269,7 @@
         '</section>' +
 
         '<section class="card traffic-card">' +
-          '<div class="traffic-top"><h3>实时流量</h3><span class="conn-pill">连接 <span id="tileConns">0</span></span></div>' +
+          '<div class="traffic-top"><h3>实时流量</h3><button class="conn-pill" id="connToggle" title="实时会话">连接 <span id="tileConns">0</span> ' + (acc.conns ? '▾' : '▸') + '</button></div>' +
           '<div class="traffic-speeds">' +
             '<span class="sp-down"><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></span>' +
             '<span class="sp-up"><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></span>' +
@@ -280,6 +280,12 @@
             '<span>下载 <span id="tileDownTotal">0 B</span></span>' +
             '<span>上传 <span id="tileUpTotal">0 B</span></span>' +
           '</div>' +
+          (acc.conns ?
+            '<div class="traffic-conns">' +
+              '<div class="card-note" id="sessionNote">当前配置：—</div>' +
+              '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
+              '<div class="acc-actions"><button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>' +
+            '</div>' : '') +
         '</section>' +
 
         '<section class="card mode-card">' +
@@ -316,15 +322,6 @@
               '</div>' : '') +
           '</section>' +
 
-          '<section class="acc-item' + (acc.conns ? ' open' : '') + '">' +
-            accHead('⇄', '实时会话', '<span id="tileConns2">0</span> 个连接', acc.conns, 'home-conns') +
-            (acc.conns ?
-              '<div class="acc-body">' +
-                '<div class="card-note" id="sessionNote">当前配置：—</div>' +
-                '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
-                '<div class="acc-actions"><button class="btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>' +
-              '</div>' : '') +
-          '</section>' +
         '</div>' +
 
         '<section class="card log-card">' +
@@ -1883,6 +1880,17 @@
     if (modeBtn) { setMode(modeBtn.dataset.mode); return; }
 
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
+
+    if (target.closest('#connToggle')) {
+      state.homeAcc.conns = !state.homeAcc.conns;
+      state.homeConnsOpen = !!state.homeAcc.conns;
+      try {
+        localStorage.setItem('mihomo-home-acc', JSON.stringify(state.homeAcc));
+        localStorage.setItem('mihomo-home-conns-open', state.homeConnsOpen ? '1' : '0');
+      } catch (e) { /* ignore */ }
+      render();
+      return;
+    }
 
     if (target.closest('#homeConnsAll')) {
       state.homeConnsAll = !state.homeConnsAll;

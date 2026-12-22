@@ -999,3 +999,7 @@ body { background: var(--bg); }
 .tabbar .tab-item { border-radius: 20px; padding: 7px 0 5px; font-size: 11.5px; }
 .tabbar .tab-item svg { width: 19px; height: 19px; }
 .substore-frame { height: calc(100dvh - 150px); border-radius: 18px; }
+
+.conn-pill { border: none; cursor: pointer; font-family: inherit; }
+.conn-pill:active { transform: scale(.96); }
+.traffic-conns { margin-top: 11px; border-top: 1px solid var(--line); padding-top: 4px; }
