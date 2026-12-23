@@ -1,6 +1,6 @@
 # Mihomo Proxy
 
-Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置内核 **Dance RS+Smart+钉钉直连**（基于 [chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.16），通过 `VpnService` 接管整机 TCP/UDP 流量，无需 root。
+Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置内核 **Dance RS+Smart+钉钉直连**（基于 [chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.17），通过 `VpnService` 接管整机 TCP/UDP 流量，无需 root。
 
 界面为移动端风格：深紫渐变首页大卡（当前节点、实时速度与曲线、电源开关）、代理模式分段开关、折叠卡片、底部四页签（首页 / 代理 / 订阅 / 设置），支持深色模式与主题定制。
 
@@ -9,6 +9,7 @@ Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置�
 - **内置 Sub-Store**：首页快捷入口「Sub-Store」直接打开应用内嵌的 Sub-Store 订阅管理页，不用跳出 App 就能整理、转换和分享订阅。
 - **流量监控**：内置中国联通套餐流量查询与可拖动**流量悬浮窗**，随时查看已用通用 / 定向流量，不用切到联通 App。
 - **轻量 Smart + 钉钉直连**：预置内核支持按延迟、抖动与成功率自动选点，失败退避并换点重试；HTTP 出站支持 `With-At` 钉钉直连，TUN 启用 RFC 9438 CUBIC 拥塞控制。
+- **精确分流与 UDP 代理**：内置 GeoLite2-Country 数据库，按国家码精确匹配 GEOIP 规则；UDP 可经 SOCKS5、Shadowsocks、VLESS、WireGuard 出站中继。
 - **单内核、可导入**：预置内核打包在 APK 内，首次使用自动解压，无需联网；也可导入 Clash / Mihomo 兼容的 arm64 内核，在内核管理里切换、删除。
 
 ## 下载
@@ -17,7 +18,7 @@ Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置�
 
 | 文件 | 说明 |
 |---|---|
-| `MihomoProxy-0.5.30-b76-android-arm64.apk` | Android arm64-v8a 完整 VPN 版（Android 8.0+），签名与正式版一致，可直接覆盖安装 |
+| `MihomoProxy-0.5.31-b77-android-arm64.apk` | Android arm64-v8a 完整 VPN 版（Android 8.0+），签名与正式版一致，可直接覆盖安装 |
 
 ## 功能
 
