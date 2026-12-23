@@ -464,3 +464,11 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 .bb-param-ic svg { width: 15px; height: 15px; }
 .bb-param-name { flex: 1; font-size: 13.5px; font-weight: 600; }
 .bb-param-val { font-size: 12.5px; color: var(--muted); font-family: var(--mono); margin-left: auto; }
+
+/* clickable mini tile */
+.bb-clickable { cursor: pointer; transition: transform var(--tr), background var(--tr); }
+.bb-clickable:active { transform: scale(.985); }
+.bb-clickable .bb-chev { font-size: 15px; }
+
+/* 首页页头显示包名 */
+.page-title.bb-pkg { font-size: 21px; font-family: var(--font); letter-spacing: -.1px; }

@@ -391,7 +391,8 @@
         '</div>';
       return;
     }
-    const titles = { home: '首页', proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
+    const APP_PACKAGE = 'com.mihomobox.app';
+    const titles = { home: APP_PACKAGE, proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
@@ -403,7 +404,7 @@
       actions += '<button class="round-btn" data-head="theme" title="切换深浅色">' + svg('moon') + '</button>';
     }
     $('#pageHead').innerHTML =
-      '<div class="bb-title-wrap"><h1 class="page-title">' + (titles[state.tab] || '首页') + '</h1>' +
+      '<div class="bb-title-wrap"><h1 class="page-title' + (state.tab === 'home' ? ' bb-pkg' : '') + '">' + (titles[state.tab] || APP_PACKAGE) + '</h1>' +
       (state.tab === 'home' ? '<span class="bb-badge">PRE</span>' : '') + '</div>' +
       '<div class="head-actions">' + actions + '</div>';
   }
@@ -561,8 +562,9 @@
           '<div class="bb-big" id="tileMem">' + esc(mem) + '</div>' +
           '<div class="bb-sub">CPU <span id="tileCpu">—</span> · PID <span id="tilePid">—</span></div>' +
         '</section>' +
-        '<section class="bb-card bb-mini">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">活跃连接</span></div>' +
+        '<section class="bb-card bb-mini bb-clickable" id="activeConnsCard" role="button">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">活跃连接</span>' +
+            '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
           '<div class="bb-big" id="tileConns">0</div>' +
           '<div class="bb-sub bb-ellipsis" id="heroNodeLine">—</div>' +
         '</section>' +
@@ -582,36 +584,6 @@
 
       '<div class="bb-sec-title">快捷入口</div>' +
       '<div class="bb-shortcuts">' + shortcuts.map(shortcutBtn).join('') + '</div>' +
-
-      '<section class="bb-card bb-acc">' +
-        '<div class="bb-row-btn" id="connToggle" role="button">' +
-          '<span class="bb-row-ic">' + svg('proxy') + '</span>' +
-          '<span class="bb-row-main"><span class="bb-row-name">实时会话</span><span class="bb-row-desc">累计流量 <span id="tileTotal">0 B</span></span></span>' +
-          '<span class="bb-row-val" id="tileConns2">0</span>' +
-          '<span class="bb-chev">' + (acc.conns ? '▾' : '›') + '</span>' +
-        '</div>' +
-        (acc.conns ?
-          '<div class="bb-acc-body"><div class="bb-note" id="sessionNote">当前配置：—</div>' +
-          '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
-          '<div class="bb-btn-row"><button class="bb-pill-btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div></div>' : '') +
-      '</section>' +
-
-      '<section class="bb-card bb-acc">' +
-        '<div class="bb-row-btn" id="homeLogToggle" role="button">' +
-          '<span class="bb-row-ic">' + svg('rules') + '</span>' +
-          '<span class="bb-row-main"><span class="bb-row-name">内核日志</span><span class="bb-row-desc">mihomo 输出</span></span>' +
-          '<span class="bb-chev">' + (state.homeLogOpen === false ? '›' : '▾') + '</span>' +
-        '</div>' +
-        (state.homeLogOpen === false ? '' :
-          '<div class="bb-acc-body bb-log-body">' +
-            '<div class="log-head"><span></span><span class="log-acts">' +
-              '<button class="bb-pill-btn sm" id="homeLogCopy">复制</button>' +
-              '<button class="bb-pill-btn sm" id="homeLogPause">' + (state.homeLogPaused ? '继续' : '暂停') + '</button>' +
-              '<button class="bb-pill-btn sm" id="homeLogClear">清空</button>' +
-            '</span></div>' +
-            '<div class="home-logs" id="homeLogs"><div class="empty">暂无日志</div></div>' +
-          '</div>') +
-      '</section>' +
     '</div>';
   }
 
@@ -713,6 +685,16 @@
     set('trafficRingText', fmtBytes(total));
     $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (cfg.mode || 'rule')));
     drawSpark();
+  }
+
+  // 首页「活跃连接」卡片点击后，在底部弹层里展示实时会话列表。
+  function openConnsModal() {
+    openModal('活跃连接',
+      '<div class="bb-note" id="sessionNote">当前配置：—</div>' +
+      '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
+      '<div class="bb-btn-row"><button class="bb-pill-btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>'
+    );
+    loadHomeConns();
   }
 
   async function loadHomeConns() {
@@ -2583,7 +2565,7 @@
       } else {
         state.logs = items;
       }
-      if (state.tab === 'tools' && state.toolsTab === 'logs') renderLogs();
+      if (el('logList')) renderLogs();
       if (state.tab === 'home' && !state.homeLogPaused) renderHomeLogs();
     } catch (e) {
       // 忽略
@@ -2659,7 +2641,7 @@
       } else {
         state.logs = items;
       }
-      if (state.tab === 'tools' && state.toolsTab === 'logs') renderLogs();
+      if (el('logList')) renderLogs();
       if (state.tab === 'home' && !state.homeLogPaused) renderHomeLogs();
     } catch (e) {
       // 忽略
@@ -3220,6 +3202,8 @@
 
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
+    if (target.closest('#activeConnsCard')) { openConnsModal(); return; }
+
     if (target.closest('#connToggle')) {
       state.homeAcc.conns = !state.homeAcc.conns;
       state.homeConnsOpen = !!state.homeAcc.conns;
@@ -3233,6 +3217,8 @@
 
     if (target.closest('#homeConnsAll')) {
       state.homeConnsAll = !state.homeConnsAll;
+      const b = el('homeConnsAll');
+      if (b) b.textContent = state.homeConnsAll ? '收起' : '查看全部';
       loadHomeConns();
       return;
     }
