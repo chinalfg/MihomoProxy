@@ -86,3 +86,108 @@ func (s *appState) handleHostOverride(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 405, "Method Not Allowed")
 	}
 }
+
+
+// defaultKernelSettings is returned before the user has saved anything.
+func defaultKernelSettings() map[string]any {
+	return map[string]any{
+		"configured":        false,
+		"dns_enable":        true,
+		"dns_mode":          "fake-ip",
+		"fake_ip_range":     "198.18.0.1/16",
+		"fake_ip_range6":    "fc00::1/18",
+		"nameserver":        []any{"223.5.5.5", "119.29.29.29"},
+		"fallback":          []any{"8.8.8.8", "1.1.1.1"},
+		"fake_ip_filter":    []any{},
+		"respect_rules":     false,
+		"nameserver_policy": map[string]any{},
+		"sniffer_enable":    false,
+		"sniffer_override":  false,
+		"sniff_http":        true,
+		"sniff_tls":         true,
+		"sniff_quic":        false,
+	}
+}
+
+func (s *appState) kernelSettings() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, _ := s.profileState["kernel_settings"].(map[string]any)
+	return m
+}
+
+// handleKernelSettings serves GET/PUT /api/kernel-settings: app-level DNS and
+// sniffer overrides applied on top of the active profile at core start.
+func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		out := defaultKernelSettings()
+		if saved := s.kernelSettings(); saved != nil {
+			for k, v := range saved {
+				out[k] = v
+			}
+		}
+		writeJSON(w, 200, out)
+	case http.MethodPut:
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		if body == nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		if reset, _ := body["reset"].(bool); reset {
+			s.mu.Lock()
+			delete(s.profileState, "kernel_settings")
+			s.saveState()
+			s.mu.Unlock()
+			restarted := s.triggerRestart()
+			s.appendLog("info", "[app] kernel settings reset")
+			writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
+			return
+		}
+		body["configured"] = true
+		// 规范化 URL / 域名策略等字段，避免前端传空值破坏配置。
+		for _, key := range []string{"nameserver", "fallback", "fake_ip_filter"} {
+			if v, ok := body[key]; ok {
+				body[key] = cleanStringList(v)
+			}
+		}
+		if mode, _ := body["dns_mode"].(string); mode != "fake-ip" && mode != "redir-host" {
+			body["dns_mode"] = "fake-ip"
+		}
+		s.mu.Lock()
+		if s.profileState == nil {
+			s.profileState = map[string]any{}
+		}
+		s.profileState["kernel_settings"] = body
+		s.saveState()
+		s.mu.Unlock()
+		restarted := s.triggerRestart()
+		s.appendLog("info", "[app] kernel settings updated (dns/sniffer)")
+		writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
+	default:
+		writeErr(w, 405, "Method Not Allowed")
+	}
+}
+
+func cleanStringList(v any) []any {
+	arr, ok := v.([]any)
+	if !ok {
+		return []any{}
+	}
+	out := make([]any, 0, len(arr))
+	for _, item := range arr {
+		str, ok := item.(string)
+		if !ok {
+			continue
+		}
+		str = strings.TrimSpace(str)
+		if str != "" {
+			out = append(out, str)
+		}
+	}
+	return out
+}

@@ -69,3 +69,50 @@ func TestHandleTunStack(t *testing.T) {
 		t.Fatalf("tunStack() = %s, want mips", got)
 	}
 }
+
+func TestPatchConfigKernelSettings(t *testing.T) {
+	raw := []byte("mixed-port: 7890\ndns:\n  enable: true\n  enhanced-mode: fake-ip\n")
+	ks := map[string]any{
+		"configured":        true,
+		"dns_enable":        true,
+		"dns_mode":          "redir-host",
+		"fake_ip_range":     "198.18.0.1/16",
+		"fake_ip_range6":    "fc00::1/18",
+		"nameserver":        []any{"https://dns.example/dns-query"},
+		"fallback":          []any{"1.1.1.1"},
+		"respect_rules":     true,
+		"nameserver_policy": map[string]any{"+.example.com": []any{"1.1.1.1"}},
+		"sniffer_enable":    true,
+		"sniffer_override":  true,
+		"sniff_tls":         true,
+		"sniff_http":        true,
+	}
+	out, err := patchConfigWith(raw, 3, "gvisor", patchOptions{kernel: ks})
+	if err != nil {
+		t.Fatalf("patchConfigWith: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	dns, _ := doc["dns"].(map[string]any)
+	if dns["enhanced-mode"] != "redir-host" {
+		t.Fatalf("enhanced-mode = %v", dns["enhanced-mode"])
+	}
+	if _, ok := dns["fake-ip"]; ok {
+		t.Fatalf("fake-ip key should be removed when mode changes: %v", dns["fake-ip"])
+	}
+	if dns["respect-rules"] != true {
+		t.Fatalf("respect-rules = %v", dns["respect-rules"])
+	}
+	if _, ok := dns["nameserver-policy"]; !ok {
+		t.Fatalf("nameserver-policy missing")
+	}
+	sniffer, _ := doc["sniffer"].(map[string]any)
+	if sniffer["enable"] != true || sniffer["override-destination"] != true {
+		t.Fatalf("sniffer = %v", sniffer)
+	}
+	if _, ok := sniffer["sniff"]; !ok {
+		t.Fatalf("sniffer ports missing")
+	}
+}

@@ -95,6 +95,7 @@
     iconCache: {},
     menu: null,
     tunStack: null,
+    kernelSettings: null,
     memMode: null,
     cores: null,
     unicom: null,
@@ -1014,8 +1015,10 @@
         const node = queue.shift();
         let delay = 0;
         try {
+          let timeoutMs = 3000;
+          try { timeoutMs = Number(localStorage.getItem('mihomo-delay-timeout')) || 3000; } catch (e) {}
           const url = '/api/mihomo/proxies/' + encodeURIComponent(node) +
-            '/delay?timeout=3000&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
+            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
           const out = await api(url);
           delay = out && out.delay ? out.delay : 0;
         } catch (e) {
@@ -1797,9 +1800,18 @@
         (open ? '<div class="acc-body mk-set-body" id="toolsBody"></div>' : '');
     };
     const byId = (id) => TOOL_SECTIONS.find((t) => t.id === id);
+    const krow = (id, name, desc) => {
+      const open = state.toolsTab === id;
+      return '<div class="mk-set-row" data-acc="tools-' + id + '" role="button"><span class="mk-set-main">' +
+        '<span class="mk-set-name">' + name + '</span><span class="mk-set-desc">' + desc + '</span></span>' +
+        '<span class="mk-chev2">' + (open ? '▾' : '›') + '</span></div>' +
+        (open ? '<div class="acc-body mk-set-body" id="toolsBody"></div>' : '');
+    };
     el('view').innerHTML =
       '<div class="mk-sec">网络</div><div class="mk-set-group">' +
-        
+        krow('params', '运行参数', '端口、局域网、IPv6、日志与 TUN 栈') +
+        krow('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略') +
+        krow('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名') +
         '<div class="mk-set-row" data-acc="tools-extra" role="button"><span class="mk-set-main">' +
           '<span class="mk-set-name">流量与 Host</span><span class="mk-set-desc">通用流量、Host 自定义、内存优化</span></span>' +
           '<span class="mk-chev2">' + (state.toolsTab === 'extra' ? '▾' : '›') + '</span></div>' +
@@ -1817,6 +1829,10 @@
     if (state.toolsTab === 'extra') {
       box.innerHTML = quotaHostMemHtml();
       bindHostRow(); updateQuota();
+      return;
+    }
+    if (state.toolsTab === 'dns' || state.toolsTab === 'sniffer') {
+      renderKernelPanel(box, state.toolsTab);
       return;
     }
     if (state.toolsTab === 'more') {
@@ -1951,21 +1967,147 @@
     const cfg = ov.configs || {};
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
     const rows = [
-      ['混合端口', cfg['mixed-port'] != null ? cfg['mixed-port'] : '—', 'mixed-port'],
-      ['SOCKS 端口', cfg['socks-port'] != null ? cfg['socks-port'] : '—', 'socks-port'],
-      ['HTTP 端口', cfg['port'] != null ? cfg['port'] : '—', 'port'],
-      ['允许局域网', cfg['allow-lan'] ? '开启' : '关闭', 'allow-lan'],
-      ['IPv6', cfg['ipv6'] ? '开启' : '关闭', 'ipv6'],
-      ['日志等级', cfg['log-level'] || '—', 'log-level'],
-      ['TUN 模式', tun.enable ? '开启' : '关闭', ''],
-      ['TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—'), 'tun-stack'],
+      ['⇄', '#007aff', '混合端口', cfg['mixed-port'] != null ? cfg['mixed-port'] : '—', 'mixed-port'],
+      ['⇄', '#5856d6', 'SOCKS 端口', cfg['socks-port'] != null ? cfg['socks-port'] : '—', 'socks-port'],
+      ['⇄', '#34c759', 'HTTP 端口', cfg['port'] != null ? cfg['port'] : '—', 'port'],
+      ['⌂', '#ff9500', '允许局域网', cfg['allow-lan'] ? '开启' : '关闭', 'allow-lan'],
+      ['⁶', '#5ac8fa', 'IPv6', cfg['ipv6'] ? '开启' : '关闭', 'ipv6'],
+      ['≡', '#8e8e93', '日志等级', cfg['log-level'] || '—', 'log-level'],
+      ['▣', '#af52de', 'TUN 模式', tun.enable ? '开启' : '关闭', ''],
+      ['▤', '#ff2d55', 'TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—'), 'tun-stack'],
     ];
-    let html = '<section class="card"><div class="card-head" id="paramsToggle" style="cursor:pointer"><h2 class="card-title">运行参数</h2><span class="acc-caret">' + (state.paramsOpen === false ? '▸' : '▾') + '</span></div>' + (state.paramsOpen === false ? '' : '<div class="tool-list">');
+    let html = '<div class="s-group">';
     rows.forEach((r) => {
-      html += '<div class="tool-row"' + (r[2] ? ' data-cfg="' + r[2] + '" style="cursor:pointer"' : '') + '><span class="k">' + r[0] + '</span><span class="mono">' + esc(String(r[1])) + (r[2] ? ' ›' : '') + '</span></div>';
+      html += '<div class="s-row"' + (r[4] ? ' data-cfg="' + r[4] + '"' : '') + '>' +
+        '<span class="s-ic" style="background:' + r[1] + '">' + r[0] + '</span>' +
+        '<span class="s-main"><span class="s-name">' + r[2] + '</span></span>' +
+        '<span class="s-val">' + esc(String(r[3])) + (r[4] ? ' ›' : '') + '</span></div>';
     });
-    html += (state.paramsOpen === false ? '' : '</div><div class="card-note">点每行可修改，保存后自动重启内核。</div>') + '</section>';
+    html += '<div class="s-row" data-pref="delay-timeout">' +
+      '<span class="s-ic" style="background:#ffcc00">⏱</span>' +
+      '<span class="s-main"><span class="s-name">延迟测试超时</span></span>' +
+      '<span class="s-val">' + esc(String(Number((() => { try { return localStorage.getItem('mihomo-delay-timeout'); } catch (e) { return ''; } })()) || 3000)) + ' ms ›</span></div>';
+    html += '</div><div class="card-note" style="padding:8px 4px 0">点每行可修改，保存后自动重启内核。</div>';
     box.innerHTML = html;
+  }
+
+  async function loadKernelSettings(force) {
+    if (state.kernelSettings && !force) return state.kernelSettings;
+    state.kernelSettings = await api('/api/kernel-settings');
+    return state.kernelSettings;
+  }
+
+  function renderKernelPanel(box, kind) {
+    if (!state.kernelSettings) {
+      box.innerHTML = '<div class="card-note" style="margin-top:0">正在读取设置…</div>';
+      loadKernelSettings().then(() => {
+        if (state.tab === 'tools' && state.toolsTab === kind) renderTools();
+      }).catch((e) => {
+        box.innerHTML = '<div class="card-note" style="margin-top:0">' + esc(e.message) + '</div>';
+      });
+      return;
+    }
+    const ks = state.kernelSettings;
+    const listVal = (v) => (Array.isArray(v) ? v.join('\n') : '');
+    const policyText = Object.entries(ks.nameserver_policy || {}).map(([k, v]) => {
+      const srv = Array.isArray(v) ? v.join(',') : String(v || '');
+      return k + '=' + srv;
+    }).join('\n');
+    let html = '';
+    if (kind === 'dns') {
+      html += '<div class="card-note" style="margin-top:0">覆盖当前配置的 dns 段，保存后重启内核生效。</div>' +
+        '<label class="row gap-10" style="margin:10px 0"><input type="checkbox" id="ksDnsEnable"' + (ks.dns_enable ? ' checked' : '') + '> 启用内置 DNS</label>' +
+        '<div class="field"><label class="field-label">DNS 模式</label><select class="input" id="ksDnsMode">' +
+          '<option value="fake-ip"' + (ks.dns_mode !== 'redir-host' ? ' selected' : '') + '>fake-ip</option>' +
+          '<option value="redir-host"' + (ks.dns_mode === 'redir-host' ? ' selected' : '') + '>redir-host</option></select></div>' +
+        '<div class="field"><label class="field-label">Fake-IP 网段（IPv4）</label><input class="input" id="ksRange4" value="' + esc(ks.fake_ip_range || '') + '"></div>' +
+        '<div class="field"><label class="field-label">Fake-IP 网段（IPv6）</label><input class="input" id="ksRange6" value="' + esc(ks.fake_ip_range6 || '') + '"></div>' +
+        '<div class="field"><label class="field-label">上游 DNS（每行一个，支持 IP / tls:// / https://）</label><textarea class="input" id="ksNS" rows="3">' + esc(listVal(ks.nameserver)) + '</textarea></div>' +
+        '<div class="field"><label class="field-label">备用 DNS（失败时使用）</label><textarea class="input" id="ksFB" rows="2">' + esc(listVal(ks.fallback)) + '</textarea></div>' +
+        '<div class="field"><label class="field-label">不走 Fake-IP 的域名（每行一个）</label><textarea class="input" id="ksFilter" rows="2">' + esc(listVal(ks.fake_ip_filter)) + '</textarea></div>' +
+        '<div class="field"><label class="field-label">域名指定上游（每行：+.example.com=1.1.1.1）</label><textarea class="input" id="ksPolicy" rows="2" placeholder="+.cn=223.5.5.5">' + esc(policyText) + '</textarea></div>' +
+        '<label class="row gap-10" style="margin:8px 0"><input type="checkbox" id="ksRespect"' + (ks.respect_rules ? ' checked' : '') + '> DNS 查询按规则分流（respect-rules）</label>';
+    } else {
+      html += '<div class="card-note" style="margin-top:0">对 IP 直连的连接嗅探域名，让规则和代理按域名生效。</div>' +
+        '<label class="row gap-10" style="margin:10px 0"><input type="checkbox" id="ksSnEnable"' + (ks.sniffer_enable ? ' checked' : '') + '> 启用域名嗅探</label>' +
+        '<label class="row gap-10" style="margin:8px 0"><input type="checkbox" id="ksSnOverride"' + (ks.sniffer_override ? ' checked' : '') + '> 嗅探结果覆盖目标地址</label>' +
+        '<div class="field"><label class="field-label">嗅探协议</label>' +
+        '<label class="row gap-10"><input type="checkbox" id="ksSnTls"' + (ks.sniff_tls ? ' checked' : '') + '> TLS (443)</label>' +
+        '<label class="row gap-10"><input type="checkbox" id="ksSnHttp"' + (ks.sniff_http ? ' checked' : '') + '> HTTP (80)</label>' +
+        '<label class="row gap-10"><input type="checkbox" id="ksSnQuic"' + (ks.sniff_quic ? ' checked' : '') + '> QUIC (443)</label></div>';
+    }
+    html += '<div class="row gap-10" style="margin-top:12px"><button class="btn primary sm" id="ksSave">保存并重启</button><button class="btn sm" id="ksReset">跟随配置</button></div>';
+    box.innerHTML = html;
+    bindKernelPanel(box, kind);
+  }
+
+  function bindKernelPanel(box, kind) {
+    const q = (sel) => box.querySelector(sel);
+    const saveBtn = q('#ksSave');
+    const resetBtn = q('#ksReset');
+    if (saveBtn) saveBtn.addEventListener('click', async () => {
+      const lines = (sel) => {
+        const t = q(sel);
+        return t ? t.value.split('\n').map((x) => x.trim()).filter(Boolean) : [];
+      };
+      const chk = (sel) => !!(q(sel) && q(sel).checked);
+      let payload;
+      if (kind === 'dns') {
+        const policy = {};
+        const raw = q('#ksPolicy') ? q('#ksPolicy').value : '';
+        raw.split('\n').forEach((line) => {
+          const i = line.indexOf('=');
+          if (i <= 0) return;
+          const k = line.slice(0, i).trim();
+          const v = line.slice(i + 1).split(',').map((x) => x.trim()).filter(Boolean);
+          if (k && v.length) policy[k] = v;
+        });
+        payload = Object.assign({}, state.kernelSettings, {
+          dns_enable: chk('#ksDnsEnable'),
+          dns_mode: q('#ksDnsMode').value,
+          fake_ip_range: q('#ksRange4').value.trim(),
+          fake_ip_range6: q('#ksRange6').value.trim(),
+          nameserver: lines('#ksNS'),
+          fallback: lines('#ksFB'),
+          fake_ip_filter: lines('#ksFilter'),
+          respect_rules: chk('#ksRespect'),
+          nameserver_policy: policy,
+        });
+      } else {
+        payload = Object.assign({}, state.kernelSettings, {
+          sniffer_enable: chk('#ksSnEnable'),
+          sniffer_override: chk('#ksSnOverride'),
+          sniff_tls: chk('#ksSnTls'),
+          sniff_http: chk('#ksSnHttp'),
+          sniff_quic: chk('#ksSnQuic'),
+        });
+      }
+      payload.configured = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+      try {
+        const res = await api('/api/kernel-settings', { method: 'PUT', body: JSON.stringify(payload) });
+        state.kernelSettings = payload;
+        toast(res && res.restarted ? '已保存，内核重启中' : '已保存');
+        setTimeout(async () => { await refreshOverview(); if (state.tab === 'tools') renderTools(); }, 2200);
+      } catch (e) {
+        toast(e.message);
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存并重启';
+      }
+    });
+    if (resetBtn) resetBtn.addEventListener('click', async () => {
+      resetBtn.disabled = true;
+      try {
+        const res = await api('/api/kernel-settings', { method: 'PUT', body: JSON.stringify({ reset: true }) });
+        state.kernelSettings = null;
+        toast(res && res.restarted ? '已恢复跟随配置，内核重启中' : '已恢复跟随配置');
+        if (state.tab === 'tools') renderTools();
+      } catch (e) {
+        toast(e.message);
+        resetBtn.disabled = false;
+      }
+    });
   }
 
   // ===== 联通流量监控 =====
@@ -3011,6 +3153,21 @@
     }
 
     if (target.closest('#paramsToggle')) { state.paramsOpen = state.paramsOpen === false ? true : false; renderTools(); return; }
+    const prefRow = target.closest('[data-pref]');
+    if (prefRow) {
+      if (prefRow.dataset.pref === 'delay-timeout') {
+        let cur = 3000;
+        try { cur = Number(localStorage.getItem('mihomo-delay-timeout')) || 3000; } catch (e) {}
+        const input = prompt('延迟测试超时（毫秒，1000-15000）', String(cur));
+        if (input === null) return;
+        const v = Number(input);
+        if (!Number.isFinite(v) || v < 1000 || v > 15000) { toast('超时需在 1000-15000 毫秒之间'); return; }
+        try { localStorage.setItem('mihomo-delay-timeout', String(Math.round(v))); } catch (e) {}
+        toast('延迟测试超时已设为 ' + Math.round(v) + ' ms');
+        renderTools();
+      }
+      return;
+    }
     const cfgRow = target.closest('[data-cfg]');
     if (cfgRow) {
       const key = cfgRow.dataset.cfg;

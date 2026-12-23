@@ -348,7 +348,7 @@ func (s *appState) startCore(fd int) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
-	patched, err := patchConfigWith(raw, fd, s.tunStack(), patchOptions{overrides: s.cfgOverrides(), host: s.hostOverride(), syncSNI: s.hostSyncSNI()})
+	patched, err := patchConfigWith(raw, fd, s.tunStack(), patchOptions{overrides: s.cfgOverrides(), host: s.hostOverride(), syncSNI: s.hostSyncSNI(), kernel: s.kernelSettings()})
 	if err != nil {
 		return err
 	}
@@ -444,12 +444,84 @@ type patchOptions struct {
 	overrides  map[string]any
 	host       string
 	syncSNI    bool
+	kernel     map[string]any
 }
 
 // patchConfig injects Android TUN fields into the active profile without
 // touching the stored YAML.
 func patchConfig(raw []byte, fd int, stack string) ([]byte, error) {
 	return patchConfigWith(raw, fd, stack, patchOptions{})
+}
+
+// applyKernelSettings overlays the app-level DNS / sniffer settings on a config.
+func applyKernelSettings(doc map[string]any, ks map[string]any) {
+	if len(ks) == 0 {
+		return
+	}
+	if on, ok := ks["configured"].(bool); ok && !on {
+		return
+	}
+	dns, _ := doc["dns"].(map[string]any)
+	if dns == nil {
+		dns = map[string]any{}
+	}
+	if v, ok := ks["dns_enable"].(bool); ok {
+		dns["enable"] = v
+	}
+	if mode, ok := ks["dns_mode"].(string); ok && mode != "" {
+		delete(dns, "fake-ip")
+		dns["enhanced-mode"] = mode
+	}
+	if v, ok := ks["fake_ip_range"].(string); ok && strings.TrimSpace(v) != "" {
+		dns["fake-ip-range"] = strings.TrimSpace(v)
+	}
+	if v, ok := ks["fake_ip_range6"].(string); ok && strings.TrimSpace(v) != "" {
+		dns["fake-ip-range6"] = strings.TrimSpace(v)
+	}
+	if v, ok := ks["nameserver"]; ok {
+		dns["nameserver"] = v
+	}
+	if v, ok := ks["fallback"]; ok {
+		dns["fallback"] = v
+	}
+	if v, ok := ks["fake_ip_filter"]; ok {
+		dns["fake-ip-filter"] = v
+	}
+	if v, ok := ks["respect_rules"].(bool); ok {
+		dns["respect-rules"] = v
+	}
+	if policy, ok := ks["nameserver_policy"].(map[string]any); ok {
+		if len(policy) == 0 {
+			delete(dns, "nameserver-policy")
+		} else {
+			dns["nameserver-policy"] = policy
+		}
+	}
+	doc["dns"] = dns
+	if on, ok := ks["sniffer_enable"].(bool); ok {
+		if !on {
+			doc["sniffer"] = map[string]any{"enable": false}
+			return
+		}
+		sniff := map[string]any{"enable": true}
+		if v, ok := ks["sniffer_override"].(bool); ok {
+			sniff["override-destination"] = v
+		}
+		ports := map[string]any{}
+		if v, _ := ks["sniff_tls"].(bool); v {
+			ports["TLS"] = []any{443}
+		}
+		if v, _ := ks["sniff_http"].(bool); v {
+			ports["HTTP"] = []any{80}
+		}
+		if v, _ := ks["sniff_quic"].(bool); v {
+			ports["QUIC"] = []any{443}
+		}
+		if len(ports) > 0 {
+			sniff["sniff"] = ports
+		}
+		doc["sniffer"] = sniff
+	}
 }
 
 // patchConfigWith is patchConfig plus optional controller/mode fields used
@@ -493,6 +565,7 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 	for k, v := range opts.overrides {
 		doc[k] = v
 	}
+	applyKernelSettings(doc, opts.kernel)
 	if opts.controller != "" {
 		doc["external-controller"] = opts.controller
 	}
