@@ -102,7 +102,14 @@
     unicomOverlay: null,
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
-    accent: localStorage.getItem('mihomo-accent') || '#2f6bff',
+    accent: (function () {
+      try {
+        const v = localStorage.getItem('mihomo-accent');
+        // 旧版默认蓝迁移为 Bettbox 默认青绿；用户主动选过其它色则保留。
+        if (!v || v.toLowerCase() === '#2f6bff') return '#00897b';
+        return v;
+      } catch (e) { return '#00897b'; }
+    })(),
     themeMode: (function () {
       const stored = localStorage.getItem('mihomo-theme-mode');
       if (stored === 'auto' || stored === 'light' || stored === 'dark') return stored;
@@ -165,15 +172,14 @@
   }
 
   const ACCENTS = [
-    { name: '默认蓝', hex: '#2f6bff' },
+    { name: '青绿', hex: '#00897b' },
+    { name: '湖蓝', hex: '#2f6bff' },
     { name: '靛蓝', hex: '#4f46e5' },
     { name: '紫罗兰', hex: '#7c5cff' },
     { name: '玫红', hex: '#e5488f' },
     { name: '赤红', hex: '#e5484d' },
     { name: '暖橙', hex: '#f08a24' },
-    { name: '琥珀', hex: '#d9a11a' },
     { name: '翠绿', hex: '#22a06b' },
-    { name: '青碧', hex: '#0ea5a4' },
     { name: '石墨', hex: '#5b6478' },
   ];
   const TEXT_SCALES = [['sm', '小', 0.92], ['md', '标准', 1], ['lg', '大', 1.08]];
@@ -193,7 +199,7 @@
   function hexToRgb(hex) {
     const h = String(hex || '').replace('#', '');
     const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
-    const n = parseInt(full || '2f6bff', 16);
+    const n = parseInt(full || '00897b', 16);
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   }
 
@@ -206,11 +212,22 @@
     const root = document.documentElement;
     const rgb = hexToRgb(state.accent);
     const dark = state.theme === 'dark';
-    root.style.setProperty('--blue', state.accent);
-    root.style.setProperty('--a', state.accent);
-    root.style.setProperty('--b', state.accent);
-    root.style.setProperty('--blue-soft', 'rgba(' + rgb.join(', ') + ',' + (dark ? '.18' : '.10') + ')');
-    root.style.setProperty('--blue-tint', dark ? tintColor(rgb, .55) : state.accent);
+    // Material 3 深色主题的主色是提亮后的色调，保证深底上的对比度。
+    const primary = dark ? tintColor(rgb, .42) : state.accent;
+    root.style.setProperty('--blue', primary);
+    root.style.setProperty('--a', primary);
+    root.style.setProperty('--b', primary);
+    root.style.setProperty('--blue-soft', 'rgba(' + rgb.join(', ') + ',' + (dark ? '.20' : '.14') + ')');
+    root.style.setProperty('--blue-tint', dark ? tintColor(rgb, .58) : state.accent);
+  }
+
+  // 把主题色（#hex / rgb()）转为带透明度的颜色，供 canvas 绘图使用。
+  function withAlpha(color, a) {
+    const c = String(color || '').trim();
+    if (c.charAt(0) === '#') { const rgb = hexToRgb(c); return 'rgba(' + rgb.join(', ') + ',' + a + ')'; }
+    if (c.indexOf('rgba(') === 0) return c;
+    if (c.indexOf('rgb(') === 0) return c.replace('rgb(', 'rgba(').replace(')', ', ' + a + ')');
+    return c;
   }
 
   function resolveTheme() {
@@ -306,7 +323,7 @@
   }
 
   const TABS = [
-    { id: 'home', label: '主页', icon: 'home' },
+    { id: 'home', label: '首页', icon: 'home' },
     { id: 'proxies', label: '代理', icon: 'proxy' },
     { id: 'profiles', label: '订阅', icon: 'config' },
     { id: 'tools', label: '设置', icon: 'gear' },
@@ -374,12 +391,7 @@
         '</div>';
       return;
     }
-    const titles = { home: '主页', proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
-    const ov = state.overview || {};
-    const ver = 'alpha-smart 内核 ' + String(ov.version || '—').replace(/^alpha-smart-/, '');
-    const sub = (state.tab === 'home' || state.tab === 'proxies' || state.tab === 'tools' || state.tab === 'profiles') ? ''
-      : state.tab === 'substore' ? 'Sub-Store 订阅管理'
-      : ver;
+    const titles = { home: '首页', proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
@@ -387,9 +399,12 @@
     if (state.tab === 'proxies') {
       actions += '<button class="round-btn" data-head="custom" title="自定义">' + svg('tune') + '</button>';
     }
+    if (state.tab === 'tools') {
+      actions += '<button class="round-btn" data-head="theme" title="切换深浅色">' + svg('moon') + '</button>';
+    }
     $('#pageHead').innerHTML =
-      '<div><h1 class="page-title">' + (titles[state.tab] || '主页') + '</h1>' +
-      '<p class="page-sub">' + esc(sub) + '</p></div>' +
+      '<div class="bb-title-wrap"><h1 class="page-title">' + (titles[state.tab] || '首页') + '</h1>' +
+      (state.tab === 'home' ? '<span class="bb-badge">PRE</span>' : '') + '</div>' +
       '<div class="head-actions">' + actions + '</div>';
   }
 
@@ -489,37 +504,114 @@
     const acc = state.homeAcc;
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
     const stackLabel = state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN');
-    return '<div class="surge mishka">' +
-      '<div class="mk-top"><div class="mk-run"><div class="mk-st" id="coreStatusText">连接中</div>' +
-        '<div class="mk-sub"><span id="coreChipText">—</span></div>' +
-        '<div class="mk-check">✓</div></div>' +
-        '<div class="mk-side">' +
-        '<div class="mk-card" id="mkModeCard"><span class="mk-lab">代理模式</span><span class="mk-big" id="mkModeVal">' + modeLabel(mode) + '</span><span class="mk-chev">›</span></div>' +
-        '<div class="mk-card" id="mkTunCard"><span class="mk-lab">TUN Stack</span><span class="mk-big">' + stackLabel.toUpperCase() + '</span><span class="mk-chev">›</span></div>' +
-        '</div></div>' +
-      '<div class="mk-stoprow"><button class="mk-stop" id="coreToggle">停止</button>' +
-        '<button class="mk-restart" data-quick="restart" title="重启内核">↻</button></div>' +
-      
-      '<div class="s-sec"><div class="s-group">' +
-        sRow('◷', '#007aff', '进程', '<span id="pillPid">PID —</span> · <span id="pillCpu">CPU —</span> · <span id="pillMem">MEM —</span>', '') +
-      '</div></div>' +
+    const mem = ov.running ? (ov.mem_mib || 0) + ' MB' : '—';
+    const shortcuts = [
+      ['unicom', '流量监控', 'globe', 'c-blue'],
+      ['core', '内核管理', 'chip', 'c-purple'],
+      ['sub', 'Sub-Store', 'resource', 'c-green'],
+      ['logs', '日志', 'rules', 'c-amber'],
+    ];
+    const shortcutBtn = (it) => {
+      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'core' ? 'id="coreSwitchBtn"' : it[0] === 'sub' ? 'data-quick="sub"' : 'id="toolLogBtn"';
+      return '<button class="bb-shortcut" ' + attr + '>' +
+        '<span class="bb-s-ic ' + it[3] + '">' + svg(it[2]) + '</span><b>' + it[1] + '</b></button>';
+    };
+    return '<div class="bb-dash">' +
+      '<section class="bb-card bb-mode-card">' +
+        '<div class="bb-card-head">' +
+          '<span class="bb-ic">' + svg('updown') + '</span>' +
+          '<span class="bb-card-title">运行模式</span>' +
+          '<span class="bb-flex"></span>' +
+          '<span class="bb-chip" id="tunChip">' + (tun.enable ? 'TUN' : 'TUN 关') + '</span>' +
+          '<span class="bb-chip accent" id="modeChip">' + modeLabel(mode) + '</span>' +
+        '</div>' +
+        '<div class="bb-seg" id="modeSeg">' +
+          [['rule', '规则'], ['global', '全局'], ['direct', '直连']].map((m) =>
+            '<button data-mode="' + m[0] + '" class="' + (mode === m[0] ? 'on' : '') + '">' + m[1] + '</button>').join('') +
+        '</div>' +
+        '<div class="bb-mode-foot">' +
+          '<span class="bb-status" id="coreStatusPill"><i></i><span id="coreStatusText">连接中</span></span>' +
+          '<span class="bb-note" id="coreChipText">—</span>' +
+          '<span class="bb-flex"></span>' +
+          '<button class="bb-icon-btn" data-quick="restart" title="重启内核">' + svg('refresh') + '</button>' +
+          '<button class="bb-pill-btn" id="coreToggle">停止</button>' +
+        '</div>' +
+      '</section>' +
 
+      '<div class="bb-grid">' +
+        '<section class="bb-card bb-stat">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('updown') + '</span><span class="bb-card-title">流量统计</span></div>' +
+          '<div class="bb-traffic">' +
+            '<div class="bb-ring" id="trafficRing"><span id="trafficRingText">0 B</span></div>' +
+            '<div class="bb-legend">' +
+              '<div><i class="down"></i>下载 <b id="tileDownTotal">0 B</b></div>' +
+              '<div><i class="up"></i>上传 <b id="tileUpTotal">0 B</b></div>' +
+            '</div>' +
+          '</div>' +
+        '</section>' +
+        '<section class="bb-card bb-stat bb-speed-card">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('bolt') + '</span><span class="bb-card-title">网络速度</span></div>' +
+          '<div class="bb-speed-line"><span class="bb-arrow down">↓</span><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></div>' +
+          '<div class="bb-speed-line"><span class="bb-arrow up">↑</span><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></div>' +
+          '<canvas id="spark" class="bb-spark"></canvas>' +
+        '</section>' +
 
-      '<div class="mk-speed">' +
-        '<div class="mk-speed-row"><span class="mk-speed-lab">↓ 下载</span>' +
-          '<span class="mk-speed-num"><span id="tileDownSpeed">0</span> <small id="tileDownUnit">B/s</small></span>' +
-          '<span class="mk-speed-tot">累计 <span id="tileDownTotal">0 B</span></span></div>' +
-        '<div class="mk-speed-row"><span class="mk-speed-lab">↑ 上传</span>' +
-          '<span class="mk-speed-num"><span id="tileUpSpeed">0</span> <small id="tileUpUnit">B/s</small></span>' +
-          '<span class="mk-speed-tot">累计 <span id="tileUpTotal">0 B</span></span></div>' +
-        '<canvas id="spark" class="mk-spark"></canvas></div>' +
-      '<div class="mk-grid">' +
-        '<div class="mk-tool" data-go="unicom"><b>流量监控</b></div>' +
-        '<div class="mk-tool" id="toolExtraBtn"><b>连接</b></div>' +
-        '<div class="mk-tool" id="toolLogBtn"><b>日志</b></div>' +
-        '<div class="mk-tool" data-quick="sub"><b>Sub-Store</b></div>' +
+        '<section class="bb-card bb-mini">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('chip') + '</span><span class="bb-card-title">内存信息</span></div>' +
+          '<div class="bb-big" id="tileMem">' + esc(mem) + '</div>' +
+          '<div class="bb-sub">CPU <span id="tileCpu">—</span> · PID <span id="tilePid">—</span></div>' +
+        '</section>' +
+        '<section class="bb-card bb-mini">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">活跃连接</span></div>' +
+          '<div class="bb-big" id="tileConns">0</div>' +
+          '<div class="bb-sub bb-ellipsis" id="heroNodeLine">—</div>' +
+        '</section>' +
+
+        '<section class="bb-card bb-mini">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('eyeoff') + '</span><span class="bb-card-title">网络检测</span>' +
+            '<span class="bb-flex"></span><button class="bb-tiny-btn" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button></div>' +
+          '<div class="bb-eg"><span>直连</span><b id="egressDirect">—</b></div>' +
+          '<div class="bb-eg"><span>代理</span><b id="egressProxied">—</b></div>' +
+        '</section>' +
+        '<section class="bb-card bb-mini">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('power') + '</span><span class="bb-card-title">启动时间</span></div>' +
+          '<div class="bb-big" id="tileUptime">—</div>' +
+          '<div class="bb-sub"><span class="bb-chip sm" id="tileModeChip">' + modeLabel(mode) + '</span> <span class="bb-chip sm" id="tileStack">' + esc(String(stackLabel).toUpperCase()) + '</span></div>' +
+        '</section>' +
       '</div>' +
 
+      '<div class="bb-sec-title">快捷入口</div>' +
+      '<div class="bb-shortcuts">' + shortcuts.map(shortcutBtn).join('') + '</div>' +
+
+      '<section class="bb-card bb-acc">' +
+        '<div class="bb-row-btn" id="connToggle" role="button">' +
+          '<span class="bb-row-ic">' + svg('proxy') + '</span>' +
+          '<span class="bb-row-main"><span class="bb-row-name">实时会话</span><span class="bb-row-desc">累计流量 <span id="tileTotal">0 B</span></span></span>' +
+          '<span class="bb-row-val" id="tileConns2">0</span>' +
+          '<span class="bb-chev">' + (acc.conns ? '▾' : '›') + '</span>' +
+        '</div>' +
+        (acc.conns ?
+          '<div class="bb-acc-body"><div class="bb-note" id="sessionNote">当前配置：—</div>' +
+          '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
+          '<div class="bb-btn-row"><button class="bb-pill-btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div></div>' : '') +
+      '</section>' +
+
+      '<section class="bb-card bb-acc">' +
+        '<div class="bb-row-btn" id="homeLogToggle" role="button">' +
+          '<span class="bb-row-ic">' + svg('rules') + '</span>' +
+          '<span class="bb-row-main"><span class="bb-row-name">内核日志</span><span class="bb-row-desc">mihomo 输出</span></span>' +
+          '<span class="bb-chev">' + (state.homeLogOpen === false ? '›' : '▾') + '</span>' +
+        '</div>' +
+        (state.homeLogOpen === false ? '' :
+          '<div class="bb-acc-body bb-log-body">' +
+            '<div class="log-head"><span></span><span class="log-acts">' +
+              '<button class="bb-pill-btn sm" id="homeLogCopy">复制</button>' +
+              '<button class="bb-pill-btn sm" id="homeLogPause">' + (state.homeLogPaused ? '继续' : '暂停') + '</button>' +
+              '<button class="bb-pill-btn sm" id="homeLogClear">清空</button>' +
+            '</span></div>' +
+            '<div class="home-logs" id="homeLogs"><div class="empty">暂无日志</div></div>' +
+          '</div>') +
+      '</section>' +
     '</div>';
   }
 
@@ -541,29 +633,32 @@
     const cv = el('spark');
     if (!cv || !cv.getContext) return;
     const w = cv.width = (cv.offsetWidth || 300) * 2;
-    const h = cv.height = 104;
+    const h = cv.height = 96;
     let ctx = null;
     try { ctx = cv.getContext('2d'); } catch (e) { return; }
     if (!ctx) return;
     const data = state.speedHist.length > 1 ? state.speedHist : [0, 0];
     const max = Math.max.apply(null, data.concat([1024]));
+    const css = getComputedStyle(document.documentElement);
+    const primary = (css.getPropertyValue('--blue') || '#00897b').trim();
     ctx.clearRect(0, 0, w, h);
     ctx.beginPath();
     data.forEach((v, i) => {
       const x = i / (data.length - 1) * w;
-      const y = h - (v / max) * h * 0.85 - 6;
+      const y = h - (v / max) * h * 0.8 - 6;
       if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     });
-    ctx.strokeStyle = '#2f6bff';
+    ctx.strokeStyle = primary;
     ctx.lineWidth = 3.4;
     ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.stroke();
     ctx.lineTo(w, h);
     ctx.lineTo(0, h);
     ctx.closePath();
     const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, 'rgba(47,107,255,.28)');
-    g.addColorStop(1, 'rgba(47,107,255,0)');
+    g.addColorStop(0, withAlpha(primary, .26));
+    g.addColorStop(1, withAlpha(primary, 0));
     ctx.fillStyle = g;
     ctx.fill();
   }
@@ -583,31 +678,39 @@
     const pill = el('coreStatusPill');
     if (pill) pill.classList.toggle('off', !running);
     set('coreStatusText', running ? '运行中' : '已停止');
-    const mkRun = document.querySelector('.mk-run');
-    if (mkRun) { mkRun.classList.toggle('off', !running); const ck = mkRun.querySelector('.mk-check'); if (ck) ck.textContent = running ? '✓' : '−'; }
-    const coreChip = el('coreChipText');
-    if (coreChip) coreChip.textContent = '内核运行状态 · ' + coreStatusText(ov);
-    bindHostRow();
+    set('coreChipText', coreStatusText(ov));
     const toggle = el('coreToggle');
     if (toggle) { toggle.textContent = running ? '停止' : '启动'; toggle.classList.toggle('off', !running); }
-    set('pillPid', 'PID ' + (ov.pid || '—'));
-    set('pillCpu', 'CPU ' + (running ? (ov.cpu || 0).toFixed(1) + '%' : '—'));
-    set('pillMem', 'MEM ' + (running ? (ov.mem_mib || 0) + ' MiB' : '—'));
+    set('tilePid', String(ov.pid || '—'));
+    set('tileCpu', running ? (ov.cpu || 0).toFixed(1) + '%' : '—');
+    set('tileMem', running ? (ov.mem_mib || 0) + ' MB' : '—');
     set('tileUptime', fmtUptime(ov.uptime));
     set('tilePort', String(cfg['mixed-port'] || cfg.port || '—'));
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
-    set('tileStack', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN'));
-    set('heroNodeLine', '当前节点：' + currentNodeName());
+    const stack = state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN');
+    set('tileStack', String(stack).toUpperCase());
+    set('tileModeChip', modeLabel(cfg.mode || 'rule'));
+    set('modeChip', modeLabel(cfg.mode || 'rule'));
+    const tunChip = el('tunChip'); if (tunChip) tunChip.textContent = tun.enable ? 'TUN' : 'TUN 关';
+    set('heroNodeLine', currentNodeName());
     const ds = splitSpeed(state.speeds.down);
     const us = splitSpeed(state.speeds.up);
     set('tileDownSpeed', ds.num); set('tileDownUnit', ds.unit);
     set('tileUpSpeed', us.num); set('tileUpUnit', us.unit);
-    set('tileTotal', fmtBytes((ov.downloadTotal || 0) + (ov.uploadTotal || 0)));
+    const total = (ov.downloadTotal || 0) + (ov.uploadTotal || 0);
+    set('tileTotal', fmtBytes(total));
     set('tileDownTotal', fmtBytes(ov.downloadTotal));
     set('tileUpTotal', fmtBytes(ov.uploadTotal));
     set('tileConns', String(ov.connections || 0));
     set('tileConns2', String(ov.connections || 0));
     set('sessionNote', '当前配置：' + (ov.active || '—'));
+    const ring = el('trafficRing');
+    if (ring) {
+      const down = ov.downloadTotal || 0;
+      const pct = total > 0 ? Math.max(6, Math.min(94, Math.round(down / total * 100))) : 50;
+      ring.style.setProperty('--p', pct + '%');
+    }
+    set('trafficRingText', fmtBytes(total));
     $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (cfg.mode || 'rule')));
     drawSpark();
   }
@@ -876,7 +979,7 @@
     if (state.tab !== 'proxies' || state.subpage) return;
     const view = el('view');
     if (!state.proxies) {
-      view.innerHTML = '<div class="card"><div class="empty">正在加载代理组…</div></div>';
+      view.innerHTML = '<div class="bb-card bb-empty-card"><div class="empty">正在加载代理组…</div></div>';
       return;
     }
     const data = state.proxies;
@@ -894,11 +997,9 @@
       }
     }
     const pv = state.proxyView;
-    const accCls = 'acc proxy-view style-' + pv.style + ' layout-' + pv.layout + ' size-' + pv.size +
-      (pv.icons === 'off' ? ' no-icons' : '');
-    let html = '<div class="stack">';
+    let html = '<div class="bb-page bb-proxies">';
     if (filters.length) {
-      html += '<div class="filter-bar">' +
+      html += '<div class="bb-filter-bar">' +
         '<button class="filter-chip ' + (state.proxyFilter === '' ? 'active' : '') + '" data-proxy-filter="">全部</button>' +
         filters.map((f, i) =>
           '<button class="filter-chip ' + (state.proxyFilter === String(i) ? 'active' : '') + '" data-proxy-filter="' + i + '">' +
@@ -906,9 +1007,8 @@
         ).join('') +
         '</div>';
     }
-    html += '<div class="' + accCls + '">';
     if (!state.proxyGroups.length) {
-      html += '<div class="card"><div class="empty">当前配置没有代理组，导入包含节点的订阅后即可在这里切换。</div></div>';
+      html += '<div class="bb-card bb-empty-card"><div class="empty">当前配置没有代理组，导入包含节点的订阅后即可在这里切换。</div></div>';
     }
     state.proxyGroups.forEach((g, gi) => {
       const expanded = activeFilter || state.unfold.has(g.name);
@@ -922,26 +1022,35 @@
         sortProxyRows(rows, pv.sort);
       }
       const nowLat = state.latency[g.now];
-      const latText = typeof nowLat === 'number' && nowLat > 0 ? ' · ' + nowLat + 'ms' : '';
+      const delayPill = typeof nowLat === 'number'
+        ? (nowLat > 0
+            ? '<span class="bb-delay">' + nowLat + ' ms</span>'
+            : (nowLat < 0 ? '<span class="bb-delay idle">测试中</span>' : '<span class="bb-delay bad">超时</span>'))
+        : '<span class="bb-delay idle">—</span>';
       const dots = g.all.map((n) => {
         const l = state.latency[n];
         const cls = typeof l === 'number' && l > 0 ? (l < 500 ? ' ok' : ' warn') : '';
         return '<span class="mk-dot' + cls + (g.now === n ? ' sel' : '') + '"></span>';
       }).join('');
-      const delayPill = typeof nowLat === 'number'
-        ? (nowLat > 0 ? '<span class="mk-delay">' + nowLat + '</span>' : '<span class="mk-delay bad">超时</span>')
-        : '<span class="mk-delay">—</span>';
-      html += '<section class="acc-item group-card mk-group' + (expanded ? ' open' : '') + '" data-group="' + gi + '">' +
-        '<div class="acc-head mk-ghead" data-group-toggle="' + gi + '" role="button">' +
-          '<span class="mk-gic">' + esc(g.name.slice(0, 1)) + '</span>' +
-          '<span class="acc-title">' + esc(g.name) + '</span>' +
-          '<span class="mk-gmeta">' + esc(String(g.type).toUpperCase()) + ' · ' + g.all.length + '/' + g.all.length + '</span>' +
+      html += '<section class="bb-card bb-group' + (expanded ? ' open' : '') + '" data-group="' + gi + '">' +
+        '<div class="bb-group-head" data-group-toggle="' + gi + '" role="button">' +
+          '<span class="bb-group-ic">' + esc(g.name.slice(0, 1)) + '</span>' +
+          '<span class="bb-group-main">' +
+            '<span class="bb-group-name">' + esc(g.name) + '</span>' +
+            '<span class="bb-group-sub">' + esc(String(g.type).toUpperCase()) + ' · ' + g.all.length + ' 个节点</span>' +
+          '</span>' +
           delayPill +
-          '<button class="btn sm" data-test-group="' + gi + '">' + svg('bolt') + '</button>' +
+          '<button class="bb-pill-btn sm bb-test-btn" data-test-group="' + gi + '">' + svg('bolt') + '测速</button>' +
+          '<span class="bb-chev">' + (expanded ? '▾' : '›') + '</span>' +
         '</div>' +
-        (expanded ? '' : '<div class="mk-gcur"><span>› ' + esc(g.now || '未选择') + '</span><span class="mk-chev2">›</span></div><div class="mk-dots">' + dots + '</div>');
+        (expanded ? '' :
+          '<div class="bb-group-current">' +
+            '<span class="bb-cur-dot"></span>' +
+            '<span class="bb-cur-name">' + esc(g.now || '未选择') + '</span>' +
+            '<span class="bb-dots">' + dots + '</span>' +
+          '</div>');
       if (expanded) {
-        html += '<div class="acc-body"><div class="node-list">';
+        html += '<div class="bb-node-list">';
         if (!rows.length) {
           html += '<div class="empty">没有匹配的节点</div>';
         }
@@ -949,20 +1058,20 @@
           const node = row.node;
           const ni = row.ni;
           const lat = state.latency[node];
-          const latHtml = '<span data-latency-node="' + esc(node) + '"><span data-latency-pill>' + latencyPillHtml(lat) + '</span></span>';
-          const iconUrl = iconForNode(node);
+          const latHtml = '<span class="bb-node-lat" data-latency-node="' + esc(node) + '"><span data-latency-pill>' + latencyPillHtml(lat) + '</span></span>';
           const hideRow = pv.hideTimeout && g.now !== node && lat === 0;
-          html += '<button class="node-row ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '"' +
+          html += '<button class="node-row bb-node ' + (g.now === node ? 'selected' : '') + '" data-node="' + gi + ':' + ni + '"' +
             (hideRow ? ' style="display:none"' : '') + '>' +
+            '<span class="bb-node-dot"></span>' +
             '<span class="node-name">' + esc(node) + '</span>' + latHtml +
             (g.now === node ? svg('check', 'check') : '') +
             '</button>';
         });
-        html += '</div></div>';
+        html += '</div>';
       }
       html += '</section>';
     });
-    html += '</div></div>';
+    html += '</div>';
     view.innerHTML = html;
   }
 
@@ -1036,11 +1145,8 @@
       toast('测速完成');
     } finally {
       state.testingGroup = false;
-      const b = el('view').querySelector('[data-test-group="' + gi + '"]');
-      if (b) {
-        b.disabled = false;
-        b.innerHTML = svg('bolt') + '测速';
-      }
+      // 测速结束后重绘一次，更新组头的延迟胶囊与点阵。
+      if (state.tab === 'proxies' && !state.subpage) renderProxies();
     }
   }
 
@@ -1060,40 +1166,45 @@
     if (state.tab !== 'profiles') return;
     const view = el('view');
     if (!state.profiles) {
-      view.innerHTML = '<div class="card"><div class="empty">正在加载配置…</div></div>';
+      view.innerHTML = '<div class="bb-card bb-empty-card"><div class="empty">正在加载配置…</div></div>';
       return;
     }
     const items = state.profiles.profiles || [];
-    let html = '<div class="stack">';
-    html += '<button class="btn primary block" id="importBtn">' + svg('plus') + '导入配置</button>';
+    let html = '<div class="bb-page bb-profiles">';
+    html += '<button class="bb-pill-btn primary block" id="importBtn">' + svg('plus') + '导入配置</button>';
     if (!items.length) {
-      html += '<div class="card"><div class="empty">还没有配置，点击上方按钮导入订阅链接或 YAML。</div></div>';
+      html += '<div class="bb-card bb-empty-card"><div class="empty">还没有配置，点击上方按钮导入订阅链接或 YAML。</div></div>';
     }
-    html += '<div class="acc">';
     items.forEach((p, i) => {
       const open = state.profileOpen === p.name || (state.profileOpen === null && p.active);
-      const summary = (p.active ? '使用中 · ' : '') + fmtBytes(p.size);
-      html += '<section class="acc-item profile-card' + (open ? ' open' : '') + '" data-profile-index="' + i + '">' +
-        accHead('▤', esc(p.name), esc(summary), open, 'profile-' + i);
+      html += '<section class="bb-card bb-profile profile-card' + (open ? ' open' : '') + '" data-profile-index="' + i + '">' +
+        '<div class="bb-profile-head" data-acc="profile-' + i + '" role="button">' +
+          '<span class="bb-profile-ic">' + svg('doc') + '</span>' +
+          '<span class="bb-profile-main">' +
+            '<span class="bb-profile-name">' + esc(p.name) + '</span>' +
+            '<span class="bb-profile-sub">' + (p.active ? '<em class="bb-tag">使用中</em>' : '') + esc(fmtBytes(p.size)) + '</span>' +
+          '</span>' +
+          '<span class="bb-chev">' + (open ? '▾' : '›') + '</span>' +
+        '</div>';
       if (open) {
-        html += '<div class="acc-body">' +
-          '<div class="tool-list">' +
-            '<div class="tool-row"><span class="k">来源</span><span class="mono" style="word-break:break-all;text-align:right">' +
-              esc(p.source_url || '本地文件') + '</span></div>' +
-            '<div class="tool-row"><span class="k">大小</span><span class="mono">' + fmtBytes(p.size) + '</span></div>' +
-            '<div class="tool-row"><span class="k">更新于</span><span class="mono">' + esc(p.updated_at || '—') + '</span></div>' +
-            '<div class="tool-row"><span class="k">状态</span><span>' + (p.active ? '使用中' : '未启用') + '</span></div>' +
+        html += '<div class="bb-profile-body">' +
+          '<div class="bb-info">' +
+            '<div class="bb-info-row"><span>来源</span><b class="mono">' + esc(p.source_url || '本地文件') + '</b></div>' +
+            '<div class="bb-info-row"><span>大小</span><b class="mono">' + fmtBytes(p.size) + '</b></div>' +
+            '<div class="bb-info-row"><span>更新于</span><b>' + esc(p.updated_at || '—') + '</b></div>' +
+            '<div class="bb-info-row"><span>状态</span><b>' + (p.active ? '使用中' : '未启用') + '</b></div>' +
           '</div>' +
-          '<div class="profile-actions">' +
-            (p.active ? '' : '<button class="btn sm primary" data-profile-act="activate" data-index="' + i + '">启用</button>') +
-            (p.source_url ? '<button class="btn sm" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
-            '<button class="btn sm" data-profile-act="edit" data-index="' + i + '">' + svg('edit') + '编辑 YAML</button>' +
-            (p.active ? '' : '<button class="btn sm danger" data-profile-act="delete" data-index="' + i + '">' + svg('trash') + '删除</button>') +
-          '</div></div>';
+          '<div class="bb-btn-row">' +
+            (p.active ? '' : '<button class="bb-pill-btn primary" data-profile-act="activate" data-index="' + i + '">启用</button>') +
+            (p.source_url ? '<button class="bb-pill-btn" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
+            '<button class="bb-pill-btn" data-profile-act="edit" data-index="' + i + '">' + svg('edit') + '编辑 YAML</button>' +
+            (p.active ? '' : '<button class="bb-pill-btn danger" data-profile-act="delete" data-index="' + i + '">' + svg('trash') + '删除</button>') +
+          '</div>' +
+        '</div>';
       }
       html += '</section>';
     });
-    html += '</div></div>';
+    html += '</div>';
     view.innerHTML = html;
     const importBtn = el('importBtn');
     if (importBtn) importBtn.addEventListener('click', openImportModal);
@@ -1253,16 +1364,18 @@
   }
 
   async function openCoreModal() {
+    const hadCache = !!state.cores;
     // 有缓存时先立即渲染，避免每次点击内核管理都空白等待。
-    if (state.cores) renderCoreModal();
+    if (hadCache) renderCoreModal();
     try {
       const data = await api('/api/cores');
       const same = state.cores && JSON.stringify(state.cores) === JSON.stringify(data);
       state.cores = data;
-      // 数据没变化或弹窗已关闭时不重绘，避免切内核期间闪烁。
-      if (!same && document.querySelector('[data-core-pick]')) renderCoreModal();
+      const modalOpen = !!document.querySelector('#modal.show [data-core-pick]');
+      // 首次点击必须打开弹窗；已有缓存时只在数据变化且弹窗仍打开时刷新，避免闪烁。
+      if (!hadCache || (modalOpen && !same)) renderCoreModal();
     } catch (e) {
-      if (!state.cores) toast(e.message || '当前环境不支持导入内核');
+      if (!hadCache) toast(e.message || '当前环境不支持导入内核');
     }
   }
 
@@ -1775,51 +1888,29 @@
 
   function renderTools() {
     if (state.tab !== 'tools') return;
-    const summaries = {
-      rules: (state.tools.rules ? state.tools.rules.length + ' 条' : '—'),
-      logs: '实时',
-      unicom: '联通',
-      params: '可修改',
-      settings: '内存优化',
-      theme: themeModeLabel(state.themeMode),
-      about: '免责声明',
-    };
-    const desc = {
-      params: '端口、DNS、网络选项覆写',
-      rules: '规则列表 · ' + summaries.rules,
-      logs: '内核日志 · 实时刷新',
-      theme: '背景图、透明度、深浅色',
-      about: '版本与免责声明',
-    };
-    const row = (t) => {
-      const open = state.toolsTab === t.id;
-      return '<div class="mk-set-row" data-acc="tools-' + t.id + '" role="button">' +
-        '<span class="mk-set-main"><span class="mk-set-name">' + t.label + '</span>' +
-        '<span class="mk-set-desc">' + desc[t.id] + '</span></span>' +
-        '<span class="mk-chev2">' + (open ? '▾' : '›') + '</span></div>' +
-        (open ? '<div class="acc-body mk-set-body" id="toolsBody"></div>' : '');
-    };
-    const byId = (id) => TOOL_SECTIONS.find((t) => t.id === id);
-    const krow = (id, name, desc) => {
+    const row = (id, title, desc, icon) => {
       const open = state.toolsTab === id;
-      return '<div class="mk-set-row" data-acc="tools-' + id + '" role="button"><span class="mk-set-main">' +
-        '<span class="mk-set-name">' + name + '</span><span class="mk-set-desc">' + desc + '</span></span>' +
-        '<span class="mk-chev2">' + (open ? '▾' : '›') + '</span></div>' +
-        (open ? '<div class="acc-body mk-set-body" id="toolsBody"></div>' : '');
+      return '<div class="bb-tool-row' + (open ? ' open' : '') + '" data-acc="tools-' + id + '" role="button">' +
+        '<span class="bb-tool-ic">' + svg(icon) + '</span>' +
+        '<span class="bb-tool-main"><span class="bb-tool-name">' + title + '</span>' +
+        '<span class="bb-tool-desc">' + desc + '</span></span>' +
+        '<span class="bb-chev">' + (open ? '▾' : '›') + '</span></div>' +
+        (open ? '<div class="bb-tool-body" id="toolsBody"></div>' : '');
     };
-    el('view').innerHTML =
-      '<div class="mk-sec">网络</div><div class="mk-set-group">' +
-        krow('params', '运行参数', '端口、局域网、IPv6、日志与 TUN 栈') +
-        krow('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略') +
-        krow('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名') +
-        '<div class="mk-set-row" data-acc="tools-extra" role="button"><span class="mk-set-main">' +
-          '<span class="mk-set-name">流量与 Host</span><span class="mk-set-desc">通用流量、Host 自定义、内存优化</span></span>' +
-          '<span class="mk-chev2">' + (state.toolsTab === 'extra' ? '▾' : '›') + '</span></div>' +
-        (state.toolsTab === 'extra' ? '<div class="acc-body mk-set-body" id="toolsBody"></div>' : '') +
+    el('view').innerHTML = '<div class="bb-page bb-settings">' +
+      '<div class="bb-sec-title">网络</div>' +
+      '<div class="bb-card bb-tool-group">' +
+        row('params', '运行参数', '端口、局域网、IPv6、日志与 TUN 栈', 'tune') +
+        row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
+        row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
+        row('extra', '流量与 Host', '通用流量、Host 自定义、内存优化', 'updown') +
       '</div>' +
-      '<div class="mk-sec">通用</div><div class="mk-set-group">' +
-        row(byId('theme')) + row(byId('about')) +
-      '</div>';
+      '<div class="bb-sec-title">通用</div>' +
+      '<div class="bb-card bb-tool-group">' +
+        row('theme', '主题', '背景图、透明度、深浅色', 'moon') +
+        row('about', '关于', '版本与免责声明', 'info') +
+      '</div>' +
+    '</div>';
     renderToolsBody();
   }
 
@@ -1967,27 +2058,27 @@
     const cfg = ov.configs || {};
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
     const rows = [
-      ['⇄', '#007aff', '混合端口', cfg['mixed-port'] != null ? cfg['mixed-port'] : '—', 'mixed-port'],
-      ['⇄', '#5856d6', 'SOCKS 端口', cfg['socks-port'] != null ? cfg['socks-port'] : '—', 'socks-port'],
-      ['⇄', '#34c759', 'HTTP 端口', cfg['port'] != null ? cfg['port'] : '—', 'port'],
-      ['⌂', '#ff9500', '允许局域网', cfg['allow-lan'] ? '开启' : '关闭', 'allow-lan'],
-      ['⁶', '#5ac8fa', 'IPv6', cfg['ipv6'] ? '开启' : '关闭', 'ipv6'],
-      ['≡', '#8e8e93', '日志等级', cfg['log-level'] || '—', 'log-level'],
-      ['▣', '#af52de', 'TUN 模式', tun.enable ? '开启' : '关闭', ''],
-      ['▤', '#ff2d55', 'TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—'), 'tun-stack'],
+      [svg('updown'), '混合端口', cfg['mixed-port'] != null ? cfg['mixed-port'] : '—', 'mixed-port'],
+      [svg('updown'), 'SOCKS 端口', cfg['socks-port'] != null ? cfg['socks-port'] : '—', 'socks-port'],
+      [svg('updown'), 'HTTP 端口', cfg['port'] != null ? cfg['port'] : '—', 'port'],
+      [svg('globe'), '允许局域网', cfg['allow-lan'] ? '开启' : '关闭', 'allow-lan'],
+      [svg('globe'), 'IPv6', cfg['ipv6'] ? '开启' : '关闭', 'ipv6'],
+      [svg('rules'), '日志等级', cfg['log-level'] || '—', 'log-level'],
+      [svg('chip'), 'TUN 模式', tun.enable ? '开启' : '关闭', ''],
+      [svg('doc'), 'TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—'), 'tun-stack'],
     ];
-    let html = '<div class="s-group">';
+    let html = '<div class="bb-param-list">';
     rows.forEach((r) => {
-      html += '<div class="s-row"' + (r[4] ? ' data-cfg="' + r[4] + '"' : '') + '>' +
-        '<span class="s-ic" style="background:' + r[1] + '">' + r[0] + '</span>' +
-        '<span class="s-main"><span class="s-name">' + r[2] + '</span></span>' +
-        '<span class="s-val">' + esc(String(r[3])) + (r[4] ? ' ›' : '') + '</span></div>';
+      html += '<div class="bb-param-row"' + (r[3] ? ' data-cfg="' + r[3] + '"' : '') + ' role="button">' +
+        '<span class="bb-param-ic">' + r[0] + '</span>' +
+        '<span class="bb-param-name">' + r[1] + '</span>' +
+        '<span class="bb-param-val">' + esc(String(r[2])) + (r[3] ? ' ›' : '') + '</span></div>';
     });
-    html += '<div class="s-row" data-pref="delay-timeout">' +
-      '<span class="s-ic" style="background:#ffcc00">⏱</span>' +
-      '<span class="s-main"><span class="s-name">延迟测试超时</span></span>' +
-      '<span class="s-val">' + esc(String(Number((() => { try { return localStorage.getItem('mihomo-delay-timeout'); } catch (e) { return ''; } })()) || 3000)) + ' ms ›</span></div>';
-    html += '</div><div class="card-note" style="padding:8px 4px 0">点每行可修改，保存后自动重启内核。</div>';
+    html += '<div class="bb-param-row" data-pref="delay-timeout" role="button">' +
+      '<span class="bb-param-ic">' + svg('bolt') + '</span>' +
+      '<span class="bb-param-name">延迟测试超时</span>' +
+      '<span class="bb-param-val">' + esc(String(Number((() => { try { return localStorage.getItem('mihomo-delay-timeout'); } catch (e) { return ''; } })()) || 3000)) + ' ms ›</span></div>';
+    html += '</div><div class="bb-note" style="padding:8px 2px 0">点每行可修改，保存后自动重启内核。</div>';
     box.innerHTML = html;
   }
 
@@ -2245,7 +2336,7 @@
       '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
       '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
       "</section>" +
-      '<button id="ucFab" title="悬浮窗设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:#2f6bff;color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(47,107,255,.45);z-index:60;cursor:pointer">⚙</button></div>';
+      '<button id="ucFab" title="悬浮窗设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer">⚙</button></div>';
     box.innerHTML = html;
 
     const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
@@ -2253,6 +2344,7 @@
     const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('联通流量悬浮窗', overlayCardHtml()); bindOverlayControls(); });
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
+    const genBtn = el('ucGenAppId');
     if (genBtn) genBtn.addEventListener('click', async () => {
       genBtn.disabled = true;
       genBtn.textContent = '获取中…';
@@ -2910,6 +3002,7 @@
       if (act === 'theme') {
         setTheme(state.theme === 'dark' ? 'light' : 'dark');
         if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
+        if (state.tab === 'home') updateHome();
         return;
       }
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
