@@ -20,6 +20,13 @@ Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置�
 |---|---|
 | `MihomoProxy-0.5.32-b78-android-arm64.apk` | Android arm64-v8a 完整 VPN 版（Android 8.0+），签名与正式版一致，可直接覆盖安装 |
 
+> **国内下载提示**：GitHub 的下载域名 `release-assets.githubusercontent.com` 在国内常超时（`ERR_TIMED_OUT`）。可改用加速镜像（在原下载地址前加镜像前缀）：
+>
+> - 镜像一：`https://ghproxy.net/https://github.com/chinalfg/mihomobox/releases/download/v0.5.32-b78/MihomoProxy-0.5.32-b78-android-arm64.apk`
+> - 镜像二：`https://gh-proxy.com/https://github.com/chinalfg/mihomobox/releases/download/v0.5.32-b78/MihomoProxy-0.5.32-b78-android-arm64.apk`
+>
+> 也可下载 [SHA256SUMS.txt](https://github.com/chinalfg/mihomobox/releases/download/v0.5.32-b78/SHA256SUMS.txt)，核对 APK 的 SHA256 为 `03bd1e1932dc1713809b8fde8bd94b08f45b0a34a6084870e01adc4de7393a70`。镜像为第三方代理，若失效可换用另一个或稍后重试。
+
 ## 功能
 
 ### 首页
