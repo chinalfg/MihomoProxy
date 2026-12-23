@@ -391,8 +391,8 @@
         '</div>';
       return;
     }
-    const APP_PACKAGE = 'com.mihomobox.app';
-    const titles = { home: APP_PACKAGE, proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
+    const APP_TITLE = 'Mihomo Proxy';
+    const titles = { home: APP_TITLE, proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
@@ -404,7 +404,7 @@
       actions += '<button class="round-btn" data-head="theme" title="切换深浅色">' + svg('moon') + '</button>';
     }
     $('#pageHead').innerHTML =
-      '<div class="bb-title-wrap"><h1 class="page-title' + (state.tab === 'home' ? ' bb-pkg' : '') + '">' + (titles[state.tab] || APP_PACKAGE) + '</h1>' +
+      '<div class="bb-title-wrap"><h1 class="page-title' + (state.tab === 'home' ? ' bb-pkg' : '') + '">' + (titles[state.tab] || APP_TITLE) + '</h1>' +
       (state.tab === 'home' ? '<span class="bb-badge">PRE</span>' : '') + '</div>' +
       '<div class="head-actions">' + actions + '</div>';
   }
