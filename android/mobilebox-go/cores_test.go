@@ -374,3 +374,34 @@ func TestHandleCoreImportRejectsUnknownGzipPayload(t *testing.T) {
 		t.Fatalf("non-elf gz: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+
+func TestCoreLogWriterStripsAnsiAndDetectsLevel(t *testing.T) {
+	st := &appState{}
+	w := &coreLogWriter{s: st, level: "error", last: &lastLineBox{}}
+	raw := "\x1b[2m2026-12-23T09:20:46.688180Z\x1b[0m \x1b[33m WARN\x1b[0m \x1b[2mdance_rs::tun::tcp\x1b[0m\x1b[2m:\x1b[0m TUN TCP socket pool exhausted\n"
+	if _, err := w.Write([]byte(raw)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if len(st.logs) != 1 {
+		t.Fatalf("logs = %d, want 1", len(st.logs))
+	}
+	got := st.logs[0]
+	if got.Level != "warning" {
+		t.Fatalf("level = %q, want warning", got.Level)
+	}
+	if strings.ContainsRune(got.Msg, 0x1b) {
+		t.Fatalf("msg still contains ANSI escape: %q", got.Msg)
+	}
+	if !strings.Contains(got.Msg, "TUN TCP socket pool exhausted") {
+		t.Fatalf("msg = %q", got.Msg)
+	}
+	// 无级别标记的 stderr 仍回退为 error
+	w2 := &coreLogWriter{s: st, level: "error", last: &lastLineBox{}}
+	if _, err := w2.Write([]byte("fatal: something broke\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if st.logs[len(st.logs)-1].Level != "error" {
+		t.Fatalf("fallback level = %q", st.logs[len(st.logs)-1].Level)
+	}
+}

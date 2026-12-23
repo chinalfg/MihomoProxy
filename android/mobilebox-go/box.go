@@ -316,6 +316,9 @@ func levelName(l log.LogLevel) string {
 }
 
 func (s *appState) appendLog(level, msg string) {
+	if level == "warn" {
+		level = "warning"
+	}
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 	s.logSeq++

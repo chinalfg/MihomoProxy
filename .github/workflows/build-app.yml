@@ -84,7 +84,7 @@ jobs:
         if: steps.upstream.outputs.build == 'true'
         run: |
           set -euo pipefail
-          cp web/app.js web/index.html web/pages.css web/style.css android/mobilebox-go/web/
+          cp web/app.js web/index.html web/pages.css web/style.css web/theme.css android/mobilebox-go/web/
           git diff --stat -- android/mobilebox-go/web || true
 
       - name: 克隆内核源码

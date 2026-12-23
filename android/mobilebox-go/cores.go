@@ -666,6 +666,48 @@ func (b *lastLineBox) get() string {
 	return b.text
 }
 
+// stripLogANSI removes CSI color sequences emitted by Rust tracing colors.
+func stripLogANSI(s string) string {
+	if !strings.ContainsRune(s, 0x1b) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) {
+				c := s[j]
+				if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+					break
+				}
+				j++
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// coreLineLevel detects the tracing level from a core log line, falling back
+// to the stream's default level when no level tag is present.
+func coreLineLevel(line, fallback string) string {
+	for _, p := range []struct{ tag, level string }{
+		{" ERROR ", "error"},
+		{" WARN ", "warning"},
+		{" INFO ", "info"},
+		{" DEBUG ", "debug"},
+		{" TRACE ", "debug"},
+	} {
+		if strings.Contains(line, p.tag) {
+			return p.level
+		}
+	}
+	return fallback
+}
+
 // coreLogWriter turns a child process' stdout/stderr into in-app log lines.
 type coreLogWriter struct {
 	s     *appState
@@ -683,13 +725,13 @@ func (w *coreLogWriter) Write(p []byte) (int, error) {
 		if idx < 0 {
 			break
 		}
-		line := strings.TrimRight(string(w.buf[:idx]), "\r")
+		line := strings.TrimRight(stripLogANSI(string(w.buf[:idx])), "\r")
 		w.buf = w.buf[idx+1:]
 		if strings.TrimSpace(line) != "" {
 			if w.last != nil {
 				w.last.set(line)
 			}
-			w.s.appendLog(w.level, "[core] "+line)
+			w.s.appendLog(coreLineLevel(line, w.level), "[core] "+line)
 		}
 	}
 	if len(w.buf) > 8192 {
