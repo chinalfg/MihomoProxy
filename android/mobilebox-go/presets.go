@@ -33,9 +33,9 @@ var corePresets = []corePreset{
 	},
 	{
 		ID:      "preset-clash-rs",
-		Name:    "Clash RS (Rust · 低内存)",
-		File:    "preset/clash-rs.gz",
-		Version: "0.5.6",
+		Name:    "Dance RS (Rust · 低内存)",
+		File:    "preset/dance-rs.gz",
+		Version: "0.5.7",
 	},
 }
 

@@ -1,6 +1,6 @@
-// 适配 clash-rs (Rust) 内核的精简覆写脚本
+// 适配 dance-rs (Rust) 内核的精简覆写脚本
 // 用法：配置 → 长按当前配置 → 扩展 → 脚本 → 新建，粘贴后启用
-// 说明：clash-rs 不支持 RULE-SET / rule-providers / include-all / dns 出站，
+// 说明：dance-rs 不支持 RULE-SET / rule-providers / include-all / dns 出站，
 //       本脚本用内联规则替代，代理组自动列出订阅中的所有节点。
 function main(config) {
   config["mixed-port"] = 7890;
@@ -8,7 +8,7 @@ function main(config) {
   config["ipv6"] = true;
   config["log-level"] = "info";
 
-  // DNS：clash-rs 识别 enhanced-mode: fake-ip，也识别 fake-ip: true
+  // DNS：dance-rs 识别 enhanced-mode: fake-ip，也识别 fake-ip: true
   config["dns"] = {
     enable: true,
     listen: "127.0.0.1:1053",
@@ -26,7 +26,7 @@ function main(config) {
     fallback: ["8.8.8.8", "1.1.1.1"]
   };
 
-  // 只保留 clash-rs 支持的节点（剔除 dns/hysteria2/wireguard/tuic 等）
+  // 只保留 dance-rs 支持的节点（剔除 dns/hysteria2/wireguard/tuic 等）
   var supported = { direct: 1, ss: 1, shadowsocks: 1, socks5: 1, http: 1, vmess: 1, vless: 1, trojan: 1 };
   var proxies = config["proxies"] || [];
   var kept = [];
