@@ -35,7 +35,7 @@ var corePresets = []corePreset{
 		ID:      "preset-clash-rs",
 		Name:    "Clash RS (Rust · 低内存)",
 		File:    "preset/clash-rs.gz",
-		Version: "0.5.3",
+		Version: "0.5.4",
 	},
 }
 
