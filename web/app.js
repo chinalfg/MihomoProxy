@@ -979,7 +979,14 @@
       }
     }
     const pv = state.proxyView;
-    let html = '<div class="bb-page bb-proxies">';
+    const viewCls = [
+      'proxy-view',
+      'style-' + (pv.style === 'flat' ? 'flat' : 'card'),
+      'layout-' + (pv.layout === 'grid1' ? 'grid1' : 'grid2'),
+      'size-' + (['sm', 'md', 'lg'].includes(pv.size) ? pv.size : 'md'),
+      pv.icons === 'off' ? 'no-icons' : '',
+    ].filter(Boolean).join(' ');
+    let html = '<div class="bb-page bb-proxies ' + viewCls + '">';
     if (filters.length) {
       html += '<div class="bb-filter-bar">' +
         '<button class="filter-chip ' + (state.proxyFilter === '' ? 'active' : '') + '" data-proxy-filter="">全部</button>' +
