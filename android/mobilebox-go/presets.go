@@ -26,16 +26,10 @@ type corePreset struct {
 
 var corePresets = []corePreset{
 	{
-		ID:      "preset-mihomo-smart",
-		Name:    "Mihomo Smart + eBPF + 钉钉直连",
-		File:    "preset/mihomo-smart-ebpf.gz",
-		Version: "alpha-smart-71f9b98-ebpf-zero",
-	},
-	{
 		ID:      "preset-clash-rs",
-		Name:    "Dance RS (Rust · 低内存)",
+		Name:    "Dance RS+Smart+钉钉直连",
 		File:    "preset/dance-rs.gz",
-		Version: "0.5.14",
+		Version: "0.5.15",
 	},
 }
 
@@ -322,4 +316,12 @@ func (s *appState) warmPresets() {
 			s.appendLog("warn", "[app] 预置内核准备失败: "+err.Error())
 		}
 	}
+}
+
+// defaultCoreID is the sole bundled core used when no core is explicitly selected.
+func defaultCoreID() string {
+	if len(corePresets) > 0 {
+		return corePresets[0].ID
+	}
+	return coreBuiltin
 }

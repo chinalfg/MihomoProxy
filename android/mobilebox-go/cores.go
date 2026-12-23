@@ -88,6 +88,12 @@ func (s *appState) initCores() {
 		}
 	}
 	s.cores = valid
+	// 旧版本用户可能停留在内置内核或被移除的 Go 预置内核上；升级后自动迁移到唯一内核。
+	if s.profileState != nil {
+		if id, _ := s.profileState["core_id"].(string); id == coreBuiltin || id == "preset-mihomo-smart" {
+			s.profileState["core_id"] = defaultCoreID()
+		}
+	}
 }
 
 // saveCoresLocked persists the index; callers must hold appState.mu.
@@ -128,7 +134,10 @@ func (s *appState) coreID() string {
 
 func (s *appState) coreIDLocked() string {
 	id, _ := s.profileState["core_id"].(string)
-	if id == "" || id == coreBuiltin {
+	if id == "" {
+		return defaultCoreID()
+	}
+	if id == coreBuiltin {
 		return coreBuiltin
 	}
 	for _, e := range s.cores {
@@ -136,7 +145,7 @@ func (s *appState) coreIDLocked() string {
 			return id
 		}
 	}
-	return coreBuiltin
+	return defaultCoreID()
 }
 
 func (s *appState) currentCoreInfo() map[string]any {
@@ -307,14 +316,12 @@ func (s *appState) handleCoreCurrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(body.ID)
-	if id == "" {
-		id = coreBuiltin
+	if id == "" || id == coreBuiltin {
+		id = defaultCoreID()
 	}
-	if id != coreBuiltin {
-		if _, ok := s.findCore(id); !ok {
-			writeErr(w, 404, "内核不存在")
-			return
-		}
+	if _, ok := s.findCore(id); !ok {
+		writeErr(w, 404, "内核不存在")
+		return
 	}
 	prev := s.coreID()
 	s.mu.Lock()
@@ -366,7 +373,7 @@ func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id s
 	s.cores = append(s.cores[:idx], s.cores[idx+1:]...)
 	s.saveCoresLocked()
 	if cur, _ := s.profileState["core_id"].(string); cur == id {
-		s.profileState["core_id"] = coreBuiltin
+		s.profileState["core_id"] = defaultCoreID()
 		s.saveState()
 		wasCurrent = true
 	}

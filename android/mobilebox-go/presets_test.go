@@ -49,26 +49,14 @@ func TestPresetIsListedAndNotDeletable(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	var preset *coreEntry
-	var rustPreset *coreEntry
-	for i := range body.Cores {
-		switch body.Cores[i].ID {
-		case "preset-mihomo-smart":
-			preset = &body.Cores[i]
-		case "preset-clash-rs":
-			rustPreset = &body.Cores[i]
-		}
+	if len(body.Cores) != 1 {
+		t.Fatalf("expected exactly one bundled core, got %d: %s", len(body.Cores), rec.Body.String())
 	}
-	if preset == nil {
-		t.Fatalf("bundled mihomo core missing from %s", rec.Body.String())
-	}
-	if rustPreset == nil || rustPreset.Arch != "arm64" || rustPreset.Size < 1<<20 {
-		t.Fatalf("bundled dance-rs core missing or invalid: %+v", rustPreset)
-	}
-	if preset.Name != "Mihomo Smart + eBPF + 钉钉直连" || preset.Arch != "arm64" {
+	preset := &body.Cores[0]
+	if preset.ID != "preset-clash-rs" || preset.Name != "Dance RS+Smart+钉钉直连" || preset.Arch != "arm64" {
 		t.Fatalf("unexpected preset entry: %+v", *preset)
 	}
-	if preset.Size < 50<<20 {
+	if preset.Size < 1<<20 {
 		t.Fatalf("expected unpacked size from gzip trailer, got %d", preset.Size)
 	}
 
@@ -197,11 +185,11 @@ func TestPresetRealCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.initCores()
-	entry, ok := s.findCore("preset-mihomo-smart")
+	entry, ok := s.findCore("preset-clash-rs")
 	if !ok {
-		t.Fatal("bundled mihomo-smart core not registered")
+		t.Fatal("bundled dance-rs core not registered")
 	}
-	if entry.Name != "Mihomo Smart + eBPF + 钉钉直连" {
+	if entry.Name != "Dance RS+Smart+钉钉直连" {
 		t.Fatalf("unexpected name: %q", entry.Name)
 	}
 	if err := s.materializePreset(entry.ID); err != nil {
@@ -211,7 +199,7 @@ func TestPresetRealCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Size() < 20<<20 {
+	if st.Size() < 1<<20 {
 		t.Fatalf("unexpected core size: %d", st.Size())
 	}
 	if version := s.findCoreMust(t, entry.ID).Version; version == "" {

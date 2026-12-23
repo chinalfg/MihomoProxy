@@ -52,6 +52,13 @@ func TestEndToEnd(t *testing.T) {
 	if err := Init(t.TempDir()); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
+	// 本测试覆盖进程内 Go 引擎；默认内核已是唯一的外部 Rust 预置内核。
+	st.mu.Lock()
+	if st.profileState == nil {
+		st.profileState = map[string]any{}
+	}
+	st.profileState["core_id"] = coreBuiltin
+	st.mu.Unlock()
 	base := fmt.Sprintf("http://127.0.0.1:%d", Port())
 
 	resp, err := http.Get(base + "/")

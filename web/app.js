@@ -967,7 +967,7 @@
     const data = state.proxies;
     const groups = Object.entries(data.proxies || {})
       .filter(([, p]) => Array.isArray(p.all) && p.all.length > 0)
-      .filter(([, p]) => ['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay'].includes(p.type));
+      .filter(([, p]) => ['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Smart', 'Relay'].includes(p.type));
     state.proxyGroups = groups.map(([name, p]) => ({ name: name, now: p.now || '', type: p.type, all: p.all.slice() }));
     const mode = (state.overview && state.overview.configs && state.overview.configs.mode) || data.mode || 'rule';
     const filters = (state.proxyRes && state.proxyRes.filters) || [];
@@ -1297,8 +1297,7 @@
 
   function coreLabel(ov) {
     const c = (ov && ov.core) || null;
-    if (!c || !c.id || c.id === 'builtin') return '内置内核';
-    return c.name || '外部内核';
+    return (c && c.name) || 'Dance RS+Smart+钉钉直连';
   }
 
   function coreRow(id, name, meta, active, removable) {
@@ -1316,22 +1315,17 @@
 
   function renderCoreModal() {
     const d = state.cores || {};
-    const cur = d.current || 'builtin';
-    const builtin = d.builtin || {};
-    const ov = state.overview || {};
-    const bv = cur === 'builtin' && ov.version ? ov.version : (builtin.version || '');
-    const builtinMeta = (bv ? String(bv).replace(/^alpha-smart-/, '') + ' · ' : '') + 'arm64 · 随 App 内置';
     const list = d.cores || [];
+    const cur = d.current || (list[0] && list[0].id) || '';
     const curEntry = list.find((c) => c.id === cur);
-    const curName = cur === 'builtin' ? '内置内核' : ((curEntry && curEntry.name) || '外部内核');
+    const curName = (curEntry && curEntry.name) || 'Dance RS+Smart+钉钉直连';
     let html = '<div class="core-modal">' +
       '<div class="core-summary">当前内核：<b>' + esc(curName) + '</b></div>' +
       '<div class="core-list">' +
-      coreRow('builtin', '内置内核', builtinMeta, cur === 'builtin', false) +
       list.map((c) => coreRow(
         c.id,
         c.name || '未命名内核',
-        [c.preset ? '随 App 预置' : '', c.version || '版本未知', c.arch || '—', fmtBytes(c.size)].filter(Boolean).join(' · '),
+        [c.version || '版本未知', c.arch || '—', fmtBytes(c.size)].filter(Boolean).join(' · '),
         cur === c.id,
         !c.preset
       )).join('') +
@@ -1339,11 +1333,9 @@
       '<div class="core-import">' +
         '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
         '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
-        '<div class="card-note">列表中标「随 App 预置」的内核已打包在安装包内，首次使用时自动解压（无需联网）。预置的 <b>Dance RS (Rust)</b> 内核内存占用更低，内置 mihomo 始终保留，可随时点选切换；Dance RS 已支持 VLESS Reality / XTLS Vision / SS2022 / Hysteria2(含 Salamander) / TuIC v5 / WireGuard / include-all / RULE-SET(MRS) / type: dns，以及 SOCKS5 / Shadowsocks / SS2022 / WireGuard 的 UDP 经代理中继；VLESS / VMess / Trojan / Hysteria2 / TuIC 的 UDP 中继仍在补齐中；也支持自行导入 mihomo / Clash.Meta 兼容内核（arm64 ELF 可执行文件，需支持 -d / -f 参数与 TUN file-descriptor）；官方发布的 <b>.gz</b> / <b>.zip</b> 压缩包可直接选择，会自动解压校验。点一下即可切换，正在运行时自动重启内核，配置与界面保持不变。</div>' +
       '</div>' +
       '<div class="core-import"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
-      '<span class="pill blue">' + esc(ov.version || '—') + '</span></div>' +
-      '<div class="card-note">内置内核随 App 打包，更新内核即更新 App。点下面按钮检查 GitHub 上的最新版本。</div>' +
+      '<span class="pill blue">' + esc((state.overview && state.overview.version) || '—') + '</span></div>' +
       '<div class="row gap-10 mt-14"><button class="btn primary" id="kernelUpdateBtn">检查更新</button>' +
       '<span class="card-note" id="kernelUpdateNote" style="margin-top:0"></span></div></div>' +
       '</div>';
@@ -2947,7 +2939,7 @@
     const corePick = target.closest('[data-core-pick]');
     if (corePick) {
       const id = corePick.dataset.corePick;
-      const cur = (state.cores && state.cores.current) || 'builtin';
+      const cur = (state.cores && state.cores.current) || '';
       if (id === cur || corePick.disabled || state.coreSwitching) return;
       const prevOverview = state.overview;
       state.coreSwitching = true;
@@ -2958,9 +2950,7 @@
       }
       const picked = ((state.cores && state.cores.cores) || []).find((c) => c.id === id);
       state.overview = Object.assign({}, state.overview, {
-        core: id === 'builtin'
-          ? { id: 'builtin', name: '内置内核', builtin: true }
-          : { id: id, name: (picked && picked.name) || '外部内核', builtin: false },
+        core: { id: id, name: (picked && picked.name) || 'Dance RS+Smart+钉钉直连', builtin: false },
         version: ''
       });
       updateHeaderSub();

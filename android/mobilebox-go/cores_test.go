@@ -147,10 +147,10 @@ func TestHandleCoresFlow(t *testing.T) {
 		t.Fatalf("expected 400 for amd64, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// list contains the imported core and current is builtin
+	// list contains the imported core and current is the sole bundled preset
 	rec = httptest.NewRecorder()
 	s.handleCores(rec, httptest.NewRequest(http.MethodGet, "/api/cores", nil))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"builtin"`) || !strings.Contains(rec.Body.String(), imported.Core.ID) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"preset-clash-rs"`) || !strings.Contains(rec.Body.String(), imported.Core.ID) {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -178,23 +178,23 @@ func TestHandleCoresFlow(t *testing.T) {
 		t.Fatalf("unknown id: %d", rec.Code)
 	}
 
-	// delete falls back to builtin and removes files
+	// delete falls back to the sole bundled preset and removes files
 	rec = httptest.NewRecorder()
 	s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/"+imported.Core.ID, nil), imported.Core.ID)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"builtin"`) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"preset-clash-rs"`) {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 	}
-	if got := s.coreID(); got != coreBuiltin {
+	if got := s.coreID(); got != defaultCoreID() {
 		t.Fatalf("coreID() after delete = %s", got)
 	}
 	if _, err := os.Stat(filepath.Join(s.coresDir, imported.Core.ID)); !os.IsNotExist(err) {
 		t.Fatalf("core dir still exists: %v", err)
 	}
 	if rec := httptest.NewRecorder(); func() int {
-		s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/builtin", nil), coreBuiltin)
+		s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/"+defaultCoreID(), nil), defaultCoreID())
 		return rec.Code
 	}() != 400 {
-		t.Fatalf("builtin delete should be rejected: %d", rec.Code)
+		t.Fatalf("bundled preset delete should be rejected: %d", rec.Code)
 	}
 }
 
