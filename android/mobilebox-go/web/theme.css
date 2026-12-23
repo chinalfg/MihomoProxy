@@ -470,6 +470,12 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 .bb-clickable:active { transform: scale(.985); }
 .bb-clickable .bb-chev { font-size: 15px; }
 
+/* 启动时间卡片：时间与标签居中 */
+.bb-uptime-card .bb-big { text-align: center; }
+.bb-uptime-card .bb-sub { text-align: center; }
+.bb-hostval { font-size: 15.5px; margin-top: 12px; }
+.bb-hostval.on { color: var(--blue-tint); }
+
 /* 首页页头显示包名 */
 .page-title.bb-pkg { font-size: 21px; font-family: var(--font); letter-spacing: -.1px; }
 

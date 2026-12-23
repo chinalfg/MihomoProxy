@@ -40,6 +40,10 @@
     eyeoff: '<path d="m3 3 18 18"/><path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.4 4.4 9.4 6a15 15 0 0 1-3 3.7M6.4 7.4A15 15 0 0 0 2.6 12c1 1.6 4.4 6 9.4 6 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
     text: '<path d="M5 6h14M12 6v13M9 19h6"/>',
     chip: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v2M14 3v2M10 19v2M14 19v2M3 10h2M3 14h2M19 10h2M19 14h2"/>',
+    upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+    link: '<path d="M10 13.5a4.5 4.5 0 0 0 6.4 0l2.1-2.1a4.5 4.5 0 0 0-6.4-6.4L11 6.1"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4 0l-2.1 2.1a4.5 4.5 0 0 0 6.4 6.4L13 17.9"/>',
+    clipboard: '<rect x="6" y="4" width="12" height="17" rx="2.5"/><path d="M9 4V2.8h6V4M9 10h6M9 14h6M9 18h4"/>',
+    fresh: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/>',
   };
 
   function svg(name, cls) {
@@ -52,6 +56,31 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  function readTextFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取文件失败'));
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+
+  function fileStem(name) {
+    return String(name || '').replace(/\.[^.]+$/, '').trim();
+  }
+
+  function uniqueName(base, names) {
+    const clean = base || '未命名';
+    if (names.indexOf(clean) < 0) return clean;
+    let n = 2;
+    while (names.indexOf(clean + ' (' + n + ')') >= 0) n++;
+    return clean + ' (' + n + ')';
+  }
+
+  async function importProfile(payload) {
+    await api('/api/profiles/import', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
   const state = {
     tab: 'home',
     theme: localStorage.getItem('mihomo-theme') || 'light',
@@ -60,6 +89,8 @@
     egressLoading: false,
     quota: null,
     quotaLoading: false,
+    hostOverride: null,
+    hostLoaded: false,
     speeds: { down: 0, up: 0, last: null },
     proxies: null,
     latency: {},
@@ -395,6 +426,7 @@
     const titles = { home: APP_TITLE, proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
     let actions = '';
     if (state.tab === 'profiles') {
+      actions += '<button class="round-btn" data-head="addprofile" title="导入订阅">' + svg('plus') + '</button>';
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
     if (state.tab === 'proxies') {
@@ -575,10 +607,23 @@
           '<div class="bb-eg"><span>直连</span><b id="egressDirect">—</b></div>' +
           '<div class="bb-eg"><span>代理</span><b id="egressProxied">—</b></div>' +
         '</section>' +
-        '<section class="bb-card bb-mini">' +
+        '<section class="bb-card bb-mini bb-uptime-card">' +
           '<div class="bb-card-head"><span class="bb-ic">' + svg('power') + '</span><span class="bb-card-title">启动时间</span></div>' +
           '<div class="bb-big" id="tileUptime">—</div>' +
           '<div class="bb-sub"><span class="bb-chip sm" id="tileModeChip">' + modeLabel(mode) + '</span> <span class="bb-chip sm" id="tileStack">' + esc(String(stackLabel).toUpperCase()) + '</span></div>' +
+        '</section>' +
+
+        '<section class="bb-card bb-mini bb-clickable" id="homeQuotaCard" role="button">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('updown') + '</span><span class="bb-card-title">通用流量</span>' +
+            '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
+          '<div class="bb-big" id="homeQuotaUsed">—</div>' +
+          '<div class="bb-sub bb-ellipsis" id="homeQuotaSub">套餐流量</div>' +
+        '</section>' +
+        '<section class="bb-card bb-mini bb-clickable" id="homeHostCard" role="button">' +
+          '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">自定义 Host</span>' +
+            '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
+          '<div class="bb-big bb-hostval bb-ellipsis" id="homeHostVal">—</div>' +
+          '<div class="bb-sub bb-ellipsis" id="homeHostSub">普通模式</div>' +
         '</section>' +
       '</div>' +
 
@@ -820,6 +865,8 @@
 
   function updateQuota() {
     if (state.tab !== 'home' && state.tab !== 'tools') return;
+    updateHomeQuota();
+    updateHomeHost();
     const q = state.quota;
     const summary = el('quotaSummary');
     if (summary) {
@@ -851,6 +898,44 @@
     el('quotaExpire').textContent = q.expire ? '到期 ' + fmtDate(q.expire) : '';
     const labels = { manual: '手动设置', subscription: '订阅流量信息', provider: '内核 Provider' };
     el('quotaNote').textContent = '来源：' + (labels[q.from] || '未知') + (q.updated_at ? ' · 更新于 ' + q.updated_at : '');
+  }
+
+  function updateHomeQuota() {
+    const usedEl = el('homeQuotaUsed');
+    if (!usedEl) return;
+    const sub = el('homeQuotaSub');
+    const q = state.quota;
+    if (!q || !q.available || !q.total) {
+      usedEl.textContent = '—';
+      if (sub) sub.textContent = q && q.source_url ? '未获取到配额' : '未设置配额';
+      return;
+    }
+    const pct = Math.min(100, Math.max(0, q.used / q.total * 100));
+    const remain = Math.max(0, q.total - q.used);
+    usedEl.textContent = fmtBytes(q.used);
+    if (sub) sub.textContent = '/ ' + fmtBytes(q.total) + ' · 剩 ' + fmtBytes(remain);
+  }
+
+  function updateHomeHost() {
+    const valEl = el('homeHostVal');
+    if (!valEl) return;
+    const h = state.hostOverride || {};
+    const cur = h.host || '';
+    const on = !!(h.enabled && cur);
+    valEl.textContent = cur || '普通模式';
+    valEl.classList.toggle('on', on);
+    const sub = el('homeHostSub');
+    if (sub) sub.textContent = on ? '已启用 · 点击管理' : (cur ? '已停用 · 点击管理' : '点击设置');
+  }
+
+  function loadHostOverride() {
+    if (state.hostLoaded) return Promise.resolve(state.hostOverride);
+    state.hostLoaded = true;
+    return api('/api/host-override').then((d) => {
+      state.hostOverride = d;
+      updateHomeHost();
+      return d;
+    }).catch(() => state.hostOverride);
   }
 
   async function loadQuota(force) {
@@ -1160,9 +1245,9 @@
     }
     const items = state.profiles.profiles || [];
     let html = '<div class="bb-page bb-profiles">';
-    html += '<button class="bb-pill-btn primary block" id="importBtn">' + svg('plus') + '导入配置</button>';
+    html += '<button class="bb-pill-btn primary block" id="importBtn">' + svg('plus') + '导入订阅</button>';
     if (!items.length) {
-      html += '<div class="bb-card bb-empty-card"><div class="empty">还没有配置，点击上方按钮导入订阅链接或 YAML。</div></div>';
+      html += '<div class="bb-card bb-empty-card"><div class="empty">还没有订阅，支持文件、链接、剪贴板或空白配置导入。</div></div>';
     }
     items.forEach((p, i) => {
       const open = state.profileOpen === p.name || (state.profileOpen === null && p.active);
@@ -1186,6 +1271,7 @@
           '<div class="bb-btn-row">' +
             (p.active ? '' : '<button class="bb-pill-btn primary" data-profile-act="activate" data-index="' + i + '">启用</button>') +
             (p.source_url ? '<button class="bb-pill-btn" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
+            '<button class="bb-pill-btn" data-profile-act="extend" data-index="' + i + '">' + svg('code') + '覆写 / 脚本</button>' +
             '<button class="bb-pill-btn" data-profile-act="edit" data-index="' + i + '">' + svg('edit') + '编辑 YAML</button>' +
             (p.active ? '' : '<button class="bb-pill-btn danger" data-profile-act="delete" data-index="' + i + '">' + svg('trash') + '删除</button>') +
           '</div>' +
@@ -1224,41 +1310,159 @@
     window.scrollTo(0, 0);
   }
 
+  function choiceRow(id, icon, title, desc) {
+    return '<button class="import-choice" data-import-choice="' + id + '">' +
+      '<span class="import-choice-ic">' + svg(icon) + '</span>' +
+      '<span class="import-choice-main"><span class="import-choice-title">' + title + '</span>' +
+      '<span class="import-choice-desc">' + desc + '</span></span>' +
+      svg('chev', 'chev') + '</button>';
+  }
+
   function openImportModal() {
-    openModal('导入配置',
-      '<div class="field"><label class="field-label">配置名称</label>' +
-      '<input class="input" id="importName" placeholder="留空自动生成"></div>' +
-      '<div class="field"><label class="field-label">订阅链接（URL）</label>' +
-      '<input class="input" id="importUrl" placeholder="https://example.com/subscription"></div>' +
-      '<div class="field"><label class="field-label">或粘贴 YAML 内容</label>' +
-      '<textarea class="textarea" id="importYaml" placeholder="proxies: ..."></textarea></div>' +
-      '<div class="modal-actions"><button class="btn" id="importCancel">取消</button>' +
-      '<button class="btn primary" id="importSubmit">导入</button></div>'
+    openModal('导入订阅',
+      '<div class="card import-choices">' +
+        choiceRow('file', 'upload', '从文件导入', '选择 .yaml / .yml / .txt 配置或订阅文件') +
+        choiceRow('link', 'link', '从链接导入', '支持一次粘贴多条订阅链接，批量导入') +
+        choiceRow('clipboard', 'clipboard', '从剪贴板导入', '自动识别订阅链接或 YAML 内容') +
+        choiceRow('blank', 'fresh', '新建空白配置', '从最小 YAML 开始自己编写') +
+      '</div>' +
+      '<div class="modal-actions"><button class="btn" id="importCancel">取消</button></div>'
     );
     $('#importCancel').addEventListener('click', closeModal);
-    $('#importSubmit').addEventListener('click', async () => {
-      const name = $('#importName').value.trim();
-      const url = $('#importUrl').value.trim();
-      const content = $('#importYaml').value;
-      if (!url && !content.trim()) { toast('请填写订阅链接或 YAML 内容'); return; }
-      const btn = $('#importSubmit');
+    $$('[data-import-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.importChoice;
+        if (kind === 'file') pickProfileFile();
+        else if (kind === 'link') openImportLinkModal();
+        else if (kind === 'clipboard') importProfileFromClipboard();
+        else if (kind === 'blank') importBlankProfile();
+      });
+    });
+  }
+
+  function isHttpUrl(text) {
+    return /^https?:\/\/\S+$/i.test(String(text || '').trim());
+  }
+
+  async function finishProfileImport(msg) {
+    closeModal();
+    toast(msg);
+    await loadProfiles();
+    await refreshOverview();
+  }
+
+  async function importProfileFromFile(file) {
+    if (!file) return;
+    const text = await readTextFile(file);
+    if (!text.trim()) { toast('文件内容为空'); return; }
+    const name = fileStem(file.name);
+    const trimmed = text.trim();
+    const payload = isHttpUrl(trimmed)
+      ? { name: name || null, url: trimmed, content: null }
+      : { name: name || null, url: null, content: text };
+    await importProfile(payload);
+    await finishProfileImport('已从文件导入「' + (name || '配置') + '」');
+  }
+
+  function pickProfileFile() {
+    let input = document.getElementById('profileFileInput');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'profileFileInput';
+      input.accept = '.yaml,.yml,.txt,.conf,text/plain,application/yaml';
+      input.style.display = 'none';
+      document.body.appendChild(input);
+      input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (!file) return;
+        try { await importProfileFromFile(file); }
+        catch (e) { toast('导入失败：' + e.message); }
+      });
+    }
+    input.click();
+  }
+
+  function openImportLinkModal() {
+    openModal('从链接导入订阅',
+      '<div class="field"><label class="field-label">订阅链接（每行一条，可批量）</label>' +
+      '<textarea class="textarea" id="importLinks" spellcheck="false" placeholder="https://example.com/sub/1&#10;https://example.com/sub/2"></textarea></div>' +
+      '<div class="modal-actions"><button class="btn" id="importLinkCancel">取消</button>' +
+      '<button class="btn primary" id="importLinkSubmit">导入</button></div>'
+    );
+    $('#importLinkCancel').addEventListener('click', closeModal);
+    $('#importLinkSubmit').addEventListener('click', async () => {
+      const lines = ($('#importLinks').value || '').split(/\r?\n/)
+        .map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+      if (!lines.length) { toast('请输入至少一条订阅链接'); return; }
+      const btn = $('#importLinkSubmit');
       btn.disabled = true;
       btn.textContent = '导入中…';
-      try {
-        await api('/api/profiles/import', {
-          method: 'POST',
-          body: JSON.stringify({ name: name || null, url: url || null, content: url ? null : content }),
-        });
-        closeModal();
-        toast('配置已导入');
-        await loadProfiles();
-        await refreshOverview();
-      } catch (e) {
-        toast(e.message);
-        btn.disabled = false;
-        btn.textContent = '导入';
+      let ok = 0;
+      const errs = [];
+      const existing = (state.profiles && state.profiles.profiles || []).map((p) => p.name);
+      for (const line of lines) {
+        try {
+          const name = uniqueName(fileStem(line.split('?')[0].split('/').pop()) || '订阅', existing);
+          await importProfile({ name: isHttpUrl(line) ? name : null, url: isHttpUrl(line) ? line : null, content: isHttpUrl(line) ? null : line });
+          existing.push(name);
+          ok++;
+        } catch (e) {
+          errs.push(e.message);
+        }
       }
+      btn.disabled = false;
+      btn.textContent = '导入';
+      await finishProfileImport('已导入 ' + ok + ' 条订阅' + (errs.length ? '，失败 ' + errs.length + ' 条：' + errs[0] : ''));
     });
+  }
+
+  async function importProfileFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        throw new Error('当前环境不支持读取剪贴板，请用「从链接导入」手动粘贴');
+      }
+      const text = (await navigator.clipboard.readText() || '').trim();
+      if (!text) { toast('剪贴板为空'); return; }
+      const lines = text.split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+      if (lines.length > 1 && lines.every(isHttpUrl)) {
+        openModal('从链接导入订阅',
+          '<div class="field"><label class="field-label">检测到 ' + lines.length + ' 条订阅链接</label>' +
+          '<textarea class="textarea" id="importLinks" spellcheck="false">' + esc(text) + '</textarea></div>' +
+          '<div class="modal-actions"><button class="btn" id="importLinkCancel">取消</button>' +
+          '<button class="btn primary" id="importLinkSubmit">批量导入</button></div>'
+        );
+        $('#importLinkCancel').addEventListener('click', closeModal);
+        $('#importLinkSubmit').addEventListener('click', async () => {
+          const btn = $('#importLinkSubmit');
+          btn.disabled = true;
+          let ok = 0;
+          for (const line of lines) {
+            try { await importProfile({ url: line, content: null }); ok++; }
+            catch (e) { /* skip */ }
+          }
+          await finishProfileImport('已导入 ' + ok + ' 条订阅');
+        });
+        return;
+      }
+      await importProfile({ url: isHttpUrl(text) ? text : null, content: isHttpUrl(text) ? null : text });
+      await finishProfileImport('已从剪贴板导入');
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function importBlankProfile() {
+    const existing = (state.profiles && state.profiles.profiles || []).map((p) => p.name);
+    const name = uniqueName('空白配置', existing);
+    const content = 'mixed-port: 7890\nmode: rule\nproxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n';
+    try {
+      await importProfile({ name: name, url: null, content: content });
+      await finishProfileImport('已新建「' + name + '」');
+    } catch (e) {
+      toast(e.message);
+    }
   }
 
   async function openEditModal(name) {
@@ -1473,6 +1677,8 @@
         await refreshOverview();
       } else if (act === 'edit') {
         openEditModal(p.name);
+      } else if (act === 'extend') {
+        openExtend(p.name);
       } else if (act === 'delete') {
         if (!confirm('确定删除配置「' + p.name + '」吗？')) return;
         await api('/api/profiles/' + encodeURIComponent(p.name), { method: 'DELETE' });
@@ -2007,8 +2213,9 @@
   function bindHostRow() {
     const sw = el('hostSwitch'); if (!sw) return;
     if (!state.hostLoaded) {
-      state.hostLoaded = true;
-      api('/api/host-override').then((d) => { state.hostOverride = d; if (state.tab === 'home') render(); }).catch(() => {});
+      loadHostOverride().then(() => {
+        if (state.tab === 'tools' && state.toolsTab === 'extra' && el('hostSwitch')) renderTools();
+      });
     }
     const cur = (state.hostOverride && state.hostOverride.host) || '';
     const on = !!(state.hostOverride && state.hostOverride.enabled && cur);
@@ -2702,6 +2909,7 @@
       } else if (tab === 'theme') {
         // 主题设置全部保存在本地
       } else {
+        if (tab === 'extra') await loadHostOverride();
         await refreshOverview();
         try {
           const ts = await api('/api/tun-stack');
@@ -2733,6 +2941,7 @@
       loadHomeConns();
       renderEgress();
       updateQuota();
+      loadHostOverride();
       renderHomeLogs();
     } else if (state.tab === 'proxies') {
       renderProxies();
@@ -2987,6 +3196,7 @@
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
       if (act === 'resources') { openResources(); return; }
+      if (act === 'addprofile') { openImportModal(); return; }
       if (act === 'custom') { openProxyMenu(); return; }
       if (act === 'back') {
         if (state.subpageStack && state.subpageStack.length) {
@@ -3022,9 +3232,52 @@
       if (kind === 'rule') openRuleModal(-1);
       else if (kind === 'grule') openGlobalRuleModal(-1);
       else if (kind === 'script') openScriptModal(-1);
+      else if (kind === 'script-file') importScriptFromFile();
+      else if (kind === 'script-url') openImportScriptUrlModal();
       else if (kind === 'provider') openProviderModal(-1);
       else if (kind === 'filter') openFilterModal(-1);
       else if (kind === 'icon') openIconModal();
+      return;
+    }
+
+    const scriptToggle = target.closest('[data-script-toggle]');
+    if (scriptToggle) {
+      const idx = Number(scriptToggle.dataset.scriptToggle);
+      const list = scriptList();
+      if (list[idx]) {
+        list[idx].enabled = scriptToggle.checked;
+        await saveResources();
+      }
+      return;
+    }
+
+    const scriptMove = target.closest('[data-script-move]');
+    if (scriptMove) {
+      const idx = Number(scriptMove.dataset.scriptMove);
+      const list = scriptList();
+      if (idx > 0 && list[idx]) {
+        const tmp = list[idx - 1];
+        list[idx - 1] = list[idx];
+        list[idx] = tmp;
+        await saveResources();
+      }
+      return;
+    }
+
+    const scriptDel = target.closest('[data-script-del]');
+    if (scriptDel) {
+      const idx = Number(scriptDel.dataset.scriptDel);
+      const list = scriptList();
+      if (list[idx] && confirm('确定删除脚本「' + (list[idx].name || '未命名') + '」吗？')) {
+        list.splice(idx, 1);
+        await saveResources();
+      }
+      return;
+    }
+
+    const scriptSync = target.closest('[data-script-sync]');
+    if (scriptSync) {
+      await syncScript(Number(scriptSync.dataset.scriptSync));
       return;
     }
 
@@ -3200,6 +3453,11 @@
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
     if (target.closest('#activeConnsCard')) { openConnsModal(); return; }
+    if (target.closest('#homeQuotaCard') || target.closest('#homeHostCard')) {
+      state.toolsTab = 'extra';
+      go('tools');
+      return;
+    }
 
     if (target.closest('#connToggle')) {
       state.homeAcc.conns = !state.homeAcc.conns;
@@ -3532,9 +3790,23 @@
     });
     html += '</div>' +
       '<div class="modal-actions"><button class="btn" id="pickCancel">取消</button>' +
+      '<button class="btn" id="pickImport">' + svg('upload') + '导入文件</button>' +
       '<button class="btn primary" id="pickManage">管理脚本</button></div>';
     openModal('扩展脚本', html);
     el('pickCancel').addEventListener('click', closeModal);
+    el('pickImport').addEventListener('click', () => {
+      closeModal();
+      scriptUploadInput(async (file, content) => {
+        if (!content.trim()) { toast('文件内容为空'); return; }
+        await api('/api/resources/script/check', { method: 'POST', body: JSON.stringify({ content: content }) });
+        const list = scriptList();
+        list.forEach((s) => { s.enabled = false; });
+        const name = uniqueName(fileStem(file.name), list.map((s) => s.name || ''));
+        list.push({ name: name, enabled: true, content: content, url: '' });
+        await saveResources();
+        toast('已导入并启用「' + name + '」');
+      });
+    });
     el('pickManage').addEventListener('click', () => {
       closeModal();
       state.subpageStack.push('extend');
@@ -3819,38 +4091,146 @@
     });
   }
 
+  function scriptList() {
+    return state.resources.scripts || (state.resources.scripts = []);
+  }
+
   function renderResScripts() {
-    const list = state.resources.scripts || [];
+    const list = scriptList();
     let html = '<div class="stack">' +
-      '<button class="btn primary block" data-res-add="script">' + svg('plus') + '添加脚本</button>';
+      '<div class="btn-grid-3">' +
+        '<button class="btn primary" data-res-add="script-file">' + svg('upload') + '导入文件</button>' +
+        '<button class="btn" data-res-add="script-url">' + svg('link') + '从链接导入</button>' +
+        '<button class="btn" data-res-add="script">' + svg('plus') + '新建脚本</button>' +
+      '</div>';
     if (!list.length) {
-      html += '<div class="card"><div class="empty">还没有脚本。脚本用 JS 编写，内核加载配置前会依次执行 main(config)。</div></div>';
+      html += '<div class="card"><div class="empty">还没有覆写脚本。支持上传 .js 文件、从链接导入或手写 JS，避免手动复制导致格式错乱。</div></div>';
     } else {
       html += '<section class="card"><div class="tool-list">';
       list.forEach((sc, i) => {
-        html += '<button class="res-row" data-res-edit="script" data-index="' + i + '">' +
-          '<span class="res-row-main">' +
-            '<span class="res-row-title">' + esc(sc.name || ('脚本 ' + (i + 1))) + '</span>' +
-            '<span class="res-row-sub">' + (sc.enabled ? '已启用' : '未启用') + ' · ' + ((sc.content || '').length) + ' 字符</span>' +
-          '</span>' + svg('edit', 'res-row-edit') +
-          '</button>';
+        html += '<div class="script-item' + (sc.enabled ? '' : ' off') + '">' +
+          '<label class="script-switch" title="启用/停用">' +
+            '<input type="checkbox" data-script-toggle="' + i + '"' + (sc.enabled ? ' checked' : '') + '>' +
+            '<span class="switch-track"></span>' +
+          '</label>' +
+          '<button class="res-row script-main" data-res-edit="script" data-index="' + i + '">' +
+            '<span class="res-row-main">' +
+              '<span class="res-row-title">' + esc(sc.name || ('脚本 ' + (i + 1))) +
+              '<em class="script-src">' + (sc.url ? '远程' : '本地') + '</em></span>' +
+              '<span class="res-row-sub">' + (sc.enabled ? '已启用' : '未启用') + ' · ' + ((sc.content || '').length) + ' 字符</span>' +
+            '</span>' +
+          '</button>' +
+          '<div class="script-actions">' +
+            (sc.url ? '<button class="icon-btn plain" data-script-sync="' + i + '" title="同步远程脚本">' + svg('refresh') + '</button>' : '') +
+            '<button class="icon-btn plain" data-script-move="' + i + '" title="上移"' + (i === 0 ? ' disabled' : '') + '>' + svg('updown') + '</button>' +
+            '<button class="icon-btn plain danger" data-script-del="' + i + '" title="删除">' + svg('trash') + '</button>' +
+          '</div>' +
+        '</div>';
       });
       html += '</div></section>';
     }
-    html += '<div class="res-note">示例：function main(config) { config["mixed-port"] = 7890; return config; }</div></div>';
+    html += '<div class="res-note">启用的脚本按从上到下顺序执行 main(config)，停用的脚本不参与合成。上传 .js 文件可完整保留缩进与换行。</div></div>';
     el('view').innerHTML = html;
   }
 
+  async function addScriptContent(name, content, url) {
+    const list = scriptList();
+    const finalName = uniqueName((name || '').trim() || '脚本', list.map((s) => s.name || ''));
+    await api('/api/resources/script/check', { method: 'POST', body: JSON.stringify({ content: content }) });
+    list.push({ name: finalName, enabled: true, content: content, url: url || '' });
+    closeModal();
+    await saveResources();
+  }
+
+  function scriptUploadInput(handler) {
+    let input = document.getElementById('scriptFileInput');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'scriptFileInput';
+      input.accept = '.js,.mjs,.txt,text/javascript,application/javascript,text/plain';
+      input.style.display = 'none';
+      document.body.appendChild(input);
+    }
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      try { await handler(file, await readTextFile(file)); }
+      catch (e) { toast(e.message); }
+    };
+    input.click();
+  }
+
+  function importScriptFromFile() {
+    scriptUploadInput(async (file, content) => {
+      if (!content.trim()) { toast('文件内容为空'); return; }
+      await addScriptContent(fileStem(file.name), content, '');
+      toast('已导入脚本「' + fileStem(file.name) + '」');
+    });
+  }
+
+  async function fetchRemoteScript(rawURL) {
+    const data = await api('/api/resources/script/fetch', {
+      method: 'POST', body: JSON.stringify({ url: rawURL }),
+    });
+    return { content: data.content || '', name: (data.name || '').trim() };
+  }
+
+  function openImportScriptUrlModal() {
+    openModal('从链接导入脚本',
+      '<div class="field"><label class="field-label">脚本 URL（.js 文件地址）</label>' +
+      '<input class="input" id="scriptUrlInput" placeholder="https://example.com/override.js"></div>' +
+      '<div class="modal-actions"><button class="btn" id="scriptUrlCancel">取消</button>' +
+      '<button class="btn primary" id="scriptUrlSubmit">导入</button></div>'
+    );
+    $('#scriptUrlCancel').addEventListener('click', closeModal);
+    $('#scriptUrlSubmit').addEventListener('click', async () => {
+      const url = ($('#scriptUrlInput').value || '').trim();
+      if (!url) { toast('请填写脚本链接'); return; }
+      const btn = $('#scriptUrlSubmit');
+      btn.disabled = true;
+      btn.textContent = '下载中…';
+      try {
+        const res = await fetchRemoteScript(url);
+        await addScriptContent(res.name || fileStem(url.split('?')[0].split('/').pop()), res.content, url);
+        toast('已从链接导入脚本');
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = '导入';
+      }
+    });
+  }
+
+  async function syncScript(index) {
+    const list = scriptList();
+    const sc = list[index];
+    if (!sc || !sc.url) return;
+    try {
+      const res = await fetchRemoteScript(sc.url);
+      await api('/api/resources/script/check', { method: 'POST', body: JSON.stringify({ content: res.content }) });
+      sc.content = res.content;
+      await saveResources();
+      toast('脚本已同步');
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
   function openScriptModal(index) {
-    const list = state.resources.scripts || (state.resources.scripts = []);
+    const list = scriptList();
     const editing = index >= 0 && list[index] ? list[index] : null;
-    const current = editing || { name: '', enabled: true, content: '' };
-    openModal(editing ? '编辑脚本' : '添加脚本',
+    const current = editing || { name: '', enabled: true, content: '', url: '' };
+    openModal(editing ? '编辑脚本' : '新建脚本',
       '<div class="field"><label class="field-label">名称</label>' +
-      '<input class="input" id="scriptName" placeholder="例如：改写端口" value="' + esc(current.name) + '"></div>' +
+      '<input class="input" id="scriptName" placeholder="例如：Dance RS 覆写" value="' + esc(current.name) + '"></div>' +
       '<label class="check-line"><input type="checkbox" id="scriptEnabled"' + (current.enabled ? ' checked' : '') + '>启用</label>' +
+      '<div class="field"><label class="field-label">来源链接（可选，用于同步更新）</label>' +
+      '<input class="input" id="scriptUrl" placeholder="https://example.com/override.js" value="' + esc(current.url || '') + '"></div>' +
       '<div class="field"><label class="field-label">脚本内容（JS）</label>' +
-      '<textarea class="textarea" id="scriptContent" spellcheck="false" placeholder="function main(config) { return config; }"></textarea></div>' +
+      '<div class="field-head-right"><button class="btn sm" id="scriptPickFile">' + svg('upload') + '从文件读取</button></div>' +
+      '<textarea class="textarea script-editor" id="scriptContent" spellcheck="false" placeholder="function main(config) { return config; }"></textarea></div>' +
       '<div class="modal-actions">' +
       (editing ? '<button class="btn danger" id="scriptDelete">删除</button>' : '<button class="btn" id="scriptCancel">取消</button>') +
       '<button class="btn primary" id="scriptSave">保存</button></div>'
@@ -3858,6 +4238,13 @@
     el('scriptContent').value = current.content || '';
     const cancelBtn = el('scriptCancel');
     if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+    el('scriptPickFile').addEventListener('click', () => {
+      scriptUploadInput(async (file, content) => {
+        el('scriptContent').value = content;
+        if (!el('scriptName').value.trim()) el('scriptName').value = fileStem(file.name);
+        toast('已读取「' + file.name + '」');
+      });
+    });
     const delBtn = el('scriptDelete');
     if (delBtn) delBtn.addEventListener('click', async () => {
       list.splice(index, 1);
@@ -3867,6 +4254,7 @@
     el('scriptSave').addEventListener('click', async () => {
       const name = el('scriptName').value.trim();
       const content = el('scriptContent').value;
+      const url = (el('scriptUrl').value || '').trim();
       if (!name) { toast('请填写脚本名称'); return; }
       if (!content.trim()) { toast('请填写脚本内容'); return; }
       const btn = el('scriptSave');
@@ -3878,7 +4266,7 @@
         btn.disabled = false;
         return;
       }
-      const item = { name: name, enabled: el('scriptEnabled').checked, content: content };
+      const item = { name: name, enabled: el('scriptEnabled').checked, content: content, url: url };
       if (editing) list[index] = item; else list.push(item);
       closeModal();
       await saveResources();

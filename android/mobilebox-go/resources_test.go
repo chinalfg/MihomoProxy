@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -383,5 +384,52 @@ func TestGlobalRulesAndLogicRule(t *testing.T) {
 	dis, _ := got["disabled"].([]any)
 	if len(dis) != 1 || dis[0].(float64) != 1 {
 		t.Fatalf("disabled indexes not returned: %v", got)
+	}
+}
+
+func TestResourcesScriptFetchAPI(t *testing.T) {
+	st.mu.Lock()
+	st.initialized = false
+	st.mu.Unlock()
+	dir := t.TempDir()
+	if err := Init(dir); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	base := "http://127.0.0.1:" + itoa(Port())
+	script := "function main(config) { config['mixed-port'] = 7892; return config; }\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dance-overlay.js" {
+			_, _ = w.Write([]byte(script))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	body, _ := json.Marshal(map[string]string{"url": srv.URL + "/dance-overlay.js"})
+	resp, err := http.Post(base+"/api/resources/script/fetch", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST script/fetch: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var got map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got["content"] != script || got["name"] != "dance-overlay" {
+		t.Fatalf("unexpected fetch result: %v", got)
+	}
+
+	bad, _ := json.Marshal(map[string]string{"url": "file:///etc/passwd"})
+	resp2, err := http.Post(base+"/api/resources/script/fetch", "application/json", bytes.NewReader(bad))
+	if err != nil {
+		t.Fatalf("POST bad url: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != 400 {
+		t.Fatalf("expected 400 for file:// url, got %d", resp2.StatusCode)
 	}
 }

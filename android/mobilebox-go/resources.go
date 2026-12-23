@@ -32,6 +32,7 @@ type ScriptItem struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 	Content string `json:"content"`
+	URL     string `json:"url,omitempty"`
 }
 
 type RuleProviderItem struct {
@@ -980,6 +981,54 @@ func (s *appState) handleScriptCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *appState) handleScriptFetch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	rawURL := strings.TrimSpace(body.URL)
+	if rawURL == "" {
+		writeErr(w, 400, "请填写脚本链接")
+		return
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		writeErr(w, 400, "脚本链接必须是 http/https 地址")
+		return
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		writeErr(w, 400, "脚本链接无效")
+		return
+	}
+	req.Header.Set("User-Agent", "mihomo/1.19")
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("下载脚本失败: %v", err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErr(w, 400, fmt.Sprintf("下载脚本失败: HTTP %d", resp.StatusCode))
+		return
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("读取脚本失败: %v", err))
+		return
+	}
+	content := string(payload)
+	if err := checkScript(content); err != nil {
+		writeErr(w, 400, "远程脚本校验失败: "+err.Error())
+		return
+	}
+	base := strings.TrimSuffix(filepath.Base(parsed.Path), filepath.Ext(parsed.Path))
+	writeJSON(w, 200, map[string]any{"content": content, "name": strings.TrimSpace(base)})
 }
 
 func (s *appState) handleIconSetFetch(w http.ResponseWriter, r *http.Request) {

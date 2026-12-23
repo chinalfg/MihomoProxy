@@ -89,6 +89,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleResources(w, r)
 	case path == "/api/resources/script/check" && method == http.MethodPost:
 		s.handleScriptCheck(w, r)
+	case path == "/api/resources/script/fetch" && method == http.MethodPost:
+		s.handleScriptFetch(w, r)
 	case path == "/api/resources/icons/fetch" && method == http.MethodPost:
 		s.handleIconSetFetch(w, r)
 	case strings.HasPrefix(path, "/api/mihomo/"):
