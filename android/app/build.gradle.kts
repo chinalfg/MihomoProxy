@@ -12,8 +12,8 @@ android {
         applicationId = "com.mihomobox.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 43
-        versionName = "0.5.19"
+        versionCode = 44
+        versionName = "0.5.20"
     }
 
     compileOptions {
