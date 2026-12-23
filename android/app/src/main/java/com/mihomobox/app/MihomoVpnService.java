@@ -94,6 +94,14 @@ public class MihomoVpnService extends VpnService {
         builder.addAddress("172.19.0.1", 30);
         builder.addRoute("0.0.0.0", 0);
         builder.addDnsServer("172.19.0.2");
+        // IPv6 双栈：与 Go 侧 tunAddr6 = fdfe:dcba:9876::1/126 保持一致。
+        try {
+            builder.addAddress("fdfe:dcba:9876::1", 126);
+            builder.addRoute("::", 0);
+            builder.addDnsServer("fdfe:dcba:9876::2");
+        } catch (Throwable t) {
+            Log.w(MihomoBoxApp.TAG, "IPv6 TUN setup failed", t);
+        }
         builder.setMtu(9000);
         builder.setBlocking(false);
         builder.setSession("Mihomo Proxy");

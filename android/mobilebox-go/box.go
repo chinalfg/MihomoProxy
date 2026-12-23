@@ -466,6 +466,30 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 		doc["mixed-port"] = 7890
 	}
 	doc["allow-lan"] = false
+	if _, ok := doc["ipv6"]; !ok {
+		doc["ipv6"] = true
+	}
+	// TUN 模式下 DNS 必须走内核，否则系统发往 172.19.0.2 / fdfe:dcba:9876::2 的查询无人应答。
+	dns, _ := doc["dns"].(map[string]any)
+	if dns == nil {
+		dns = map[string]any{}
+	}
+	dns["enable"] = true
+	if _, ok := dns["listen"]; !ok {
+		dns["listen"] = "127.0.0.1:1053"
+	}
+	if _, ok := dns["enhanced-mode"]; !ok {
+		if _, ok2 := dns["fake-ip"]; !ok2 {
+			dns["enhanced-mode"] = "fake-ip"
+		}
+	}
+	if _, ok := dns["fake-ip-range"]; !ok {
+		dns["fake-ip-range"] = "198.18.0.1/16"
+	}
+	if _, ok := dns["fake-ip-range6"]; !ok {
+		dns["fake-ip-range6"] = "fc00::1/18"
+	}
+	doc["dns"] = dns
 	for k, v := range opts.overrides {
 		doc[k] = v
 	}
