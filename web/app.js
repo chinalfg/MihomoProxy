@@ -511,7 +511,7 @@
     '</div>';;
   }
 
-  const HOME_CARDS = ['quota', 'host', 'speed', 'mem', 'conns', 'egress', 'uptime'];
+  const HOME_CARDS = ['quota', 'speed', 'mem', 'conns', 'egress', 'uptime'];
 
   function homeOrderList() {
     const out = [];
@@ -561,11 +561,11 @@
     const shortcuts = [
       ['unicom', '流量监控', 'globe', 'c-blue'],
       ['core', '内核管理', 'chip', 'c-purple'],
-      ['host', '自定义 Host', 'bolt', 'c-green'],
+      ['warnings', '配置校验', 'check', 'c-green'],
       ['logs', '日志', 'rules', 'c-amber'],
     ];
     const shortcutBtn = (it) => {
-      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'core' ? 'id="coreSwitchBtn"' : it[0] === 'host' ? 'id="homeHostShortcut"' : 'id="toolLogBtn"';
+      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'core' ? 'id="coreSwitchBtn"' : it[0] === 'warnings' ? 'id="homeWarningsShortcut"' : 'id="toolLogBtn"';
       return '<button class="bb-shortcut" ' + attr + '>' +
         '<span class="bb-s-ic ' + it[3] + '">' + svg(it[2]) + '</span><b>' + it[1] + '</b></button>';
     };
@@ -602,16 +602,6 @@
                 '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
               '<div class="bb-big" id="homeQuotaUsed">—</div>' +
               '<div class="bb-sub bb-ellipsis" id="homeQuotaSub">套餐流量</div>' +
-            '</section>',
-          host:
-            '<section class="bb-card bb-mini bb-clickable bb-host-card" id="homeHostCard" data-home-card="host" role="button">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">自定义 Host</span></div>' +
-              '<div class="home-host-line">' +
-                '<span class="host-ic">' + svg('bolt') + '</span>' +
-                '<span class="home-host-state" id="homeHostState">普通模式</span>' +
-                '<button class="host-switch" id="homeHostSwitch" role="switch" aria-checked="false" aria-label="切换自定义 Host"><i></i></button>' +
-              '</div>' +
-              '<button class="host-pill" id="homeHostPill"><span class="host-pill-txt">Host: <span id="homeHostVal">未设置</span></span><span class="host-gear">⚙</span></button>' +
             '</section>',
           speed:
             '<section class="bb-card bb-stat bb-speed-card bb-wide" data-home-card="speed">' +
@@ -1809,6 +1799,90 @@
     });
   }
 
+  function renderHostPanel(box) {
+    const h = state.hostOverride || {};
+    const cur = h.host || '';
+    const on = !!(h.enabled && cur);
+    const sync = h.sync_sni !== false;
+    box.innerHTML =
+      '<div class="card-note" style="margin-top:0">开启后内核连接代理节点时使用该 Host；勾选「同步 TLS SNI」会同时替换 TLS 握手中的 SNI。保存后内核自动重启。</div>' +
+      '<div class="field" style="margin-top:12px"><label class="field-label">Host</label>' +
+      '<input class="input" id="toolsHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
+      '<label class="check-line"><input type="checkbox" id="toolsHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
+      '<div class="row" style="margin-top:12px;gap:8px">' +
+        '<button class="btn" id="toolsHostOff">' + (on ? '恢复普通模式' : (cur ? '清空 Host' : '普通模式')) + '</button>' +
+        '<button class="btn primary" id="toolsHostSave">' + (on ? '保存' : '保存并启用') + '</button>' +
+      '</div>';
+  }
+
+  async function saveToolsHost() {
+    const input = el('toolsHostInput');
+    const v = input ? input.value.trim() : '';
+    if (!v) { toast('请填写 Host'); return; }
+    const sync = el('toolsHostSync') ? el('toolsHostSync').checked : true;
+    try {
+      state.hostOverride = await api('/api/host-override', {
+        method: 'PUT', body: JSON.stringify({ host: v, enabled: true, sync_sni: sync }),
+      });
+      updateHomeHost();
+      toast('Host 已设为 ' + v + '，内核重启中');
+      renderToolsBody();
+    } catch (e) { toast(e.message); }
+  }
+
+  async function clearToolsHost() {
+    const h = state.hostOverride || {};
+    const cur = h.host || '';
+    const on = !!(h.enabled && cur);
+    const sync = h.sync_sni !== false;
+    try {
+      state.hostOverride = await api('/api/host-override', {
+        method: 'PUT', body: JSON.stringify({ host: on ? cur : '', enabled: false, sync_sni: sync }),
+      });
+      updateHomeHost();
+      toast(on ? '已恢复普通模式，内核重启中' : '已清空 Host，内核重启中');
+      renderToolsBody();
+    } catch (e) { toast(e.message); }
+  }
+
+  async function openWarningsModal() {
+    openModal('配置校验', '<div class="empty">正在读取配置校验结果…</div>');
+    const show = (d, err) => {
+      let html = err
+        ? '<div class="empty">读取失败：' + esc(err) + '</div>'
+        : '<div class="card-note" style="margin-top:0">当前配置中可直接使用与被跳过的项目，来自内核启动时的解析结果。</div>' +
+          '<div class="row" style="margin-top:12px;gap:8px">' +
+            '<span class="bb-chip accent">可用节点 ' + esc(d && d.usableProxies != null ? d.usableProxies : '—') + ' / ' + esc(d && d.totalProxies != null ? d.totalProxies : '—') + '</span>' +
+            '<span class="bb-chip">代理组 ' + esc(d && d.proxyGroups != null ? d.proxyGroups : '—') + '</span>' +
+            '<span class="bb-chip">规则 ' + esc(d && d.rules != null ? d.rules : '—') + '（未知 ' + esc(d && d.unknownRules != null ? d.unknownRules : 0) + '）</span>' +
+          '</div>';
+      if (!err) {
+        const bad = Array.isArray(d.unsupportedProxies) ? d.unsupportedProxies : [];
+        const list = Array.isArray(d.warnings) ? d.warnings : [];
+        if (bad.length) {
+          html += '<div class="bb-sec-title" style="margin-top:14px">跳过的节点</div><div class="tool-list">' +
+            bad.map((x) => '<div class="rule-item"><span class="rule-type">跳过</span><span class="rule-payload">' + esc(x) + '</span></div>').join('') + '</div>';
+        }
+        if (list.length) {
+          html += '<div class="bb-sec-title" style="margin-top:14px">校验警告</div><div class="tool-list">' +
+            list.map((x) => '<div class="rule-item"><span class="rule-payload">' + esc(x) + '</span></div>').join('') + '</div>';
+        }
+        if (!bad.length && !list.length) {
+          html += '<div class="empty" style="margin-top:14px">全部节点与规则均已识别，无警告</div>';
+        }
+      }
+      html += '<div class="modal-actions"><button class="btn" id="warningsRefresh">' + (err ? '重试' : '刷新') + '</button></div>';
+      $('#modalBody').innerHTML = html;
+      const rf = $('#warningsRefresh');
+      if (rf) rf.addEventListener('click', openWarningsModal);
+    };
+    try {
+      show(await api('/api/mihomo/config/warnings'), null);
+    } catch (e) {
+      show(null, e.message || String(e));
+    }
+  }
+
   async function handleProfileAction(act, index) {
     const p = state.profiles && state.profiles.profiles ? state.profiles.profiles[index] : null;
     if (!p) return;
@@ -2238,6 +2312,7 @@
         row('params', '运行参数', '端口、局域网、IPv6、日志与 TUN 栈', 'tune') +
         row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
         row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
+        row('host', '自定义 Host', '修改节点连接 Host 与 TLS SNI', 'bolt') +
       '</div>' +
       '<div class="bb-sec-title">通用</div>' +
       '<div class="bb-card bb-tool-group">' +
@@ -2253,6 +2328,10 @@
     if (!box) return;
     if (state.toolsTab === 'dns' || state.toolsTab === 'sniffer') {
       renderKernelPanel(box, state.toolsTab);
+      return;
+    }
+    if (state.toolsTab === 'host') {
+      loadHostOverride().then(() => renderHostPanel(box));
       return;
     }
     if (state.toolsTab === 'more') {
@@ -3554,9 +3633,9 @@
 
     if (target.closest('#activeConnsCard')) { openConnsModal(); return; }
     if (target.closest('#homeQuotaCard')) { openHomeQuotaModal(); return; }
-    if (target.closest('#homeHostSwitch')) { toggleHomeHost(); return; }
-    if (target.closest('#homeHostCard')) { openHomeHostModal(); return; }
-    if (target.closest('#homeHostShortcut')) { loadHostOverride().then(() => openHomeHostModal()); return; }
+    if (target.closest('#homeWarningsShortcut')) { openWarningsModal(); return; }
+    if (target.closest('#toolsHostSave')) { saveToolsHost(); return; }
+    if (target.closest('#toolsHostOff')) { clearToolsHost(); return; }
 
     if (target.closest('#connToggle')) {
       state.homeAcc.conns = !state.homeAcc.conns;
