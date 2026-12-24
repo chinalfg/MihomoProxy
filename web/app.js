@@ -574,11 +574,18 @@
       (state.homeEdit ?
         '<div class="home-edit-bar"><span>按住卡片拖动调整顺序</span>' +
         '<button class="btn sm" id="homeLayoutReset">恢复默认</button></div>' : '') +
+      '<div class="ag-status" id="agStatus"><span class="ag-sdot"></span><b id="agRunText">运行中</b><span class="ag-ssep">·</span><span id="agCoreText">Dance RS</span><span class="ag-ssep">·</span><span>TUN <b id="agStackText">smoltcp</b></span><span class="ag-schev">⇅</span></div>' +
       '<section class="ag-hero">' +
         '<div class="ag-globe-wrap"><canvas id="agGlw" width="660" height="560"></canvas><canvas id="agGlobe" width="660" height="560"></canvas>' +
         '<button class="ag-power" id="agPower" title="启动/停止内核">' + svg('power') + '</button></div>' +
         '<button class="ag-netcheck" id="refreshNet"><span class="ag-ncdot"></span>网络检测<span class="ag-nchev">›</span></button>' +
         '<div class="ag-dual"><span>国内 <b id="egressDirect">—</b></span><span class="ag-sep"></span><span>国外 <b id="egressProxied">—</b></span></div>' +
+      '</section>' +
+      '<section class="ag-nodecard" id="agNodeCard" role="button">' +
+        '<div class="ag-nc-top"><span class="ag-flag">★</span><b id="agNodeName">—</b><span class="bb-flex"></span>' +
+        '<span class="ag-modepill" id="agModePill">规则 ▾</span><span class="bb-chev">›</span></div>' +
+        '<div class="ag-nc-bar"><i id="agQuotaBar"></i></div>' +
+        '<div class="ag-nc-foot"><span id="agNodeSub">—</span><span class="bb-flex"></span><span id="agQuotaText"></span></div>' +
       '</section>' +
       '<section class="bb-card bb-mode-card">' +
         '<div class="bb-card-head">' +
@@ -875,6 +882,19 @@
     set('modeChip', modeLabel(cfg.mode || 'rule'));
     const tunChip = el('tunChip'); if (tunChip) tunChip.textContent = tun.enable ? 'TUN' : 'TUN 关';
     set('heroNodeLine', currentNodeName());
+    set('agRunText', running ? '运行中' : '已停止');
+    set('agCoreText', coreStatusText(ov));
+    set('agStackText', String(stack).toLowerCase());
+    set('agNodeName', currentNodeName());
+    set('agModePill', modeLabel(cfg.mode || 'rule') + ' ▾');
+    set('agNodeSub', '连接 ' + (ov.connections || 0) + ' · ' + (ov.active || ''));
+    const aq = state.quota;
+    if (aq && aq.total) {
+      const remain = Math.max(aq.total - (aq.used || 0), 0);
+      set('agQuotaText', '剩 ' + fmtBytes(remain) + (aq.expire ? ' · 到期 ' + fmtDate(aq.expire) : ''));
+      const bar = el('agQuotaBar');
+      if (bar) bar.style.width = Math.min((aq.used || 0) / aq.total * 100, 100) + '%';
+    }
     const ds = splitSpeed(state.speeds.down);
     const us = splitSpeed(state.speeds.up);
     set('tileDownSpeed', ds.num); set('tileDownUnit', ds.unit);
@@ -3710,6 +3730,7 @@
     }
 
     if (target.closest('#agPower')) { const t = el('coreToggle'); if (t) t.click(); return; }
+    if (target.closest('#agNodeCard')) { switchTab('proxies'); return; }
     if (target.closest('#coreToggle')) {
       const running = !!(state.overview && state.overview.running);
       try {
