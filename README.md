@@ -1,6 +1,6 @@
 # Mihomo Proxy
 
-Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置内核 **Dance RS+Smart+钉钉直连**（基于 [chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.18），通过 `VpnService` 接管整机 TCP/UDP 流量，无需 root。
+Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置内核 **Dance RS+Smart+钉钉直连**（基于 [chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.20），通过 `VpnService` 接管整机 TCP/UDP 流量，无需 root。
 
 界面为移动端卡片式仪表盘：首页双列统计卡片（运行模式、通用流量、自定义 Host、网络速度、内存、活跃连接、网络检测、启动时间）、代理页节点分组、底部四页签（首页 / 代理 / 订阅 / 设置），支持深色模式与主题定制。
 
