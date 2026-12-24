@@ -586,7 +586,6 @@
         '<div class="ag-nc-top"><span class="ag-flag">★</span><b id="agNodeName">—</b><span class="bb-flex"></span>' +
         '<span class="ag-modepill" id="agModePill">规则 ▾</span><span class="bb-chev">›</span></div>' +
         '<div class="ag-nc-bar"><i id="agQuotaBar"></i></div>' +
-        '<div class="ag-nc-foot"><span id="agNodeSub">—</span><span class="bb-flex"></span><span id="agQuotaText"></span></div>' +
       '</section>' +
       '<button id="coreToggle" style="display:none">停止</button>' +
       '<div class="bb-sec-title">快捷入口</div>' +
@@ -845,11 +844,11 @@
     set('agStackText', String(stack).toLowerCase());
     set('agNodeName', currentNodeName());
     set('agModePill', modeLabel(cfg.mode || 'rule') + ' ▾');
-    set('agNodeSub', '连接 ' + (ov.connections || 0) + ' · ' + (ov.active || ''));
+    set('agNodeSub', '连接 ' + (ov.connections || 0));
     const aq = state.quota;
     if (aq && aq.total) {
       const remain = Math.max(aq.total - (aq.used || 0), 0);
-      set('agQuotaText', '剩 ' + fmtBytes(remain) + (aq.expire ? ' · 到期 ' + fmtDate(aq.expire) : ''));
+      set('agQuotaText', '剩 ' + fmtBytes(remain));
       const bar = el('agQuotaBar');
       if (bar) bar.style.width = Math.min((aq.used || 0) / aq.total * 100, 100) + '%';
     }
