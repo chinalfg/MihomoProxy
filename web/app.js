@@ -986,10 +986,11 @@
       return;
     }
     const fill = (node, item) => {
-      if (!item) { node.textContent = '未获取到出口信息'; return; }
+      if (!item) { node.textContent = '—'; return; }
       const ip = state.egressHidden ? '***.***.***.***' : (item.ip || '—');
-      node.textContent = (item.label || '未知位置') + ' (' + ip + ')';
-      node.title = node.textContent;
+      const short = String(item.label || '未知位置').split(' ').slice(0, 3).join(' ');
+      node.textContent = short;
+      node.title = (item.label || '') + ' (' + ip + ')';
     };
     fill(direct, data.direct);
     fill(proxied, data.proxied);
