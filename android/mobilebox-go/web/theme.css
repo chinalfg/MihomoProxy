@@ -573,3 +573,4 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 .ag-sep{width:1px;height:14px;background:#c9d8cf}
 [data-theme="dark"] .ag-netcheck{background:rgba(24,34,29,.94);color:#e8f2ec}
 [data-theme="dark"] .ag-dual{color:#a9beb2}
+.ag-logo{width:34px;height:34px;border-radius:10px;object-fit:cover;margin-right:9px;vertical-align:-8px}
