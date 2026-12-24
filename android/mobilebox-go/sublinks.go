@@ -168,6 +168,15 @@ func parseVMess(line string) map[string]any {
 			p["servername"] = host
 		}
 	}
+	if get("type") == "http" && network == "tcp" {
+		headers := map[string]any{}
+		if host := get("host"); host != "" {
+			headers["Host"] = []any{host}
+		}
+		p["http-opts"] = map[string]any{
+			"method": "GET", "path": []any{orDefault(get("path"), "/")}, "headers": headers,
+		}
+	}
 	switch network {
 	case "ws":
 		ws := map[string]any{"path": orDefault(get("path"), "/")}
@@ -339,6 +348,15 @@ func applyTransport(p map[string]any, q url.Values) {
 		network = "tcp"
 	}
 	p["network"] = network
+	if get("type") == "http" && network == "tcp" {
+		headers := map[string]any{}
+		if host := get("host"); host != "" {
+			headers["Host"] = []any{host}
+		}
+		p["http-opts"] = map[string]any{
+			"method": "GET", "path": []any{orDefault(get("path"), "/")}, "headers": headers,
+		}
+	}
 	switch network {
 	case "ws":
 		ws := map[string]any{"path": orDefault(q.Get("path"), "/")}
