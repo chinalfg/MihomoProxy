@@ -348,13 +348,13 @@ func applyTransport(p map[string]any, q url.Values) {
 		network = "tcp"
 	}
 	p["network"] = network
-	if get("type") == "http" && network == "tcp" {
+	if network == "http" || (network == "tcp" && q.Get("headerType") == "http") {
 		headers := map[string]any{}
-		if host := get("host"); host != "" {
+		if host := q.Get("host"); host != "" {
 			headers["Host"] = []any{host}
 		}
 		p["http-opts"] = map[string]any{
-			"method": "GET", "path": []any{orDefault(get("path"), "/")}, "headers": headers,
+			"method": "GET", "path": []any{orDefault(q.Get("path"), "/")}, "headers": headers,
 		}
 	}
 	switch network {
