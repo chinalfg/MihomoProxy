@@ -76,6 +76,7 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (
 	if err != nil {
 		return "", err
 	}
+	content = normalizeSubscription(content)
 	if err := validateYAML(content); err != nil {
 		return "", err
 	}
@@ -299,6 +300,7 @@ func (s *appState) refreshProfile(rawName string) error {
 	if err != nil {
 		return err
 	}
+	content = normalizeSubscription(content)
 	if err := validateYAML(content); err != nil {
 		return err
 	}
