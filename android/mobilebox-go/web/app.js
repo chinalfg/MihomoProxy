@@ -1231,10 +1231,10 @@
         const node = queue.shift();
         let delay = 0;
         try {
-          let timeoutMs = 3000;
-          try { timeoutMs = Number(localStorage.getItem('mihomo-delay-timeout')) || 3000; } catch (e) {}
+          let timeoutMs = 5000;
+          try { timeoutMs = Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; } catch (e) {}
           const url = '/api/mihomo/proxies/' + encodeURIComponent(node) +
-            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
+            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('http://www.gstatic.com/generate_204');
           const out = await api(url);
           delay = out && out.delay ? out.delay : 0;
         } catch (e) {
@@ -3636,7 +3636,7 @@
     if (prefRow) {
       if (prefRow.dataset.pref === 'delay-timeout') {
         let cur = 3000;
-        try { cur = Number(localStorage.getItem('mihomo-delay-timeout')) || 3000; } catch (e) {}
+        try { cur = Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; } catch (e) {}
         const input = prompt('延迟测试超时（毫秒，1000-15000）', String(cur));
         if (input === null) return;
         const v = Number(input);
