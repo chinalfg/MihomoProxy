@@ -587,3 +587,5 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 .ag-nc-bar i{display:block;height:100%;width:0;background:#22312a;border-radius:99px}
 .ag-nc-foot{display:flex;font-size:14px;color:#7b8a81}
 [data-theme="dark"] .ag-status,[data-theme="dark"] .ag-nodecard{background:#16211b;color:#a9beb2}
+
+.ag-memmini{font-size:11px;color:#8aa79a;margin-right:8px;white-space:nowrap;align-self:center}

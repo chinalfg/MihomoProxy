@@ -438,6 +438,7 @@
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
     if (state.tab === 'home') {
+      actions += '<span class="ag-memmini" id="agMemMini">内存 —</span>';
       actions += '<button class="round-btn' + (state.homeEdit ? ' active' : '') + '" data-head="layout" title="' + (state.homeEdit ? '完成编辑' : '编辑首页布局') + '">' + (state.homeEdit ? svg('check') : svg('tune')) + '</button>';
     }
     if (state.tab === 'proxies') {
@@ -561,12 +562,12 @@
     const mem = ov.running ? (ov.mem_mib || 0) + ' MB' : '—';
     const shortcuts = [
       ['unicom', '流量监控', 'globe', 'c-blue'],
-      ['core', '内核管理', 'chip', 'c-purple'],
-      ['warnings', '配置校验', 'check', 'c-green'],
-      ['logs', '日志', 'rules', 'c-amber'],
+      ['host', '自定义 Host', 'bolt', 'c-amber'],
+      ['conns', '活跃连接', 'globe', 'c-green'],
+      ['logs', '日志', 'rules', 'c-purple'],
     ];
     const shortcutBtn = (it) => {
-      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'core' ? 'id="coreSwitchBtn"' : it[0] === 'warnings' ? 'id="homeWarningsShortcut"' : 'id="toolLogBtn"';
+      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'host' ? 'id="homeHostCard"' : it[0] === 'conns' ? 'id="activeConnsCard"' : 'id="toolLogBtn"';
       return '<button class="bb-shortcut" ' + attr + '>' +
         '<span class="bb-s-ic ' + it[3] + '">' + svg(it[2]) + '</span><b>' + it[1] + '</b></button>';
     };
@@ -587,87 +588,7 @@
         '<div class="ag-nc-bar"><i id="agQuotaBar"></i></div>' +
         '<div class="ag-nc-foot"><span id="agNodeSub">—</span><span class="bb-flex"></span><span id="agQuotaText"></span></div>' +
       '</section>' +
-      '<section class="bb-card bb-mode-card">' +
-        '<div class="bb-card-head">' +
-          '<span class="bb-ic">' + svg('updown') + '</span>' +
-          '<span class="bb-card-title">运行模式</span>' +
-          '<span class="bb-flex"></span>' +
-          '<span class="bb-chip" id="tunChip">' + (tun.enable ? 'TUN' : 'TUN 关') + '</span>' +
-          '<span class="bb-chip accent" id="modeChip">' + modeLabel(mode) + '</span>' +
-        '</div>' +
-        '<div class="bb-seg" id="modeSeg">' +
-          [['rule', '规则'], ['global', '全局'], ['direct', '直连']].map((m) =>
-            '<button data-mode="' + m[0] + '" class="' + (mode === m[0] ? 'on' : '') + '">' + m[1] + '</button>').join('') +
-        '</div>' +
-        '<div class="bb-mode-foot">' +
-          '<span class="bb-status" id="coreStatusPill"><i></i><span id="coreStatusText">连接中</span></span>' +
-          '<span class="bb-note" id="coreChipText">—</span>' +
-          '<span class="bb-flex"></span>' +
-          '<button class="bb-icon-btn" data-quick="restart" title="重启内核">' + svg('refresh') + '</button>' +
-          '<button class="bb-pill-btn" id="coreToggle">停止</button>' +
-        '</div>' +
-      '</section>' +
-
-      (() => {
-        const cards = {
-          quota:
-            '<section class="bb-card bb-mini bb-clickable" id="homeQuotaCard" data-home-card="quota" role="button">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('updown') + '</span><span class="bb-card-title">通用流量</span>' +
-                '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
-              '<div class="bb-big" id="homeQuotaUsed">—</div>' +
-              '<div class="bb-sub bb-ellipsis" id="homeQuotaSub">套餐流量</div>' +
-            '</section>',
-          host:
-            '<section class="bb-card bb-mini bb-clickable bb-host-card" id="homeHostCard" data-home-card="host" role="button">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">自定义 Host</span></div>' +
-              '<div class="home-host-line">' +
-                '<span class="host-ic">' + svg('bolt') + '</span>' +
-                '<span class="home-host-state" id="homeHostState">普通模式</span>' +
-                '<button class="host-switch" id="homeHostSwitch" role="switch" aria-checked="false" aria-label="切换自定义 Host"><i></i></button>' +
-              '</div>' +
-              '<button class="host-pill" id="homeHostPill"><span class="host-pill-txt">Host: <span id="homeHostVal">未设置</span></span><span class="host-gear">⚙</span></button>' +
-            '</section>',
-          speed:
-            '<section class="bb-card bb-stat bb-speed-card bb-wide" data-home-card="speed">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('bolt') + '</span><span class="bb-card-title">网络速度</span></div>' +
-              '<div class="bb-speed-lines">' +
-                '<div class="bb-speed-line"><span class="bb-arrow down">↓</span><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></div>' +
-                '<div class="bb-speed-line"><span class="bb-arrow up">↑</span><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></div>' +
-              '</div>' +
-              '<canvas id="spark" class="bb-spark"></canvas>' +
-            '</section>',
-          mem:
-            '<section class="bb-card bb-mini" data-home-card="mem">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('chip') + '</span><span class="bb-card-title">内存信息</span></div>' +
-              '<div class="bb-big" id="tileMem">' + esc(mem) + '</div>' +
-              '<div class="bb-sub">CPU <span id="tileCpu">—</span> · PID <span id="tilePid">—</span></div>' +
-            '</section>',
-          conns:
-            '<section class="bb-card bb-mini bb-clickable" id="activeConnsCard" data-home-card="conns" role="button">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">活跃连接</span>' +
-                '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
-              '<div class="bb-big" id="tileConns">0</div>' +
-              '<div class="bb-sub bb-ellipsis" id="heroNodeLine">—</div>' +
-            '</section>',
-          egress:
-            '<section class="bb-card bb-mini" data-home-card="egress">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('eyeoff') + '</span><span class="bb-card-title">网络检测</span>' +
-                '<span class="bb-flex"></span><button class="bb-tiny-btn" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button></div>' +
-              '<div class="bb-eg"><span>直连</span><b id="egressDirect">—</b></div>' +
-              '<div class="bb-eg"><span>代理</span><b id="egressProxied">—</b></div>' +
-            '</section>',
-          uptime:
-            '<section class="bb-card bb-mini bb-uptime-card" data-home-card="uptime">' +
-              '<div class="bb-card-head"><span class="bb-ic">' + svg('power') + '</span><span class="bb-card-title">启动时间</span></div>' +
-              '<div class="bb-big" id="tileUptime">—</div>' +
-              '<div class="bb-sub"><span class="bb-chip sm" id="tileModeChip">' + modeLabel(mode) + '</span> <span class="bb-chip sm" id="tileStack">' + esc(String(stackLabel).toUpperCase()) + '</span></div>' +
-            '</section>',
-        };
-        return '<div class="bb-grid' + (state.homeEdit ? ' home-edit' : '') + '">' +
-          homeOrderList().map((id) => cards[id]).join('') +
-          '</div>';
-      })() +
-
+      '<button id="coreToggle" style="display:none">停止</button>' +
       '<div class="bb-sec-title">快捷入口</div>' +
       '<div class="bb-shortcuts">' + shortcuts.map(shortcutBtn).join('') + '</div>' +
     '</div>';
@@ -873,6 +794,7 @@
     set('tilePid', String(ov.pid || '—'));
     set('tileCpu', running ? (ov.cpu || 0).toFixed(1) + '%' : '—');
     set('tileMem', running ? (ov.mem_mib || 0) + ' MB' : '—');
+    set('agMemMini', running ? '内存 ' + (ov.mem_mib || 0) + ' MB · CPU ' + (ov.cpu || 0).toFixed(0) + '%' : '内存 —');
     set('tileUptime', fmtUptime(ov.uptime));
     set('tilePort', String(cfg['mixed-port'] || cfg.port || '—'));
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
@@ -3730,6 +3652,11 @@
     }
 
     if (target.closest('#agPower')) { const t = el('coreToggle'); if (t) t.click(); return; }
+    if (target.closest('#agModePill')) {
+      const cur = ((state.overview || {}).configs || {}).mode || 'rule';
+      const next = cur === 'rule' ? 'global' : cur === 'global' ? 'direct' : 'rule';
+      setMode(next); return;
+    }
     if (target.closest('#agNodeCard')) { switchTab('proxies'); return; }
     if (target.closest('#coreToggle')) {
       const running = !!(state.overview && state.overview.running);
