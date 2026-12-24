@@ -29,7 +29,7 @@ var corePresets = []corePreset{
 		ID:      "preset-clash-rs",
 		Name:    "Dance RS+Smart+钉钉直连",
 		File:    "preset/dance-rs.gz",
-		Version: "0.5.17",
+		Version: "0.5.18",
 	},
 }
 

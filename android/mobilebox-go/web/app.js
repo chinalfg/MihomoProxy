@@ -97,6 +97,13 @@
     profiles: null,
     toolsTab: 'rules',
     homeConnsOpen: localStorage.getItem('mihomo-home-conns-open') !== '0',
+    homeEdit: false,
+    homeOrder: (function () {
+      try {
+        const v = JSON.parse(localStorage.getItem('mihomo-home-order') || 'null');
+        return Array.isArray(v) ? v : null;
+      } catch (e) { return null; }
+    })(),
     homeAcc: (function () {
       const base = { egress: true, quota: false, conns: localStorage.getItem('mihomo-home-conns-open') !== '0' };
       try { return Object.assign(base, JSON.parse(localStorage.getItem('mihomo-home-acc') || '{}')); }
@@ -423,11 +430,14 @@
       return;
     }
     const APP_TITLE = 'Mihomo Proxy';
-    const titles = { home: APP_TITLE, proxies: '代理', profiles: '订阅', tools: '设置', substore: 'Sub-Store', unicom: '流量监控' };
+    const titles = { home: APP_TITLE, proxies: '代理', profiles: '订阅', tools: '设置', unicom: '流量监控' };
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="addprofile" title="导入订阅">' + svg('plus') + '</button>';
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
+    }
+    if (state.tab === 'home') {
+      actions += '<button class="round-btn' + (state.homeEdit ? ' active' : '') + '" data-head="layout" title="' + (state.homeEdit ? '完成编辑' : '编辑首页布局') + '">' + (state.homeEdit ? svg('check') : svg('tune')) + '</button>';
     }
     if (state.tab === 'proxies') {
       actions += '<button class="round-btn" data-head="custom" title="自定义">' + svg('tune') + '</button>';
@@ -467,34 +477,6 @@
       '<span class="s-right">' + (right || '') + '</span></div>';
   }
 
-  function quotaHostMemHtml() {
-    const acc = state.homeAcc;
-    return '<div class="s-group">' +
-      '<div class="acc acc-in-group">' +
-        '<section class="acc-item' + (acc.quota ? ' open' : '') + '">' +
-          accHead('▥', '通用流量', '<span id="quotaSummary">—</span>', acc.quota, 'home-quota') +
-          (acc.quota ?
-            '<div class="acc-body quota-card">' +
-              '<div class="quota-line"><span class="quota-used" id="quotaText">—</span>' +
-              '<span class="quota-total" id="quotaTotal"></span></div>' +
-              '<div class="bar"><i id="quotaBar" style="width:0%"></i></div>' +
-              '<div class="bar-foot"><span id="quotaLeft">—</span><span id="quotaExpire"></span></div>' +
-              '<div class="card-note" id="quotaNote">正在读取订阅流量信息…</div>' +
-              '<div class="acc-actions">' +
-                '<button class="btn sm" id="quotaEdit">' + svg('edit') + '设置配额</button>' +
-                '<button class="btn sm" id="quotaRefresh">' + svg('refresh') + '刷新配额</button>' +
-              '</div></div>' : '') +
-        '</section></div>' + hostRowHtml() +
-      '<div class="acc acc-in-group"><section class="acc-item' + (acc.mem ? ' open' : '') + '">' +
-          accHead('▦', '内存优化', '<span id="memSummary">' + ({off:'关闭',balanced:'均衡',low:'省内存'}[state.memMode] || '—') + '</span>', acc.mem, 'home-mem') +
-          (acc.mem ? '<div class="acc-body"><div class="card-note">均衡：回收更积极，软上限 224 MB；省内存：更激进（160 MB），每 2 分钟释放空闲内存；关闭：内核默认值。</div>' +
-          '<div class="segmented pill-seg mt-14">' +
-          [['off','关闭'],['balanced','均衡'],['low','省内存']].map((m) => '<button data-mem-mode="' + m[0] + '" class="' + (state.memMode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') +
-          '</div><div class="row gap-10 mt-14"><button class="btn sm" data-mem-release>立即释放内存</button><span class="card-note" id="memNote" style="margin-top:0"></span></div></div>' : '') +
-        '</section></div>' +
-      '</div>';
-  }
-
   function moreHtml() {
     const acc = state.homeAcc;
     return '<div class="mk-sec">更多</div>' +
@@ -504,7 +486,6 @@
         '<div class="s-row" data-quick="validate"><span class="s-ic" style="background:#5856d6">✓</span><span class="s-main"><span class="s-name">校验配置</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="refresh-sub"><span class="s-ic" style="background:#007aff">↓</span><span class="s-main"><span class="s-name">更新订阅</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" id="coreSwitchBtn"><span class="s-ic" style="background:#34c759">▣</span><span class="s-main"><span class="s-name">内核管理</span><span class="s-desc">导入 / 切换 mihomo 内核</span></span><span class="s-chev">›</span></div>' +
-        '<div class="s-row" data-quick="sub"><span class="s-ic" style="background:#ff2d55">S</span><span class="s-main"><span class="s-name">Sub-Store</span><span class="s-desc">订阅管理</span></span><span class="s-chev">›</span></div>' +
       '</div></div>' +
       '<div class="s-sec"><div class="s-sec-t">会话</div>' +
       '<div class="s-group" style="margin-top:12px">' +
@@ -530,6 +511,45 @@
     '</div>';;
   }
 
+  const HOME_CARDS = ['quota', 'host', 'speed', 'mem', 'conns', 'egress', 'uptime'];
+
+  function homeOrderList() {
+    const out = [];
+    (Array.isArray(state.homeOrder) ? state.homeOrder : []).forEach((id) => {
+      if (HOME_CARDS.indexOf(id) >= 0 && out.indexOf(id) < 0) out.push(id);
+    });
+    HOME_CARDS.forEach((id) => { if (out.indexOf(id) < 0) out.push(id); });
+    return out;
+  }
+
+  function saveHomeLayout() {
+    const grid = document.querySelector('.bb-grid');
+    if (!grid) return;
+    const ids = Array.from(grid.querySelectorAll(':scope > [data-home-card]')).map((n) => n.dataset.homeCard);
+    if (!ids.length) return;
+    state.homeOrder = ids;
+    try { localStorage.setItem('mihomo-home-order', JSON.stringify(ids)); } catch (e) { /* ignore */ }
+  }
+
+  function toggleHomeEdit() {
+    if (state.homeEdit) {
+      saveHomeLayout();
+      state.homeEdit = false;
+      toast('首页布局已保存');
+    } else {
+      state.homeEdit = true;
+    }
+    render();
+  }
+
+  function resetHomeLayout() {
+    state.homeOrder = HOME_CARDS.slice();
+    try { localStorage.removeItem('mihomo-home-order'); } catch (e) { /* ignore */ }
+    state.homeEdit = false;
+    render();
+    toast('已恢复默认布局');
+  }
+
   function renderHome() {
     const ov = state.overview || {};
     const cfg = ov.configs || {};
@@ -541,15 +561,18 @@
     const shortcuts = [
       ['unicom', '流量监控', 'globe', 'c-blue'],
       ['core', '内核管理', 'chip', 'c-purple'],
-      ['sub', 'Sub-Store', 'resource', 'c-green'],
+      ['host', '自定义 Host', 'bolt', 'c-green'],
       ['logs', '日志', 'rules', 'c-amber'],
     ];
     const shortcutBtn = (it) => {
-      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'core' ? 'id="coreSwitchBtn"' : it[0] === 'sub' ? 'data-quick="sub"' : 'id="toolLogBtn"';
+      const attr = it[0] === 'unicom' ? 'data-go="unicom"' : it[0] === 'core' ? 'id="coreSwitchBtn"' : it[0] === 'host' ? 'id="homeHostShortcut"' : 'id="toolLogBtn"';
       return '<button class="bb-shortcut" ' + attr + '>' +
         '<span class="bb-s-ic ' + it[3] + '">' + svg(it[2]) + '</span><b>' + it[1] + '</b></button>';
     };
-    return '<div class="bb-dash">' +
+    return '<div class="bb-dash' + (state.homeEdit ? ' home-edit' : '') + '">' +
+      (state.homeEdit ?
+        '<div class="home-edit-bar"><span>按住卡片拖动调整顺序</span>' +
+        '<button class="btn sm" id="homeLayoutReset">恢复默认</button></div>' : '') +
       '<section class="bb-card bb-mode-card">' +
         '<div class="bb-card-head">' +
           '<span class="bb-ic">' + svg('updown') + '</span>' +
@@ -571,61 +594,65 @@
         '</div>' +
       '</section>' +
 
-      '<div class="bb-grid">' +
-        '<section class="bb-card bb-stat">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('updown') + '</span><span class="bb-card-title">流量统计</span></div>' +
-          '<div class="bb-traffic">' +
-            '<div class="bb-ring" id="trafficRing"><span id="trafficRingText">0 B</span></div>' +
-            '<div class="bb-legend">' +
-              '<div><i class="down"></i>下载 <b id="tileDownTotal">0 B</b></div>' +
-              '<div><i class="up"></i>上传 <b id="tileUpTotal">0 B</b></div>' +
-            '</div>' +
-          '</div>' +
-        '</section>' +
-        '<section class="bb-card bb-stat bb-speed-card">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('bolt') + '</span><span class="bb-card-title">网络速度</span></div>' +
-          '<div class="bb-speed-line"><span class="bb-arrow down">↓</span><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></div>' +
-          '<div class="bb-speed-line"><span class="bb-arrow up">↑</span><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></div>' +
-          '<canvas id="spark" class="bb-spark"></canvas>' +
-        '</section>' +
-
-        '<section class="bb-card bb-mini">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('chip') + '</span><span class="bb-card-title">内存信息</span></div>' +
-          '<div class="bb-big" id="tileMem">' + esc(mem) + '</div>' +
-          '<div class="bb-sub">CPU <span id="tileCpu">—</span> · PID <span id="tilePid">—</span></div>' +
-        '</section>' +
-        '<section class="bb-card bb-mini bb-clickable" id="activeConnsCard" role="button">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">活跃连接</span>' +
-            '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
-          '<div class="bb-big" id="tileConns">0</div>' +
-          '<div class="bb-sub bb-ellipsis" id="heroNodeLine">—</div>' +
-        '</section>' +
-
-        '<section class="bb-card bb-mini">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('eyeoff') + '</span><span class="bb-card-title">网络检测</span>' +
-            '<span class="bb-flex"></span><button class="bb-tiny-btn" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button></div>' +
-          '<div class="bb-eg"><span>直连</span><b id="egressDirect">—</b></div>' +
-          '<div class="bb-eg"><span>代理</span><b id="egressProxied">—</b></div>' +
-        '</section>' +
-        '<section class="bb-card bb-mini bb-uptime-card">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('power') + '</span><span class="bb-card-title">启动时间</span></div>' +
-          '<div class="bb-big" id="tileUptime">—</div>' +
-          '<div class="bb-sub"><span class="bb-chip sm" id="tileModeChip">' + modeLabel(mode) + '</span> <span class="bb-chip sm" id="tileStack">' + esc(String(stackLabel).toUpperCase()) + '</span></div>' +
-        '</section>' +
-
-        '<section class="bb-card bb-mini bb-clickable" id="homeQuotaCard" role="button">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('updown') + '</span><span class="bb-card-title">通用流量</span>' +
-            '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
-          '<div class="bb-big" id="homeQuotaUsed">—</div>' +
-          '<div class="bb-sub bb-ellipsis" id="homeQuotaSub">套餐流量</div>' +
-        '</section>' +
-        '<section class="bb-card bb-mini bb-clickable" id="homeHostCard" role="button">' +
-          '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">自定义 Host</span>' +
-            '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
-          '<div class="bb-big bb-hostval bb-ellipsis" id="homeHostVal">—</div>' +
-          '<div class="bb-sub bb-ellipsis" id="homeHostSub">普通模式</div>' +
-        '</section>' +
-      '</div>' +
+      (() => {
+        const cards = {
+          quota:
+            '<section class="bb-card bb-mini bb-clickable" id="homeQuotaCard" data-home-card="quota" role="button">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('updown') + '</span><span class="bb-card-title">通用流量</span>' +
+                '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
+              '<div class="bb-big" id="homeQuotaUsed">—</div>' +
+              '<div class="bb-sub bb-ellipsis" id="homeQuotaSub">套餐流量</div>' +
+            '</section>',
+          host:
+            '<section class="bb-card bb-mini bb-clickable bb-host-card" id="homeHostCard" data-home-card="host" role="button">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">自定义 Host</span></div>' +
+              '<div class="home-host-line">' +
+                '<span class="host-ic">' + svg('bolt') + '</span>' +
+                '<span class="home-host-state" id="homeHostState">普通模式</span>' +
+                '<button class="host-switch" id="homeHostSwitch" role="switch" aria-checked="false" aria-label="切换自定义 Host"><i></i></button>' +
+              '</div>' +
+              '<button class="host-pill" id="homeHostPill"><span class="host-pill-txt">Host: <span id="homeHostVal">未设置</span></span><span class="host-gear">⚙</span></button>' +
+            '</section>',
+          speed:
+            '<section class="bb-card bb-stat bb-speed-card bb-wide" data-home-card="speed">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('bolt') + '</span><span class="bb-card-title">网络速度</span></div>' +
+              '<div class="bb-speed-lines">' +
+                '<div class="bb-speed-line"><span class="bb-arrow down">↓</span><b id="tileDownSpeed">0</b><small id="tileDownUnit">B/s</small></div>' +
+                '<div class="bb-speed-line"><span class="bb-arrow up">↑</span><b id="tileUpSpeed">0</b><small id="tileUpUnit">B/s</small></div>' +
+              '</div>' +
+              '<canvas id="spark" class="bb-spark"></canvas>' +
+            '</section>',
+          mem:
+            '<section class="bb-card bb-mini" data-home-card="mem">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('chip') + '</span><span class="bb-card-title">内存信息</span></div>' +
+              '<div class="bb-big" id="tileMem">' + esc(mem) + '</div>' +
+              '<div class="bb-sub">CPU <span id="tileCpu">—</span> · PID <span id="tilePid">—</span></div>' +
+            '</section>',
+          conns:
+            '<section class="bb-card bb-mini bb-clickable" id="activeConnsCard" data-home-card="conns" role="button">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('globe') + '</span><span class="bb-card-title">活跃连接</span>' +
+                '<span class="bb-flex"></span><span class="bb-chev">›</span></div>' +
+              '<div class="bb-big" id="tileConns">0</div>' +
+              '<div class="bb-sub bb-ellipsis" id="heroNodeLine">—</div>' +
+            '</section>',
+          egress:
+            '<section class="bb-card bb-mini" data-home-card="egress">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('eyeoff') + '</span><span class="bb-card-title">网络检测</span>' +
+                '<span class="bb-flex"></span><button class="bb-tiny-btn" id="refreshNet" title="刷新出口">' + svg('refresh') + '</button></div>' +
+              '<div class="bb-eg"><span>直连</span><b id="egressDirect">—</b></div>' +
+              '<div class="bb-eg"><span>代理</span><b id="egressProxied">—</b></div>' +
+            '</section>',
+          uptime:
+            '<section class="bb-card bb-mini bb-uptime-card" data-home-card="uptime">' +
+              '<div class="bb-card-head"><span class="bb-ic">' + svg('power') + '</span><span class="bb-card-title">启动时间</span></div>' +
+              '<div class="bb-big" id="tileUptime">—</div>' +
+              '<div class="bb-sub"><span class="bb-chip sm" id="tileModeChip">' + modeLabel(mode) + '</span> <span class="bb-chip sm" id="tileStack">' + esc(String(stackLabel).toUpperCase()) + '</span></div>' +
+            '</section>',
+        };
+        return '<div class="bb-grid' + (state.homeEdit ? ' home-edit' : '') + '">' +
+          homeOrderList().map((id) => cards[id]).join('') +
+          '</div>';
+      })() +
 
       '<div class="bb-sec-title">快捷入口</div>' +
       '<div class="bb-shortcuts">' + shortcuts.map(shortcutBtn).join('') + '</div>' +
@@ -917,17 +944,23 @@
   }
 
   function updateHomeHost() {
-    const valEl = el('homeHostVal');
-    if (!valEl) return;
+    const stEl = el('homeHostState');
+    if (!stEl) return;
     const h = state.hostOverride || {};
     const cur = h.host || '';
     const on = !!(h.enabled && cur);
-    valEl.textContent = cur || '普通模式';
-    valEl.classList.toggle('on', on);
-    const sub = el('homeHostSub');
-    if (sub) sub.textContent = on ? '已启用 · 点击管理' : (cur ? '已停用 · 点击管理' : '点击设置');
+    stEl.textContent = on ? '自定义 Host' : '普通模式';
+    const sw = el('homeHostSwitch');
+    if (sw) {
+      sw.classList.toggle('on', on);
+      sw.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    const val = el('homeHostVal');
+    if (val) {
+      val.textContent = cur || '未设置';
+      val.classList.toggle('on', on);
+    }
   }
-
   function loadHostOverride() {
     if (state.hostLoaded) return Promise.resolve(state.hostOverride);
     state.hostLoaded = true;
@@ -1661,6 +1694,121 @@
     });
   }
 
+  function fillHomeQuotaModal() {
+    const q = state.quota;
+    const set = (id, t) => { const n = el(id); if (n) n.textContent = t; };
+    const bar = el('hmQuotaBar');
+    if (!q || !q.available || !q.total) {
+      set('hmQuotaUsed', '—');
+      set('hmQuotaTotal', '');
+      if (bar) { bar.style.width = '0%'; bar.classList.remove('warn'); }
+      set('hmQuotaLeft', '未获取到配额');
+      set('hmQuotaExpire', '');
+      set('hmQuotaNote', q && q.source_url
+        ? '可从订阅读取流量信息，或点下方「设置配额」手动填写'
+        : '当前配置没有订阅链接，可手动设置配额，或导入带 subscription-userinfo 的订阅');
+      return;
+    }
+    const pct = Math.min(100, Math.max(0, q.used / q.total * 100));
+    const remain = Math.max(0, q.total - q.used);
+    set('hmQuotaUsed', fmtBytes(q.used));
+    set('hmQuotaTotal', '/ ' + fmtBytes(q.total));
+    if (bar) { bar.style.width = pct.toFixed(1) + '%'; bar.classList.toggle('warn', pct >= 85); }
+    set('hmQuotaLeft', '已用 ' + pct.toFixed(1) + '% · 剩余 ' + fmtBytes(remain));
+    set('hmQuotaExpire', q.expire ? '到期 ' + fmtDate(q.expire) : '');
+    const labels = { manual: '手动设置', subscription: '订阅流量信息', provider: '内核 Provider' };
+    set('hmQuotaNote', '来源：' + (labels[q.from] || '未知') + (q.updated_at ? ' · 更新于 ' + q.updated_at : ''));
+  }
+
+  function openHomeQuotaModal() {
+    openModal('通用流量',
+      '<div class="quota-card home-quota-modal">' +
+        '<div class="quota-line"><span class="quota-used" id="hmQuotaUsed">—</span>' +
+          '<span class="quota-total" id="hmQuotaTotal"></span></div>' +
+        '<div class="bar"><i id="hmQuotaBar" style="width:0%"></i></div>' +
+        '<div class="bar-foot"><span id="hmQuotaLeft">—</span><span id="hmQuotaExpire"></span></div>' +
+        '<div class="card-note" id="hmQuotaNote">正在读取配额…</div>' +
+      '</div>' +
+      '<div class="modal-actions">' +
+        '<button class="btn" id="hmQuotaRefresh">' + svg('refresh') + '刷新</button>' +
+        '<button class="btn primary" id="hmQuotaEdit">' + svg('edit') + '设置配额</button>' +
+      '</div>'
+    );
+    fillHomeQuotaModal();
+    $('#hmQuotaRefresh').addEventListener('click', async () => {
+      const btn = $('#hmQuotaRefresh');
+      btn.disabled = true;
+      try {
+        await api('/api/quota/refresh', { method: 'POST' });
+        state.quota = await api('/api/quota');
+        toast('配额已刷新');
+      } catch (e) {
+        toast(e.message);
+      }
+      btn.disabled = false;
+      fillHomeQuotaModal();
+      updateHomeQuota();
+    });
+    $('#hmQuotaEdit').addEventListener('click', () => { openQuotaModal(); });
+  }
+
+  async function toggleHomeHost() {
+    const h = state.hostOverride || {};
+    const cur = h.host || '';
+    const on = !!(h.enabled && cur);
+    if (!cur) { openHomeHostModal(); return; }
+    try {
+      state.hostOverride = await api('/api/host-override', {
+        method: 'PUT',
+        body: JSON.stringify({ host: cur, enabled: !on, sync_sni: h.sync_sni !== false }),
+      });
+      updateHomeHost();
+      toast(on ? '已恢复普通模式，内核重启中' : '自定义 Host 已启用，内核重启中');
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function openHomeHostModal() {
+    const h = state.hostOverride || {};
+    const cur = h.host || '';
+    const on = !!(h.enabled && cur);
+    const sync = h.sync_sni !== false;
+    openModal('自定义 Host',
+      '<div class="card-note">开启后内核连接代理节点时使用该 Host；勾选「同步 TLS SNI」会同时替换 TLS 握手中的 SNI。保存后内核自动重启。</div>' +
+      '<div class="field" style="margin-top:12px"><label class="field-label">Host</label>' +
+      '<input class="input" id="hmHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
+      '<label class="check-line"><input type="checkbox" id="hmHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
+      '<div class="modal-actions">' +
+        (on || cur ? '<button class="btn" id="hmHostOff">' + (on ? '恢复普通模式' : '清空 Host') + '</button>' : '') +
+        '<button class="btn primary" id="hmHostSave">' + (on ? '保存' : '保存并启用') + '</button>' +
+      '</div>'
+    );
+    const submit = async (payload, msg) => {
+      const btn = $('#hmHostSave');
+      if (btn) btn.disabled = true;
+      try {
+        state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify(payload) });
+        closeModal();
+        updateHomeHost();
+          toast(msg);
+      } catch (e) {
+        toast(e.message);
+        if (btn) btn.disabled = false;
+      }
+    };
+    $('#hmHostSave').addEventListener('click', () => {
+      const v = $('#hmHostInput').value.trim();
+      if (!v) { toast('请填写 Host'); return; }
+      submit({ host: v, enabled: true, sync_sni: $('#hmHostSync').checked }, 'Host 已设为 ' + v + '，内核重启中');
+    });
+    const off = $('#hmHostOff');
+    if (off) off.addEventListener('click', () => {
+      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已恢复普通模式，内核重启中');
+      else submit({ host: '', enabled: false, sync_sni: sync }, '已清空 Host，内核重启中');
+    });
+  }
+
   async function handleProfileAction(act, index) {
     const p = state.profiles && state.profiles.profiles ? state.profiles.profiles[index] : null;
     if (!p) return;
@@ -2090,7 +2238,6 @@
         row('params', '运行参数', '端口、局域网、IPv6、日志与 TUN 栈', 'tune') +
         row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
         row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
-        row('extra', '流量与 Host', '通用流量、Host 自定义、内存优化', 'updown') +
       '</div>' +
       '<div class="bb-sec-title">通用</div>' +
       '<div class="bb-card bb-tool-group">' +
@@ -2104,11 +2251,6 @@
   function renderToolsBody() {
     const box = el('toolsBody');
     if (!box) return;
-    if (state.toolsTab === 'extra') {
-      box.innerHTML = quotaHostMemHtml();
-      bindHostRow(); updateQuota();
-      return;
-    }
     if (state.toolsTab === 'dns' || state.toolsTab === 'sniffer') {
       renderKernelPanel(box, state.toolsTab);
       return;
@@ -2193,53 +2335,6 @@
     });
   }
 
-
-  function hostRowHtml() {
-    const cur = (state.hostOverride && state.hostOverride.host) || '';
-    const on = !!(state.hostOverride && state.hostOverride.enabled && cur);
-    const sync = !state.hostOverride || state.hostOverride.sync_sni !== false;
-    return '<div class="s-row" style="gap:10px"><span class="s-ic" style="background:#ff9500">⚡</span>' +
-      '<span class="s-name" style="flex:none">' + (on ? '自定义 Host' : '普通模式') + '</span>' +
-      '<button id="hostSwitch" style="width:52px;height:30px;border:none;border-radius:15px;background:' + (on ? '#2f6bff' : '#c7cbd1') + ';position:relative;cursor:pointer;flex:none">' +
-      '<span style="position:absolute;top:3px;' + (on ? 'right:3px' : 'left:3px') + ';width:24px;height:24px;border-radius:50%;background:#fff"></span></button>' +
-      '<button id="hostPill" style="flex:1;min-width:0;border:1px solid #e58bb1;background:rgba(229,139,177,.12);color:#d6336c;border-radius:20px;padding:8px 12px;font-weight:700;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Host: ' + esc(cur || '未设置') + ' ⚙</button></div>' +
-      '<div id="hostEdit" style="display:none;padding:4px 16px 14px">' +
-      '<div class="field"><label class="field-label">自定义 Host</label>' +
-      '<input class="input" id="hostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
-      '<label class="row gap-10" style="align-items:center;margin:10px 0"><input type="checkbox" id="hostSyncSni"' + (sync ? ' checked' : '') + '> 同步 TLS SNI</label>' +
-      '<div class="row gap-10"><button class="btn primary sm" id="hostApply">保存</button></div></div>';
-  }
-
-  function bindHostRow() {
-    const sw = el('hostSwitch'); if (!sw) return;
-    if (!state.hostLoaded) {
-      loadHostOverride().then(() => {
-        if (state.tab === 'tools' && state.toolsTab === 'extra' && el('hostSwitch')) renderTools();
-      });
-    }
-    const cur = (state.hostOverride && state.hostOverride.host) || '';
-    const on = !!(state.hostOverride && state.hostOverride.enabled && cur);
-    sw.addEventListener('click', async () => {
-      if (!cur) { el('hostEdit').style.display = 'block'; toast('先填 Host'); return; }
-      try {
-        state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify({ host: cur, enabled: !on, sync_sni: !state.hostOverride || state.hostOverride.sync_sni !== false }) });
-        toast(on ? '已恢复普通模式，内核重启中' : '自定义 Host 已启用，内核重启中');
-      } catch (e) { toast(e.message); }
-      render();
-    });
-    el('hostPill').addEventListener('click', () => {
-      const e = el('hostEdit');
-      e.style.display = e.style.display === 'none' ? 'block' : 'none';
-    });
-    el('hostApply').addEventListener('click', async () => {
-      const v = el('hostInput').value.trim();
-      try {
-        state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify({ host: v, enabled: !!v, sync_sni: el('hostSyncSni').checked }) });
-        toast(v ? 'Host 已设为 ' + v + '，内核重启中' : '已清空，内核重启中');
-      } catch (e) { toast(e.message); }
-      render();
-    });
-  }
 
   function renderParams(box) {
     const ov = state.overview || {};
@@ -2909,7 +3004,6 @@
       } else if (tab === 'theme') {
         // 主题设置全部保存在本地
       } else {
-        if (tab === 'extra') await loadHostOverride();
         await refreshOverview();
         try {
           const ts = await api('/api/tun-stack');
@@ -2951,14 +3045,15 @@
       renderUnicom(el('view'));
     } else if (state.tab === 'tools') {
       renderTools();
-    } else if (state.tab === 'substore') {
-      el('view').innerHTML = '<div class="card substore-card">' +
-        '<iframe class="substore-frame" src="https://123.subzz.cc.cd/" title="Sub-Store"></iframe></div>';
     }
   }
 
   function go(tab) {
     closeProfileMenu();
+    if (state.homeEdit && tab !== 'home') {
+      saveHomeLayout();
+      state.homeEdit = false;
+    }
     state.tab = tab;
     state.subpage = null;
     state.subpageParent = null;
@@ -3011,6 +3106,11 @@
       ev.preventDefault();
       ev.stopPropagation();
       return;
+    }
+
+    if (state.homeEdit) {
+      if (target && target.closest('#homeLayoutReset')) { resetHomeLayout(); return; }
+      if (!(target && (target.closest('[data-head="layout"]') || target.closest('[data-tab]')))) return;
     }
 
     if (target && target.id === 'ctxMask') { closeProfileMenu(); return; }
@@ -3198,6 +3298,7 @@
       if (act === 'resources') { openResources(); return; }
       if (act === 'addprofile') { openImportModal(); return; }
       if (act === 'custom') { openProxyMenu(); return; }
+      if (act === 'layout') { toggleHomeEdit(); return; }
       if (act === 'back') {
         if (state.subpageStack && state.subpageStack.length) {
           state.subpage = state.subpageStack.pop();
@@ -3359,7 +3460,6 @@
     const quickBtn = target.closest('[data-quick]');
     if (quickBtn) {
       const act = quickBtn.dataset.quick;
-      if (act === 'sub') { go('substore'); return; }
       quickBtn.disabled = true;
       try {
         if (act === 'restart') {
@@ -3453,11 +3553,10 @@
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
     if (target.closest('#activeConnsCard')) { openConnsModal(); return; }
-    if (target.closest('#homeQuotaCard') || target.closest('#homeHostCard')) {
-      state.toolsTab = 'extra';
-      go('tools');
-      return;
-    }
+    if (target.closest('#homeQuotaCard')) { openHomeQuotaModal(); return; }
+    if (target.closest('#homeHostSwitch')) { toggleHomeHost(); return; }
+    if (target.closest('#homeHostCard')) { openHomeHostModal(); return; }
+    if (target.closest('#homeHostShortcut')) { loadHostOverride().then(() => openHomeHostModal()); return; }
 
     if (target.closest('#connToggle')) {
       state.homeAcc.conns = !state.homeAcc.conns;
@@ -4514,6 +4613,46 @@
       if (Array.isArray(stored)) state.unfold = new Set(stored.map(String));
     } catch (e) { /* ignore */ }
     go('home');
+    // 首页卡片自定义拖动排序（仅在“编辑首页布局”模式下生效）
+    let dragInfo = null;
+    document.addEventListener('pointerdown', (e) => {
+      if (!state.homeEdit) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const card = e.target && e.target.closest ? e.target.closest('.bb-grid > [data-home-card]') : null;
+      if (!card) return;
+      e.preventDefault();
+      dragInfo = { card: card, grid: card.parentElement, pid: e.pointerId };
+      card.classList.add('dragging');
+      try { card.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    }, { passive: false });
+    document.addEventListener('pointermove', (e) => {
+      if (!dragInfo) return;
+      const card = dragInfo.card;
+      const grid = dragInfo.grid;
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const target = hit && hit.closest ? hit.closest('[data-home-card]') : null;
+      if (!target || target === card || target.parentElement !== grid) return;
+      const r = target.getBoundingClientRect();
+      // 仅指针进入目标卡中央 60% 区域时交换，避免拖动路过时连续换位
+      if (e.clientX < r.left + r.width * 0.2 || e.clientX > r.left + r.width * 0.8 ||
+          e.clientY < r.top + r.height * 0.2 || e.clientY > r.top + r.height * 0.8) return;
+      try {
+        // 交换两张卡片位置，保持网格紧凑
+        const marker = document.createComment('swap');
+        grid.insertBefore(marker, card);
+        grid.insertBefore(card, target);
+        grid.insertBefore(target, marker);
+        marker.remove();
+      } catch (err) { /* ignore */ }
+    }, { passive: true });
+    const endCardDrag = () => {
+      if (!dragInfo) return;
+      dragInfo.card.classList.remove('dragging');
+      try { dragInfo.card.releasePointerCapture(dragInfo.pid); } catch (err) { /* ignore */ }
+      dragInfo = null;
+    };
+    document.addEventListener('pointerup', endCardDrag);
+    document.addEventListener('pointercancel', endCardDrag);
     let ticks = 0;
     setInterval(() => {
       if (document.hidden) return;

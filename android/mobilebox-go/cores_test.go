@@ -405,3 +405,51 @@ func TestCoreLogWriterStripsAnsiAndDetectsLevel(t *testing.T) {
 		t.Fatalf("fallback level = %q", st.logs[len(st.logs)-1].Level)
 	}
 }
+
+func TestPatchConfigHostOverride(t *testing.T) {
+	raw := []byte(`mixed-port: 7890
+proxies:
+  - {name: vmess-ws, type: vmess, server: 203.0.113.9, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws, ws-opts: {path: /ws}}
+  - {name: vless-ws, type: vless, server: 203.0.113.9, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws, ws-opts: {path: /ws}}
+  - {name: trojan-01, type: trojan, server: 203.0.113.9, port: 443, password: pw}
+`)
+	out, err := patchConfigWith(raw, 7, "gvisor", patchOptions{host: "front.example", syncSNI: true})
+	if err != nil {
+		t.Fatalf("patchConfigWith: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	proxies, _ := doc["proxies"].([]any)
+	if len(proxies) != 3 {
+		t.Fatalf("proxies = %d, want 3", len(proxies))
+	}
+	for _, item := range proxies {
+		p := item.(map[string]any)
+		if p["servername"] != "front.example" || p["sni"] != "front.example" {
+			t.Fatalf("%v: missing sni override: %v", p["name"], p)
+		}
+		ws, _ := p["ws-opts"].(map[string]any)
+		headers, _ := ws["headers"].(map[string]any)
+		if headers["Host"] != "front.example" {
+			t.Fatalf("%v: Host header = %v", p["name"], headers["Host"])
+		}
+		if ws["path"] != "/ws" && p["name"] != "trojan-01" {
+			t.Fatalf("%v: path lost: %v", p["name"], ws)
+		}
+	}
+	// 不开启同步 SNI 时只写 Host 头，不改 SNI。
+	out2, err := patchConfigWith(raw, 7, "gvisor", patchOptions{host: "front.example", syncSNI: false})
+	if err != nil {
+		t.Fatalf("patchConfigWith without sni: %v", err)
+	}
+	var doc2 map[string]any
+	if err := yaml.Unmarshal(out2, &doc2); err != nil {
+		t.Fatal(err)
+	}
+	first := doc2["proxies"].([]any)[0].(map[string]any)
+	if first["servername"] != nil || first["sni"] != nil {
+		t.Fatalf("sni should stay untouched: %v", first)
+	}
+}

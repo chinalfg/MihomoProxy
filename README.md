@@ -1,12 +1,11 @@
 # Mihomo Proxy
 
-Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置内核 **Dance RS+Smart+钉钉直连**（基于 [chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.17），通过 `VpnService` 接管整机 TCP/UDP 流量，无需 root。
+Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置内核 **Dance RS+Smart+钉钉直连**（基于 [chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.18），通过 `VpnService` 接管整机 TCP/UDP 流量，无需 root。
 
-界面为移动端卡片式仪表盘：首页双列统计卡片（运行模式、流量统计、网络速度、内存、活跃连接、网络检测、启动时间、通用流量与自定义 Host）、代理页节点分组、底部四页签（首页 / 代理 / 订阅 / 设置），支持深色模式与主题定制。
+界面为移动端卡片式仪表盘：首页双列统计卡片（运行模式、通用流量、自定义 Host、网络速度、内存、活跃连接、网络检测、启动时间）、代理页节点分组、底部四页签（首页 / 代理 / 订阅 / 设置），支持深色模式与主题定制。
 
 ## 亮点
 
-- **内置 Sub-Store**：首页快捷入口「Sub-Store」直接打开应用内嵌的 Sub-Store 订阅管理页，不用跳出 App 就能整理、转换和分享订阅。
 - **流量监控**：内置中国联通套餐流量查询与可拖动**流量悬浮窗**，随时查看已用通用 / 定向流量，不用切到联通 App。
 - **轻量 Smart + 钉钉直连**：预置内核支持按延迟、抖动与成功率自动选点，失败退避并换点重试；HTTP 出站支持 `With-At` 钉钉直连，TUN 启用 RFC 9438 CUBIC 拥塞控制。
 - **精确分流与 UDP 代理**：内置 GeoLite2-Country 数据库，按国家码精确匹配 GEOIP 规则；UDP 可经 SOCKS5、Shadowsocks、VLESS、WireGuard 出站中继。
@@ -18,33 +17,29 @@ Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置�
 
 | 文件 | 说明 |
 |---|---|
-| `MihomoProxy-0.5.32-b78-android-arm64.apk` | Android arm64-v8a 完整 VPN 版（Android 8.0+），签名与正式版一致，可直接覆盖安装 |
+| `MihomoProxy-0.5.33-b79-android-arm64.apk` | Android arm64-v8a 完整 VPN 版（Android 8.0+），签名与正式版一致，可直接覆盖安装 |
 
 > **国内下载提示**：GitHub 的下载域名 `release-assets.githubusercontent.com` 在国内常超时（`ERR_TIMED_OUT`）。可改用加速镜像（在原下载地址前加镜像前缀）：
 >
-> - 镜像一：`https://ghproxy.net/https://github.com/chinalfg/mihomobox/releases/download/v0.5.32-b78/MihomoProxy-0.5.32-b78-android-arm64.apk`
-> - 镜像二：`https://gh-proxy.com/https://github.com/chinalfg/mihomobox/releases/download/v0.5.32-b78/MihomoProxy-0.5.32-b78-android-arm64.apk`
+> - 镜像一：`https://ghproxy.net/https://github.com/chinalfg/mihomobox/releases/download/v0.5.33-b79/MihomoProxy-0.5.33-b79-android-arm64.apk`
+> - 镜像二：`https://gh-proxy.com/https://github.com/chinalfg/mihomobox/releases/download/v0.5.33-b79/MihomoProxy-0.5.33-b79-android-arm64.apk`
 >
-> 也可下载 [SHA256SUMS.txt](https://github.com/chinalfg/mihomobox/releases/download/v0.5.32-b78/SHA256SUMS.txt)，核对 APK 的 SHA256 为 `03bd1e1932dc1713809b8fde8bd94b08f45b0a34a6084870e01adc4de7393a70`。镜像为第三方代理，若失效可换用另一个或稍后重试。
+> 也可在同页下载 `SHA256SUMS.txt` 核对安装包完整性。镜像为第三方代理，若失效可换用另一个或稍后重试。
 
 ## 功能
 
 ### 首页
 
-顶部「运行模式」卡片显示 TUN / 模式标签、规则 / 全局 / 直连分段开关、运行状态与内核版本，右侧一键重启与启停；下方双列卡片依次为：
+顶部「运行模式」卡片显示 TUN / 模式标签、规则 / 全局 / 直连分段开关、运行状态与内核版本，右侧一键重启与启停。**首页布局可自定义**：点右上角滑块图标进入编辑模式，按住任意卡片拖动即可与其他卡片交换位置，点「恢复默认」重置、右上角 ✓ 或切换页签时自动保存到本机（重启 App 后保持），卡片顺序不限于默认排列；下方双列卡片依次为：
 
-- **流量统计**：环形图与累计下载 / 上传；**网络速度**：实时上下行与速度曲线；
+- **网络速度**：整行宽卡，并排显示实时上下行与速度曲线；
 - **内存信息**：内存占用、CPU 与 PID；**活跃连接**：当前连接数，点开看实时会话；
 - **网络检测**：直连 / 代理出口 IP 与位置，可手动刷新；
 - **启动时间**：运行时长居中显示，下方为模式与 TUN 栈标签；
-- **通用流量**：已用流量与总量 / 剩余（来源按优先级为手动设置、订阅响应头 `subscription-userinfo`、内核 Provider 的 `subscriptionInfo`），点击进入设置中的「流量与 Host」；
-- **自定义 Host**：显示当前 Host 与启用状态，点击进入设置中的「流量与 Host」。
+- **通用流量**：固定在最前两卡之一，显示已用流量与总量 / 剩余（来源按优先级为手动设置、订阅响应头 `subscription-userinfo`、内核 Provider 的 `subscriptionInfo`）；点击**直接弹出**流量详情与操作弹窗（进度条、到期、来源、刷新配额、设置配额），不跳转设置页；
+- **自定义 Host**：固定在最前两卡之一，卡内上下两行——上行橙色闪电图标 + 状态（普通模式 / 自定义 Host）+ 开关，开关可一键启停；下行粉色「Host: xxx ⚙」胶囊，点击**直接弹出** Host 编辑弹窗（输入 Host、同步 TLS SNI、保存并启用、恢复普通模式），不跳转设置页。
 
-底部快捷入口提供 **流量监控 / 内核管理 / Sub-Store / 日志**。设置页「流量与 Host」中可展开查看流量配额进度条与到期时间、编辑或开关自定义 Host（同步 TLS SNI）、调整内存优化策略；「实时会话」按流量列出链接、命中规则、DNS 模式与链路，点开看详情，可复制链接、关闭单个会话。
-
-### 内置 Sub-Store
-
-首页快捷入口点「Sub-Store」直接进入应用内嵌的 Sub-Store 页面，用于订阅管理与转换，无需跳出 App。
+底部快捷入口提供 **流量监控 / 内核管理 / 自定义 Host / 日志**，其中「自定义 Host」点击直接弹出 Host 编辑窗（开关、输入 Host、同步 TLS SNI、保存/恢复普通模式），不跳转设置页。流量配额与自定义 Host 均在首页直接弹窗操作（设置页不再单独提供「流量与 Host」入口）；「实时会话」按流量列出链接、命中规则、DNS 模式与链路，点开看详情，可复制链接、关闭单个会话。
 
 ### 流量监控
 

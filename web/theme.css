@@ -238,6 +238,10 @@ html[data-theme="light"] .tabbar, html[data-theme="dark"] .tabbar {
 .bb-icon-btn.spin svg { animation: spin .9s linear infinite; }
 
 .bb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.bb-grid > .bb-wide { grid-column: 1 / -1; }
+.bb-speed-lines { display: flex; align-items: baseline; gap: 28px; }
+.bb-speed-lines .bb-speed-line { margin-top: 8px; }
+.bb-wide .bb-spark { height: 38px; margin-top: 6px; }
 .bb-mini, .bb-stat { min-height: 118px; display: flex; flex-direction: column; min-width: 0; }
 .bb-mini { min-height: 106px; padding: 12px 13px; }
 .bb-big { font-size: 22px; font-weight: 700; letter-spacing: -.4px; line-height: 1.2; margin-top: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -475,6 +479,28 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 .bb-uptime-card .bb-sub { text-align: center; }
 .bb-hostval { font-size: 15.5px; margin-top: 12px; }
 .bb-hostval.on { color: var(--blue-tint); }
+
+/* 首页自定义 Host 卡片（上下两行：状态+开关 / Host 胶囊按钮） */
+.home-host-line { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.host-ic { width: 26px; height: 26px; border-radius: 8px; background: #ff9500; color: #fff; display: grid; place-items: center; flex: none; }
+.host-ic svg { width: 14px; height: 14px; }
+.home-host-state { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.host-switch { width: 38px; height: 22px; padding: 0; border: none; border-radius: 11px; background: #c7cbd1; position: relative; flex: none; cursor: pointer; transition: background .18s ease; }
+.host-switch i { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18); transition: transform .18s ease; }
+.host-switch.on { background: #2f6bff; }
+.host-switch.on i { transform: translateX(16px); }
+.host-pill { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; margin-top: 9px; padding: 8px 6px; border-radius: 20px; border: 1px solid #e58bb1; background: rgba(229,139,177,.12); color: #d6336c; font-size: 11px; font-weight: 700; text-align: center; cursor: pointer; }
+.host-pill-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.host-pill-txt span { color: inherit; }
+.host-gear { flex: none; font-size: 12px; line-height: 1; }
+[data-theme="dark"] .host-pill { background: rgba(229,139,177,.16); }
+
+/* 首页布局自定义：编辑模式与拖动状态 */
+.home-edit-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow); font-size: 12px; font-weight: 500; color: var(--muted); }
+.home-edit-bar .btn { flex: none; }
+.home-edit .bb-grid > .bb-card { position: relative; outline: 1.5px dashed var(--blue); outline-offset: -2px; touch-action: none; -webkit-user-select: none; user-select: none; cursor: grab; }
+.home-edit .bb-grid > .bb-card.dragging { opacity: .55; outline-style: solid; cursor: grabbing; }
+.round-btn.active { background: var(--blue-soft); color: var(--blue-tint); }
 
 /* 首页页头显示包名 */
 .page-title.bb-pkg { font-size: 21px; font-family: var(--font); letter-spacing: -.1px; }
