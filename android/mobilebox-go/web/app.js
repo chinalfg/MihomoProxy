@@ -511,7 +511,7 @@
     '</div>';;
   }
 
-  const HOME_CARDS = ['quota', 'host', 'speed', 'mem', 'conns', 'egress', 'uptime'];
+  const HOME_CARDS = ['quota', 'host', 'mem', 'conns'];
 
   function homeOrderList() {
     const out = [];
@@ -573,6 +573,12 @@
       (state.homeEdit ?
         '<div class="home-edit-bar"><span>按住卡片拖动调整顺序</span>' +
         '<button class="btn sm" id="homeLayoutReset">恢复默认</button></div>' : '') +
+      '<section class="ag-hero">' +
+        '<div class="ag-globe-wrap"><canvas id="agGlobe" width="660" height="520"></canvas>' +
+        '<button class="ag-power" id="agPower" title="启动/停止内核">' + svg('power') + '</button></div>' +
+        '<button class="ag-netcheck" id="refreshNet"><span class="ag-ncdot"></span>网络检测<span class="ag-nchev">›</span></button>' +
+        '<div class="ag-dual"><span>国内 <b id="egressDirect">—</b></span><span class="ag-sep"></span><span>国外 <b id="egressProxied">—</b></span></div>' +
+      '</section>' +
       '<section class="bb-card bb-mode-card">' +
         '<div class="bb-card-head">' +
           '<span class="bb-ic">' + svg('updown') + '</span>' +
@@ -673,6 +679,51 @@
     return ov.active || '未选择';
   }
 
+
+  let globeRot = -105;
+  function drawGlobe() {
+    const cv = el('agGlobe');
+    if (!cv || !cv.getContext) return;
+    const ctx = cv.getContext('2d');
+    const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2, R = 210;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    ctx.clearRect(0, 0, W, H);
+    const g = ctx.createRadialGradient(cx - 60, cy - 70, 40, cx, cy, R);
+    g.addColorStop(0, dark ? '#2b4a3e' : '#cfe8d8');
+    g.addColorStop(1, dark ? '#12241c' : '#8fc7a8');
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fillStyle = g; ctx.fill();
+    globeRot += 0.15;
+    const pts = [];
+    for (let lat = -60; lat <= 75; lat += 7.5) {
+      for (let lon = -180; lon < 180; lon += 7.5) {
+        const la = lat * Math.PI / 180, lo = (lon + globeRot) * Math.PI / 180;
+        const x = Math.cos(la) * Math.sin(lo), y = Math.sin(la), z = Math.cos(la) * Math.cos(lo);
+        if (z > 0.12) pts.push([cx + x * R, cy - y * R, z]);
+      }
+    }
+    ctx.fillStyle = dark ? 'rgba(160,220,190,.55)' : 'rgba(30,110,70,.45)';
+    pts.forEach((pt) => { ctx.beginPath(); ctx.arc(pt[0], pt[1], 2.1, 0, 7); ctx.fill(); });
+    const proj = (lat, lon) => {
+      const la = lat * Math.PI / 180, lo = (lon + globeRot) * Math.PI / 180;
+      return [cx + Math.cos(la) * Math.sin(lo) * R, cy - Math.sin(la) * R, Math.cos(la) * Math.cos(lo)];
+    };
+    const home = proj(32, 118.8), node = proj(22.3, 114.2);
+    const targets = [[35.7, 139.7], [1.35, 103.8], [34, -118.2], [50.1, 8.7], [-33.9, 151.2]];
+    ctx.strokeStyle = 'rgba(110,190,255,.85)'; ctx.lineWidth = 2.4;
+    const arc = (a, b) => {
+      if (a[2] < 0 || b[2] < 0) return;
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2 - 70;
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(mx, my, b[0], b[1]); ctx.stroke();
+    };
+    arc(home, node);
+    targets.forEach((t) => arc(node, proj(t[0], t[1])));
+    [[home, '#fff'], [node, '#7dd3fc']].forEach((m) => {
+      if (m[0][2] < 0) return;
+      ctx.beginPath(); ctx.arc(m[0][0], m[0][1], 6, 0, 7); ctx.fillStyle = m[1]; ctx.fill();
+      ctx.beginPath(); ctx.arc(m[0][0], m[0][1], 11, 0, 7); ctx.strokeStyle = m[1]; ctx.lineWidth = 2; ctx.stroke();
+    });
+  }
+
   function drawSpark() {
     const cv = el('spark');
     if (!cv || !cv.getContext) return;
@@ -757,6 +808,7 @@
     set('trafficRingText', fmtBytes(total));
     $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (cfg.mode || 'rule')));
     drawSpark();
+    drawGlobe();
   }
 
   // 首页「活跃连接」卡片点击后，在底部弹层里展示实时会话列表。
@@ -3570,6 +3622,7 @@
       return;
     }
 
+    if (target.closest('#agPower')) { const t = el('coreToggle'); if (t) t.click(); return; }
     if (target.closest('#coreToggle')) {
       const running = !!(state.overview && state.overview.running);
       try {
