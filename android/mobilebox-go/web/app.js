@@ -439,7 +439,6 @@
     }
     if (state.tab === 'home') {
       actions += '<span class="ag-memmini" id="agMemMini">内存 —</span>';
-      actions += '<button class="round-btn' + (state.homeEdit ? ' active' : '') + '" data-head="layout" title="' + (state.homeEdit ? '完成编辑' : '编辑首页布局') + '">' + (state.homeEdit ? svg('check') : svg('tune')) + '</button>';
     }
     if (state.tab === 'proxies') {
       actions += '<button class="round-btn" data-head="custom" title="自定义">' + svg('tune') + '</button>';
@@ -571,10 +570,7 @@
       return '<button class="bb-shortcut" ' + attr + '>' +
         '<span class="bb-s-ic ' + it[3] + '">' + svg(it[2]) + '</span><b>' + it[1] + '</b></button>';
     };
-    return '<div class="bb-dash' + (state.homeEdit ? ' home-edit' : '') + '">' +
-      (state.homeEdit ?
-        '<div class="home-edit-bar"><span>按住卡片拖动调整顺序</span>' +
-        '<button class="btn sm" id="homeLayoutReset">恢复默认</button></div>' : '') +
+    return '<div class="bb-dash">' +
       '<div class="ag-status" id="agStatus"><span class="ag-sdot"></span><b id="agRunText">运行中</b><span class="ag-ssep">·</span><span id="agCoreText">Dance RS</span><span class="ag-ssep">·</span><span>TUN <b id="agStackText">smoltcp</b></span><span class="ag-schev">⇅</span></div>' +
       '<section class="ag-hero">' +
         '<div class="ag-globe-wrap"><canvas id="agGlw" width="660" height="560"></canvas><canvas id="agGlobe" width="660" height="560"></canvas>' +
@@ -1376,6 +1372,9 @@
   async function setMode(mode) {
     try {
       await api('/api/mihomo/configs', { method: 'PATCH', body: JSON.stringify({ mode: mode }) });
+      if (state.overview && state.overview.running) {
+        try { await api('/api/core/restart', { method: 'POST' }); } catch (e2) { /* ignore */ }
+      }
       if (state.overview && state.overview.configs) state.overview.configs.mode = mode;
       toast('代理模式已切换为 ' + modeLabel(mode)); closeModal(); if (state.tab === 'home') render();
       renderProxies();
