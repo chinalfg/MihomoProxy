@@ -3691,7 +3691,7 @@
       const next = cur === 'rule' ? 'global' : cur === 'global' ? 'direct' : 'rule';
       setMode(next); return;
     }
-    if (target.closest('#agNodeCard')) { switchTab('proxies'); return; }
+    if (target.closest('#agNodeCard')) { const b = document.querySelector('[data-tab="proxies"]'); if (b) b.click(); return; }
     if (target.closest('#coreToggle')) {
       const running = !!(state.overview && state.overview.running);
       try {
