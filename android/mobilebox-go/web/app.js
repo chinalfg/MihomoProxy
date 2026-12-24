@@ -1453,10 +1453,14 @@
 
   async function importProfileFromClipboard() {
     try {
-      if (!navigator.clipboard || !navigator.clipboard.readText) {
+      let text = '';
+      if (window.OverlayBridge && OverlayBridge.readClipboard) {
+        text = (OverlayBridge.readClipboard() || '').trim();
+      } else if (navigator.clipboard && navigator.clipboard.readText) {
+        text = (await navigator.clipboard.readText() || '').trim();
+      } else {
         throw new Error('当前环境不支持读取剪贴板，请用「从链接导入」手动粘贴');
       }
-      const text = (await navigator.clipboard.readText() || '').trim();
       if (!text) { toast('剪贴板为空'); return; }
       const lines = text.split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
       if (lines.length > 1 && lines.every(isHttpUrl)) {
@@ -2162,6 +2166,10 @@
 
   function copyText(text) {
     if (!text) return;
+    if (window.OverlayBridge && OverlayBridge.writeClipboard && OverlayBridge.writeClipboard(text)) {
+      toast('已复制订阅链接');
+      return;
+    }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text)
         .then(() => toast('已复制订阅链接'))

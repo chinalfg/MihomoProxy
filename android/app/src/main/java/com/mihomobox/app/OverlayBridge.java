@@ -1,5 +1,7 @@
 package com.mihomobox.app;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -59,6 +61,33 @@ public class OverlayBridge {
             intent.setAction(UnicomOverlayService.ACTION_STOP);
             context.startService(intent);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** WebView 的 navigator.clipboard.readText() 无权限，剪贴板读写走原生桥。 */
+    @JavascriptInterface
+    public String readClipboard() {
+        try {
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return "";
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return "";
+            CharSequence text = clip.getItemAt(0).coerceToText(context);
+            return text == null ? "" : text.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean writeClipboard(String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            cm.setPrimaryClip(ClipData.newPlainText("Mihomo Proxy", text == null ? "" : text));
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
