@@ -27,6 +27,10 @@ android {
             storePassword = "mihomobox"
             keyAlias = "mihomobox"
             keyPassword = "mihomobox"
+            // 同时启用 v1/v2/v3，兼容荣耀等机型的安装校验与第三方 APK 检测工具
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
