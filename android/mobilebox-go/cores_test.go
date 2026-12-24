@@ -375,7 +375,6 @@ func TestHandleCoreImportRejectsUnknownGzipPayload(t *testing.T) {
 	}
 }
 
-
 func TestCoreLogWriterStripsAnsiAndDetectsLevel(t *testing.T) {
 	st := &appState{}
 	w := &coreLogWriter{s: st, level: "error", last: &lastLineBox{}}
@@ -409,9 +408,12 @@ func TestCoreLogWriterStripsAnsiAndDetectsLevel(t *testing.T) {
 func TestPatchConfigHostOverride(t *testing.T) {
 	raw := []byte(`mixed-port: 7890
 proxies:
-  - {name: vmess-ws, type: vmess, server: 203.0.113.9, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws, ws-opts: {path: /ws}}
+  - {name: vmess-ws, type: vmess, server: 203.0.113.9, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws, ws-opts: {path: /ws, headers: {host: old.example.com}}}
   - {name: vless-ws, type: vless, server: 203.0.113.9, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws, ws-opts: {path: /ws}}
   - {name: trojan-01, type: trojan, server: 203.0.113.9, port: 443, password: pw}
+  - {name: vmess-http, type: vmess, server: 203.0.113.10, port: 80, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, network: tcp, http-opts: {method: GET, path: [/a], headers: {host: [old.example.com]}}}
+  - {name: vmess-http2, type: vmess, server: 203.0.113.11, port: 80, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, network: http}
+  - {name: ss-plain, type: ss, server: 203.0.113.12, port: 8388, cipher: aes-256-gcm, password: pw}
 `)
 	out, err := patchConfigWith(raw, 7, "gvisor", patchOptions{host: "front.example", syncSNI: true})
 	if err != nil {
@@ -422,23 +424,66 @@ proxies:
 		t.Fatal(err)
 	}
 	proxies, _ := doc["proxies"].([]any)
-	if len(proxies) != 3 {
-		t.Fatalf("proxies = %d, want 3", len(proxies))
+	if len(proxies) != 6 {
+		t.Fatalf("proxies = %d, want 6", len(proxies))
 	}
+	byName := map[string]map[string]any{}
 	for _, item := range proxies {
 		p := item.(map[string]any)
-		if p["servername"] != "front.example" || p["sni"] != "front.example" {
-			t.Fatalf("%v: missing sni override: %v", p["name"], p)
-		}
-		ws, _ := p["ws-opts"].(map[string]any)
-		headers, _ := ws["headers"].(map[string]any)
-		if headers["Host"] != "front.example" {
-			t.Fatalf("%v: Host header = %v", p["name"], headers["Host"])
-		}
-		if ws["path"] != "/ws" && p["name"] != "trojan-01" {
-			t.Fatalf("%v: path lost: %v", p["name"], ws)
-		}
+		byName[p["name"].(string)] = p
 	}
+
+	// WS 节点：Host 覆盖且不留旧的小写 host，SNI 同步开启时写 servername/sni
+	wsNode := byName["vmess-ws"]
+	ws := wsNode["ws-opts"].(map[string]any)
+	headers := ws["headers"].(map[string]any)
+	if len(headers) != 1 || headers["Host"] != "front.example" {
+		t.Fatalf("vmess-ws headers = %v, want single Host=front.example", headers)
+	}
+	if ws["path"] != "/ws" {
+		t.Fatalf("vmess-ws path lost: %v", ws)
+	}
+	if wsNode["servername"] != "front.example" || wsNode["sni"] != "front.example" {
+		t.Fatalf("vmess-ws sni override missing: %v", wsNode)
+	}
+
+	// 非 WS 且非 HTTP 伪装节点不再强加 ws-opts
+	if _, ok := byName["trojan-01"]["ws-opts"]; ok {
+		t.Fatalf("trojan should not get ws-opts: %v", byName["trojan-01"])
+	}
+
+	// HTTP 伪装节点：http-opts.headers.Host 同样被覆盖，且不添加 ws-opts
+	httpNode := byName["vmess-http"]
+	if _, ok := httpNode["ws-opts"]; ok {
+		t.Fatalf("http masquerade node should not get ws-opts: %v", httpNode)
+	}
+	httpOpts := httpNode["http-opts"].(map[string]any)
+	hHeaders := httpOpts["headers"].(map[string]any)
+	if len(hHeaders) != 1 {
+		t.Fatalf("http headers still contain duplicate Host keys: %v", hHeaders)
+	}
+	hVal, _ := hHeaders["Host"].([]any)
+	if len(hVal) != 1 || hVal[0] != "front.example" {
+		t.Fatalf("http-opts Host = %v, want [front.example]", hHeaders["Host"])
+	}
+	if httpNode["servername"] != "front.example" {
+		t.Fatalf("http node servername missing: %v", httpNode)
+	}
+
+	// network: http 且原本无 http-opts 的节点自动补齐
+	http2 := byName["vmess-http2"]["http-opts"].(map[string]any)
+	if http2 == nil || http2["path"] == nil {
+		t.Fatalf("vmess-http2 http-opts not created properly: %v", http2)
+	}
+
+	// 纯 SS 节点不被 Host 覆盖污染
+	if _, ok := byName["ss-plain"]["ws-opts"]; ok {
+		t.Fatalf("ss node should not get ws-opts: %v", byName["ss-plain"])
+	}
+	if _, ok := byName["ss-plain"]["servername"]; ok {
+		t.Fatalf("ss node should not get servername: %v", byName["ss-plain"])
+	}
+
 	// 不开启同步 SNI 时只写 Host 头，不改 SNI。
 	out2, err := patchConfigWith(raw, 7, "gvisor", patchOptions{host: "front.example", syncSNI: false})
 	if err != nil {

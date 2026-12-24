@@ -579,31 +579,7 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 		doc["mode"] = opts.mode
 	}
 
-	if opts.host != "" {
-		if proxies, ok := doc["proxies"].([]any); ok {
-			for _, item := range proxies {
-				proxy, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				ws, _ := proxy["ws-opts"].(map[string]any)
-				if ws == nil {
-					ws = map[string]any{}
-					proxy["ws-opts"] = ws
-				}
-				headers, _ := ws["headers"].(map[string]any)
-				if headers == nil {
-					headers = map[string]any{}
-					ws["headers"] = headers
-				}
-				headers["Host"] = opts.host
-				if opts.syncSNI {
-					proxy["servername"] = opts.host
-					proxy["sni"] = opts.host
-				}
-			}
-		}
-	}
+	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
 	tun, _ := doc["tun"].(map[string]any)
 	if tun == nil {
 		tun = map[string]any{}
@@ -623,6 +599,80 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 	}
 	doc["tun"] = tun
 	return yaml.Marshal(doc)
+}
+
+// applyCustomHost applies the custom Host to WebSocket and TCP HTTP masquerade
+// (http-opts) nodes simultaneously, plus TLS SNI when enabled. Existing Host
+// keys are removed case-insensitively so lowercase `host` cannot shadow the
+// override or produce duplicate Host headers on the wire.
+func applyCustomHost(proxiesRaw any, host string, syncSNI bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return
+	}
+	proxies, ok := proxiesRaw.([]any)
+	if !ok {
+		return
+	}
+	for _, item := range proxies {
+		proxy, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		proxyType, _ := proxy["type"].(string)
+		proxyType = strings.ToLower(strings.TrimSpace(proxyType))
+		network, _ := proxy["network"].(string)
+		network = strings.ToLower(strings.TrimSpace(network))
+		wsOpts, hasWSOpts := proxy["ws-opts"].(map[string]any)
+		_, hasHTTPOpts := proxy["http-opts"].(map[string]any)
+		isWS := network == "ws" || hasWSOpts
+		isHTTP := network == "http" || hasHTTPOpts
+
+		if isWS {
+			if wsOpts == nil {
+				wsOpts = map[string]any{}
+				proxy["ws-opts"] = wsOpts
+			}
+			headers, _ := wsOpts["headers"].(map[string]any)
+			if headers == nil {
+				headers = map[string]any{}
+				wsOpts["headers"] = headers
+			}
+			setHeaderHostCI(headers, host)
+		}
+		if isHTTP && !isWS {
+			httpOpts, _ := proxy["http-opts"].(map[string]any)
+			if httpOpts == nil {
+				httpOpts = map[string]any{}
+				proxy["http-opts"] = httpOpts
+			}
+			if _, ok := httpOpts["path"]; !ok {
+				httpOpts["path"] = []any{"/"}
+			}
+			if _, ok := httpOpts["method"]; !ok {
+				httpOpts["method"] = "GET"
+			}
+			headers, _ := httpOpts["headers"].(map[string]any)
+			if headers == nil {
+				headers = map[string]any{}
+				httpOpts["headers"] = headers
+			}
+			setHeaderHostCI(headers, []any{host})
+		}
+		if syncSNI && (isWS || isHTTP || proxyType == "trojan" || proxy["tls"] == true) {
+			proxy["servername"] = host
+			proxy["sni"] = host
+		}
+	}
+}
+
+func setHeaderHostCI(headers map[string]any, value any) {
+	for k := range headers {
+		if strings.EqualFold(k, "Host") {
+			delete(headers, k)
+		}
+	}
+	headers["Host"] = value
 }
 
 // ---------------------------------------------------------------- store helpers
@@ -722,7 +772,6 @@ func parseUserInfo(header string) *userInfo {
 	}
 	return &data
 }
-
 
 func (s *appState) hostOverride() string {
 	s.mu.Lock()
