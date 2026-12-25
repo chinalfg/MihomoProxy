@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -15,12 +16,12 @@ import (
 // rendered text and style from /api/unicom/overlay/query on a timer.
 type overlayConfig struct {
 	Enabled     bool    `json:"enabled"`
-	FontSize    float64 `json:"font_size"`   // sp
-	Template    string  `json:"template"`    // placeholders: t1 t2 g1 g2 c f f2 m p
-	Padding     float64 `json:"padding"`     // dp
-	Radius      float64 `json:"radius"`      // dp
-	BgColor     string  `json:"bg_color"`    // #RRGGBB
-	FgColor     string  `json:"fg_color"`    // #RRGGBB
+	FontSize    float64 `json:"font_size"`    // sp
+	Template    string  `json:"template"`     // placeholders: t1 t2 g1 g2 c f f2 m p (unicom), d1 d2 dc df df2 dm (telecom)
+	Padding     float64 `json:"padding"`      // dp
+	Radius      float64 `json:"radius"`       // dp
+	BgColor     string  `json:"bg_color"`     // #RRGGBB
+	FgColor     string  `json:"fg_color"`     // #RRGGBB
 	IntervalMin int     `json:"interval_min"` // query throttle, minutes
 }
 
@@ -28,7 +29,7 @@ func defaultOverlay() overlayConfig {
 	return overlayConfig{
 		Enabled:     false,
 		FontSize:    8,
-		Template:    "时: t2\n剩: g1\n耗: c\n免: f",
+		Template:    "时: t2\n剩: g1\n耗: c\n免: f\n电: d1",
 		Padding:     5,
 		Radius:      5,
 		BgColor:     "#0B1B3A",
@@ -69,7 +70,7 @@ func (s *appState) loadOverlay() overlayConfig {
 		cfg.FgColor = "#35D07F"
 	}
 	if strings.TrimSpace(cfg.Template) == "" {
-		cfg.Template = "时: t2\n剩: g1\n耗: c\n免: f"
+		cfg.Template = "时: t2\n剩: g1\n耗: c\n免: f\n电: d1"
 	}
 	return cfg
 }
@@ -98,7 +99,7 @@ func overlayFmt(mb float64) string {
 
 // renderOverlayText expands the template placeholders against the latest
 // unicom data. hasData is false when no query has ever succeeded.
-func renderOverlayText(cfg overlayConfig, st unicomStore) (string, bool) {
+func renderOverlayText(cfg overlayConfig, st unicomStore, tc telecomStore) (string, bool) {
 	now := time.Now()
 	cur := st.Current
 	hasData := cur != nil
@@ -118,26 +119,56 @@ func renderOverlayText(cfg overlayConfig, st unicomStore) (string, bool) {
 		generalLeft = 0
 	}
 
+	tcUsed, tcTotal, tcFreeUsed, tcFreeTotal := 0.0, 0.0, 0.0, 0.0
+	if tc.Current != nil {
+		tcUsed = tc.Current.GeneralUsed
+		tcTotal = tc.Current.GeneralTotal
+		tcFreeUsed = tc.Current.FreeUsed
+		tcFreeTotal = tc.Current.FreeTotal
+		if !hasData {
+			hasData = true
+		}
+	}
+	tcLeft := tcTotal - tcUsed
+	if tcLeft < 0 {
+		tcLeft = 0
+	}
 	vals := map[string]string{
-		"t1": now.Format("01-02"),
-		"t2": now.Format("15:04"),
-		"g1": overlayFmt(generalLeft),
-		"g2": overlayFmt(generalTotal),
-		"c":  overlayFmt(generalUsed),
-		"f":  overlayFmt(freeUsed),
-		"f2": overlayFmt(freeTotal),
-		"m":  strings.TrimSpace(st.Balance),
-		"p":  strings.TrimSpace(st.Package),
+		"t1":  now.Format("01-02"),
+		"t2":  now.Format("15:04"),
+		"g1":  overlayFmt(generalLeft),
+		"g2":  overlayFmt(generalTotal),
+		"c":   overlayFmt(generalUsed),
+		"f":   overlayFmt(freeUsed),
+		"f2":  overlayFmt(freeTotal),
+		"m":   strings.TrimSpace(st.Balance),
+		"p":   strings.TrimSpace(st.Package),
+		"d1":  overlayFmt(tcLeft),
+		"d2":  overlayFmt(tcTotal),
+		"dc":  overlayFmt(tcUsed),
+		"df":  overlayFmt(tcFreeUsed),
+		"df2": overlayFmt(tcFreeTotal),
+		"dm":  strings.TrimSpace(tc.Balance),
 	}
 	text := cfg.Template
-	for k, v := range vals {
-		text = strings.ReplaceAll(text, k, v)
+	// Old templates predate telecom: append its remaining-flow line once
+	// telecom data exists, unless the user already placed a telecom field.
+	if tc.Current != nil && !strings.Contains(text, "d1") && !strings.Contains(text, "dc") && !strings.Contains(text, "dm") {
+		text += "\n电: d1"
+	}
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	for _, k := range keys {
+		text = strings.ReplaceAll(text, k, vals[k])
 	}
 	return text, hasData
 }
 
 func (s *appState) overlayPayload(cfg overlayConfig, st unicomStore) map[string]any {
-	text, hasData := renderOverlayText(cfg, st)
+	text, hasData := renderOverlayText(cfg, st, s.loadTelecom())
 	return map[string]any{
 		"enabled":      cfg.Enabled,
 		"font_size":    cfg.FontSize,
@@ -260,6 +291,15 @@ func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.saveUnicom(st)
+	}
+	if due {
+		tc := s.loadTelecom()
+		if tc.Phone != "" && (tc.Token != "" || tc.Password != "") {
+			if err := telecomDoQuery(&tc); err != nil {
+				tc.LastError = err.Error()
+			}
+			s.saveTelecom(tc)
+		}
 	}
 	writeJSON(w, 200, s.overlayPayload(cfg, st))
 }

@@ -2678,7 +2678,7 @@
     const hasPerm = hasBridge ? !!window.OverlayBridge.hasPermission() : true;
     const show = !!ov.enabled || running;
     let html = '<section class="card uc-overlay"><div class="card-head">' +
-      '<h2 class="card-title">联通流量悬浮窗</h2>' +
+      '<h2 class="card-title">流量悬浮窗（联通+电信）</h2>' +
       '<span class="pill ' + (show ? 'green' : '') + '">' + (show ? '运行中' : '未启动') + '</span></div>';
     if (!hasPerm) {
       html += '<div class="uc-err">悬浮窗权限未授予，点击「启动」后将引导你到系统设置开启「显示在其他应用上层」。</div>';
@@ -2699,7 +2699,7 @@
       '</div>' +
       '<div class="field"><label class="field-label">显示内容模板</label>' +
       '<textarea class="input uc-ov-tpl" id="ovTpl" rows="3" spellcheck="false">' + esc(ov.template) + '</textarea>' +
-      '<div class="card-note">占位符：<code>t1</code>日期 <code>t2</code>时间 <code>g1</code>通用剩余 <code>g2</code>通用总量 <code>c</code>通用已用 <code>f</code>定向已用 <code>f2</code>定向总量 <code>m</code>余额 <code>p</code>套餐名；<code>\\n</code> 换行。</div></div>';
+      '<div class="card-note">占位符：<code>t1</code>日期 <code>t2</code>时间 <code>g1</code>通用剩余 <code>g2</code>通用总量 <code>c</code>通用已用 <code>f</code>定向已用 <code>f2</code>定向总量 <code>m</code>余额 <code>p</code>套餐名；电信：<code>d1</code>通用剩余 <code>d2</code>通用总量 <code>dc</code>通用已用 <code>df</code>定向已用 <code>df2</code>定向总量 <code>dm</code>余额；<code>\\n</code> 换行。</div></div>';
     html += '<div class="row gap-10">' +
       '<button class="btn sm" id="ovSave">保存</button>' +
       '<button class="btn sm primary" id="ovToggle">' + (show ? '停止' : '启动') + '</button>' +
@@ -2775,9 +2775,11 @@
       '<div class="uc-appid-row"><input class="input" id="tcCode" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="off">' +
       '<button class="btn sm" id="tcSendSms">发送验证码</button></div></div>' +
       '<div class="row gap-10"><button class="btn primary" id="tcSmsLogin">短信登录并查询</button></div>' +
-      '</section>' + (state.tcCredOpen ? '' : '</div>') + '</div>';
+      '</section>' + (state.tcCredOpen ? '' : '</div>') +
+      '<button id="ucFab" title="悬浮窗设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer">⚙</button></div>';
     box.innerHTML = html;
     bindCarrierToggle();
+    const tcFab = el('ucFab'); if (tcFab) tcFab.addEventListener('click', () => { openModal('流量悬浮窗', overlayCardHtml()); bindOverlayControls(); });
     const tcT = el('tcCredToggle'); if (tcT) tcT.addEventListener('click', () => { state.tcCredOpen = !state.tcCredOpen; render(); });
     const qb = el('tcQuery');
     if (qb) qb.addEventListener('click', () => runTelecomQuery(qb));
@@ -2918,7 +2920,7 @@
 
     const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
     const ct = el('ucCredToggle'); if (ct) ct.addEventListener('click', () => { state.ucCredOpen = !state.ucCredOpen; render(); });
-    const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('联通流量悬浮窗', overlayCardHtml()); bindOverlayControls(); });
+    const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('流量悬浮窗', overlayCardHtml()); bindOverlayControls(); });
     bindCarrierToggle();
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));

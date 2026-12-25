@@ -13,7 +13,7 @@ func TestRenderOverlayText(t *testing.T) {
 		Package: "冰激凌套餐",
 	}
 
-	text, hasData := renderOverlayText(cfg, st)
+	text, hasData := renderOverlayText(cfg, st, telecomStore{Current: &unicomUsage{GeneralUsed: 100, GeneralTotal: 1124}, Balance: "10.00"})
 	if !hasData {
 		t.Fatalf("expected hasData=true")
 	}
@@ -28,6 +28,9 @@ func TestRenderOverlayText(t *testing.T) {
 	if !strings.Contains(text, "500MB") { // consumed general
 		t.Errorf("expected consumed 500MB in text: %q", text)
 	}
+	if !strings.Contains(text, "电: 1.00GB") { // telecom remaining 1124-100=1024MB
+		t.Errorf("expected telecom remaining in text: %q", text)
+	}
 	if !strings.Contains(text, "200MB") { // free used
 		t.Errorf("expected free 200MB in text: %q", text)
 	}
@@ -36,7 +39,7 @@ func TestRenderOverlayText(t *testing.T) {
 func TestRenderOverlayEmpty(t *testing.T) {
 	cfg := defaultOverlay()
 	st := unicomStore{}
-	text, hasData := renderOverlayText(cfg, st)
+	text, hasData := renderOverlayText(cfg, st, telecomStore{})
 	if hasData {
 		t.Fatalf("expected hasData=false")
 	}
