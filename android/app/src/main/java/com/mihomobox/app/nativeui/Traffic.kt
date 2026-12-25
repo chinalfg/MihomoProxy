@@ -271,11 +271,12 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         )
     }
 
+    val scrollState = rememberScrollState()
+    Box(Modifier.fillMaxSize().background(PageBg)) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(PageBg)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1015,6 +1016,23 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+    // 悬浮按键（旧版同款 ⚙）：点按展开悬浮窗卡片并滚到底部
+    Box(
+        Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 18.dp, bottom = 22.dp)
+            .size(54.dp)
+            .clip(CircleShape)
+            .background(Teal)
+            .clickable {
+                overlayOpen = true
+                scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("⚙", color = Color.White, fontSize = 24.sp)
+    }
     }
 }
 
