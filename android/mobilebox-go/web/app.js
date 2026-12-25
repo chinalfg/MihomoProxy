@@ -438,7 +438,8 @@
       actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
     if (state.tab === 'home') {
-      actions += '<span class="ag-memmini" id="agMemMini">内存 —</span>';
+      const ov0 = state.overview || {};
+      actions += '<span class="ag-memmini" id="agMemMini">' + (ov0.running ? '内存 ' + (ov0.mem_mib || 0) + ' MB · CPU ' + (ov0.cpu || 0).toFixed(0) + '%' : '内存 —') + '</span>';
     }
     if (state.tab === 'proxies') {
       actions += '<button class="round-btn" data-head="custom" title="自定义">' + svg('tune') + '</button>';
