@@ -223,6 +223,26 @@ func builtinOverrides() []ScriptItem {
 	return out
 }
 
+// availableOverrideScripts collects all saved override scripts across profiles,
+// so the override sheet can pick any of them as a global override.
+func availableOverrideScripts() []ScriptItem {
+	resMu.Lock()
+	defer resMu.Unlock()
+	out := []ScriptItem{}
+	seen := map[string]bool{}
+	for _, pr := range resData.Profiles {
+		for _, sc := range pr.Scripts {
+			key := sc.Name + "\x00" + sc.Content
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
 func loadProfileResources(name string) ProfileResources {
 	resMu.Lock()
 	defer resMu.Unlock()
@@ -932,6 +952,7 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"override": loadGlobalOverride(),
 			"builtins": builtinOverrides(),
+			"scripts":  availableOverrideScripts(),
 		})
 	case http.MethodPut:
 		var body struct {

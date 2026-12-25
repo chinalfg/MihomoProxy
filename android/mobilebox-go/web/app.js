@@ -93,6 +93,7 @@
     hostLoaded: false,
     globalOverride: null,
     overrideBuiltins: [],
+    overrideScripts: [],
     speeds: { down: 0, up: 0, last: null },
     proxies: null,
     latency: {},
@@ -1108,9 +1109,11 @@
       const data = await api('/api/override');
       state.globalOverride = data.override || null;
       state.overrideBuiltins = Array.isArray(data.builtins) ? data.builtins : [];
+      state.overrideScripts = Array.isArray(data.scripts) ? data.scripts : [];
     } catch (e) {
       state.globalOverride = null;
       state.overrideBuiltins = [];
+      state.overrideScripts = [];
     }
     updateOverrideBtn();
   }
@@ -1118,26 +1121,75 @@
   function openOverrideModal() {
     const ov = state.globalOverride || {};
     const builtins = state.overrideBuiltins || [];
+    const scripts = state.overrideScripts || [];
     const activeName = (ov.enabled && (ov.content || '').trim()) ? (ov.name || '') : '';
-    openModal('配置覆写（内置）',
-      '<div class="res-note">选一个内置覆写后入口显示「启动」，点中间电源键启动生效；更新订阅 / 切换节点会自动沿用。不选则显示「不启动」。</div>' +
+    const picker = scripts.length
+      ? '<div class="field"><label class="field-label">已有配置覆写脚本（点击填入）</label>' +
+        '<div class="ov-pick-list">' + scripts.map((sc, i) =>
+          '<button class="ov-pick" data-ov-pick="' + i + '" title="点击填入下方编辑器">' +
+            '<span class="ov-pick-name">' + esc(sc.name || ('脚本 ' + (i + 1))) + '</span>' +
+            '<span class="ov-pick-len">' + ((sc.content || '').length) + ' 字符</span>' +
+          '</button>').join('') + '</div></div>'
+      : '';
+    openModal('配置覆写',
+      '<div class="res-note">选一个内置覆写或自己填写脚本，保存后入口显示「启动」；点中间电源键启动生效，更新订阅 / 切换节点会自动沿用。不选则显示「不启动」。</div>' +
       '<div class="field"><label class="script-switch" title="关闭则不启动">' +
-        '<input type="checkbox" id="ovEnabled"' + (activeName ? ' checked' : '') + '>' +
+        '<input type="checkbox" id="ovEnabled"' + ((ov.enabled && (ov.content || '').trim()) ? ' checked' : '') + '>' +
         '<span class="switch-track"></span></label><span class="field-label" style="display:inline;margin-left:8px">启用配置覆写</span></div>' +
       '<div class="field"><label class="field-label">内置覆写（一键启用）</label>' +
         '<div class="ov-builtin-grid">' + builtins.map((sc, i) =>
           '<button class="ov-builtin' + (activeName === sc.name ? ' active' : '') + '" data-ov-builtin="' + i + '">' +
             '<b>' + esc(sc.name) + '</b><span>' + ((sc.content || '').length) + ' 字符 · 全量覆写</span>' +
           '</button>').join('') + '</div></div>' +
-      '<div class="modal-actions"><button class="btn primary" id="ovClose">关闭</button></div>');
-    $('#ovClose').addEventListener('click', closeModal);
-    el('ovEnabled').addEventListener('change', async (ev) => {
-      if (ev.target.checked) { toast('请点选下方内置覆写'); return; }
+      picker +
+      '<div class="field"><label class="field-label">名称</label>' +
+        '<input class="input" id="ovName" placeholder="例如：节点统一覆写" value="' + esc(ov.name || '') + '"></div>' +
+      '<div class="field"><label class="field-label">覆写类型</label>' +
+        '<select class="input" id="ovKind">' +
+          '<option value="js"' + ((ov.kind || 'js') !== 'yaml' ? ' selected' : '') + '>JS 脚本 · main(config)</option>' +
+          '<option value="yaml"' + (ov.kind === 'yaml' ? ' selected' : '') + '>YAML 片段 · 顶层键合并</option>' +
+        '</select></div>' +
+      '<div class="field"><label class="field-label">覆写内容</label>' +
+        '<textarea class="input ov-content" id="ovContent" rows="10" placeholder="JS: function main(config) { ... return config }&#10;YAML: 直接写要覆盖的配置键"></textarea></div>' +
+      '<div class="modal-actions">' +
+        '<button class="btn" id="ovClear">清除</button>' +
+        '<button class="btn" id="ovFile">' + svg('upload') + '导入文件</button>' +
+        '<button class="btn" id="ovCancel">取消</button>' +
+        '<button class="btn primary" id="ovSave">保存</button>' +
+      '</div>');
+    const contentEl = el('ovContent');
+    if (contentEl) contentEl.value = ov.content || '';
+    $('#ovCancel').addEventListener('click', closeModal);
+    el('ovClear').addEventListener('click', async () => {
       try {
         await api('/api/override', { method: 'PUT', body: JSON.stringify({ override: null }) });
+        closeModal();
         await loadOverride();
-        toast('已关闭，入口显示不启动');
-      } catch (e) { toast(e.message); await loadOverride(); }
+        toast('已清除，入口显示不启动');
+      } catch (e) { toast(e.message); }
+    });
+    $('#ovFile').addEventListener('click', () => {
+      scriptUploadInput(async (file, content) => {
+        if (!content.trim()) { toast('文件内容为空'); return; }
+        if (contentEl) contentEl.value = content;
+        const nameEl = el('ovName');
+        if (nameEl && !nameEl.value.trim()) nameEl.value = fileStem(file.name);
+        if (/\.ya?ml$/i.test(file.name || '')) el('ovKind').value = 'yaml';
+        el('ovEnabled').checked = true;
+        toast('已导入「' + fileStem(file.name) + '」，请点保存');
+      });
+    });
+    document.querySelectorAll('[data-ov-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sc = scripts[Number(btn.dataset.ovPick)] || {};
+        if (contentEl) contentEl.value = sc.content || '';
+        const nameEl = el('ovName');
+        if (nameEl) nameEl.value = sc.name || '';
+        const c = sc.content || '';
+        el('ovKind').value = /function\s+main\s*\(/.test(c) ? 'js' : 'yaml';
+        el('ovEnabled').checked = true;
+        toast('已选用「' + (sc.name || '脚本') + '」，请点保存');
+      });
     });
     document.querySelectorAll('[data-ov-builtin]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1153,6 +1205,22 @@
             : '已取消，入口显示不启动');
         } catch (e) { toast(e.message); }
       });
+    });
+    $('#ovSave').addEventListener('click', async () => {
+      const content = contentEl ? contentEl.value : '';
+      const name = (el('ovName').value || '').trim() || (content.trim() ? '自定义覆写' : '');
+      const payload = {
+        name: name,
+        enabled: el('ovEnabled').checked,
+        kind: el('ovKind').value,
+        content: content,
+      };
+      try {
+        const res = await api('/api/override', { method: 'PUT', body: JSON.stringify({ override: payload }) });
+        closeModal();
+        await loadOverride();
+        toast(res.restarted ? '覆写已保存并重启生效' : '覆写已保存，点启动或更新订阅后生效');
+      } catch (e) { toast(e.message); }
     });
   }
 
