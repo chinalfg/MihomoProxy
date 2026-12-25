@@ -109,10 +109,21 @@ func (r ProfileResources) normalized() ProfileResources {
 	return out
 }
 
+// GlobalOverride is a config override applied to every profile, including
+// freshly updated subscriptions, on core start and on subscription refresh.
+type GlobalOverride struct {
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Kind    string `json:"kind"` // js | yaml
+	Content string `json:"content"`
+	Source  string `json:"source,omitempty"`
+}
+
 type resourcesFile struct {
-	Version     int                         `json:"version"`
-	Profiles    map[string]ProfileResources `json:"profiles"`
-	GlobalRules []AddedRule                 `json:"global_rules,omitempty"`
+	Version        int                         `json:"version"`
+	Profiles       map[string]ProfileResources `json:"profiles"`
+	GlobalRules    []AddedRule                 `json:"global_rules,omitempty"`
+	GlobalOverride *GlobalOverride             `json:"global_override,omitempty"`
 }
 
 // ---------------------------------------------------------------- persistence
@@ -165,6 +176,51 @@ func saveGlobalRules(rules []AddedRule) error {
 		return err
 	}
 	return os.WriteFile(resPath, raw, 0o600)
+}
+
+func loadGlobalOverride() *GlobalOverride {
+	resMu.Lock()
+	defer resMu.Unlock()
+	if resData.GlobalOverride == nil {
+		return nil
+	}
+	cp := *resData.GlobalOverride
+	return &cp
+}
+
+func saveGlobalOverride(ov *GlobalOverride) error {
+	resMu.Lock()
+	defer resMu.Unlock()
+	if resPath == "" {
+		return errors.New("资源存储尚未初始化")
+	}
+	if ov != nil {
+		cp := *ov
+		resData.GlobalOverride = &cp
+	} else {
+		resData.GlobalOverride = nil
+	}
+	raw, err := json.MarshalIndent(resData, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(resPath, raw, 0o600)
+}
+
+// builtinOverrides ships the two ready-to-use full overrides with the app.
+func builtinOverrides() []ScriptItem {
+	out := []ScriptItem{}
+	for _, item := range []struct{ name, file string }{
+		{"免流", "preset/override_mianliu.js"},
+		{"不免流", "preset/override_bumianliu.js"},
+	} {
+		raw, err := embedded.ReadFile(item.file)
+		if err != nil || strings.TrimSpace(string(raw)) == "" {
+			continue
+		}
+		out = append(out, ScriptItem{Name: item.name, Enabled: true, Content: string(raw)})
+	}
+	return out
 }
 
 func loadProfileResources(name string) ProfileResources {
@@ -523,7 +579,9 @@ func enabledGlobalRules(disabled []int) []AddedRule {
 func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 	res := loadProfileResources(profileName)
 	globalActive := enabledGlobalRules(res.DisabledGlobalRules)
-	if res.isEmpty() && len(globalActive) == 0 {
+	override := loadGlobalOverride()
+	hasOverride := override != nil && override.Enabled && strings.TrimSpace(override.Content) != ""
+	if res.isEmpty() && len(globalActive) == 0 && !hasOverride {
 		return raw, nil
 	}
 	var doc map[string]any
@@ -634,6 +692,30 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 		merged = append(merged, existing...)
 		merged = append(merged, appendRules...)
 		doc["rules"] = merged
+	}
+
+	if hasOverride {
+		label := override.Name
+		if label == "" {
+			label = "全局覆写"
+		}
+		if strings.EqualFold(override.Kind, "yaml") {
+			var patch map[string]any
+			if err := yaml.Unmarshal([]byte(override.Content), &patch); err != nil {
+				warnings = append(warnings, fmt.Sprintf("全局覆写「%s」YAML 解析失败: %v", label, err))
+			} else {
+				for k, v := range patch {
+					doc[k] = v
+				}
+			}
+		} else {
+			out, err := runJSConfig(override.Content, doc)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("全局覆写「%s」执行失败: %v", label, err))
+			} else {
+				doc = out
+			}
+		}
 	}
 
 	mergedYAML, err := yaml.Marshal(doc)
@@ -839,6 +921,68 @@ func (s *appState) recomposeActive(name string) (bool, []string) {
 		s.appendLog("warning", warning)
 	}
 	return s.triggerRestart(), warnings
+}
+
+// handleOverride manages the global config override selected from the home
+// screen. It applies to every profile, including updated subscriptions,
+// whenever active.yaml is composed.
+func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, 200, map[string]any{
+			"override": loadGlobalOverride(),
+			"builtins": builtinOverrides(),
+		})
+	case http.MethodPut:
+		var body struct {
+			Override *GlobalOverride `json:"override"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		ov := body.Override
+		if ov != nil {
+			ov.Name = strings.TrimSpace(ov.Name)
+			ov.Kind = strings.ToLower(strings.TrimSpace(ov.Kind))
+			if ov.Kind != "yaml" {
+				ov.Kind = "js"
+			}
+			if ov.Enabled && strings.TrimSpace(ov.Content) != "" {
+				if ov.Kind == "yaml" {
+					var patch map[string]any
+					if err := yaml.Unmarshal([]byte(ov.Content), &patch); err != nil {
+						writeErr(w, 400, "YAML 覆写格式错误: "+err.Error())
+						return
+					}
+					if patch == nil {
+						writeErr(w, 400, "YAML 覆写需要是键值映射")
+						return
+					}
+				} else if err := checkScript(ov.Content); err != nil {
+					writeErr(w, 400, "覆写脚本校验失败: "+err.Error())
+					return
+				}
+			}
+		}
+		if err := saveGlobalOverride(ov); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		restarted := false
+		warnings := []string{}
+		if name := s.activeName(); name != "" {
+			restarted, warnings = s.recomposeActive(name)
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":        true,
+			"override":  ov,
+			"restarted": restarted,
+			"warnings":  warnings,
+		})
+	default:
+		writeErr(w, 405, "Method Not Allowed")
+	}
 }
 
 func (s *appState) handleResources(w http.ResponseWriter, r *http.Request) {

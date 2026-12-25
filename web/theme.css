@@ -575,6 +575,16 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 [data-theme="dark"] .ag-dual{color:#a9beb2}
 .ag-logo{width:34px;height:34px;border-radius:10px;object-fit:cover;margin-right:9px;vertical-align:-8px}
 
+.ag-override{display:flex;align-items:center;gap:7px;background:#fff;border-radius:999px;padding:7px 15px;margin:0 auto;width:fit-content;max-width:94%;font-size:13px;color:#5c6d63;box-shadow:0 4px 14px rgba(50,100,80,.07);white-space:nowrap;overflow:hidden;cursor:pointer}
+.ag-override.on{color:#12805c}
+.ag-ov-dot{width:7px;height:7px;border-radius:50%;background:#c7d3cc;flex:none}
+.ag-override.on .ag-ov-dot{background:#2dd4a0}
+.ag-ov-chev{color:#8aa79a;font-size:12px}
+.ov-builtin-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ov-builtin{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);text-align:left}
+.ov-builtin b{font-size:14px}
+.ov-builtin span{font-size:11px;color:var(--muted)}
+.ov-builtin.active{border-color:var(--status-success);background:var(--secondary)}
 .ag-status{display:flex;align-items:center;gap:7px;background:#fff;border-radius:999px;padding:10px 18px;margin:4px auto 0;width:fit-content;max-width:94%;font-size:15px;color:#5c6d63;box-shadow:0 6px 18px rgba(50,100,80,.07);white-space:nowrap;overflow:hidden}
 .ag-status b{color:#12805c;font-weight:600}
 .ag-sdot{width:9px;height:9px;border-radius:50%;background:#2dd4a0;flex:none}
@@ -586,6 +596,7 @@ html[data-theme="dark"] .bb-s-ic.c-purple { color: #b6a4ff; }
 .ag-nc-bar{height:5px;background:#e7efe9;border-radius:99px;margin:16px 0 12px;overflow:hidden}
 .ag-nc-bar i{display:block;height:100%;width:0;background:#22312a;border-radius:99px}
 .ag-nc-foot{display:flex;font-size:13px;color:#7b8a81;white-space:nowrap}
-[data-theme="dark"] .ag-status,[data-theme="dark"] .ag-nodecard{background:#16211b;color:#a9beb2}
+[data-theme="dark"] .ag-status,[data-theme="dark"] .ag-nodecard,[data-theme="dark"] .ag-override{background:#16211b;color:#a9beb2}
+[data-theme="dark"] .ag-override.on{color:#5dd6a8}
 
 .ag-memmini{font-size:11px;color:#8aa79a;margin-right:8px;white-space:nowrap;align-self:center}

@@ -1,7 +1,7 @@
 # Android 客户端（完整 VPN 版）
 
 这是 Mihomo Proxy 的 Android 实现：应用内嵌控制面板与唯一预置内核
-**Dance RS+Smart+钉钉直连**（[chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.21），
+**Dance RS+Smart+钉钉直连**（[chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.22），
 通过 Android `VpnService` 建立 TUN 接管整机 TCP/UDP 流量，无需 root。
 
 ## 结构
