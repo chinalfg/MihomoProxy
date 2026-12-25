@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/metacubex/mihomo/tunnel"
 )
 
 func (s *appState) providerQuota() map[string]int64 {
@@ -249,19 +248,20 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if raw, ok := payload["mode"].(string); ok && raw != "" {
-				var m tunnel.TunnelMode
-				if err := m.UnmarshalText([]byte(raw)); err != nil {
+				mode := strings.ToLower(strings.TrimSpace(raw))
+				if mode != "rule" && mode != "global" && mode != "direct" {
 					writeErr(w, 400, "无效的代理模式: "+raw)
 					return
 				}
-				tunnel.SetMode(m)
 				s.mu.Lock()
-				s.profileState["mode"] = m.String()
+				if s.profileState == nil {
+					s.profileState = map[string]any{}
+				}
+				s.profileState["mode"] = mode
 				s.saveState()
 				s.mu.Unlock()
-				s.appendLog("info", "proxy mode changed to "+m.String())
-				w.WriteHeader(http.StatusNoContent)
-				return
+				s.appendLog("info", "proxy mode changed to "+mode)
+				// fall through: forward the PATCH to the running core too
 			}
 		}
 	}

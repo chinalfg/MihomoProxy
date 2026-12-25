@@ -23,12 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/metacubex/mihomo/config"
-	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/hub"
-	"github.com/metacubex/mihomo/hub/executor"
-	"github.com/metacubex/mihomo/log"
-	"github.com/metacubex/mihomo/tunnel"
 	"gopkg.in/yaml.v3"
 )
 
@@ -97,7 +91,6 @@ type appState struct {
 	logMu  sync.Mutex
 	logs   []logEntry
 	logSeq int
-	logSub bool
 
 	egressMu   sync.Mutex
 	egressAt   time.Time
@@ -155,7 +148,6 @@ func Init(dataDir string) error {
 		}
 	}
 	st.initProfiles()
-	st.subscribeLogs()
 
 	if err := st.listen(); err != nil {
 		return err
@@ -285,35 +277,6 @@ func (s *appState) initProfiles() {
 
 // ---------------------------------------------------------------- log capture
 
-func (s *appState) subscribeLogs() {
-	s.logMu.Lock()
-	if s.logSub {
-		s.logMu.Unlock()
-		return
-	}
-	s.logSub = true
-	s.logMu.Unlock()
-
-	sub := log.Subscribe()
-	go func() {
-		for ev := range sub {
-			s.appendLog(levelName(ev.LogLevel), ev.Payload)
-		}
-	}()
-}
-
-func levelName(l log.LogLevel) string {
-	switch l {
-	case log.ERROR:
-		return "error"
-	case log.WARNING:
-		return "warning"
-	case log.DEBUG:
-		return "debug"
-	default:
-		return "info"
-	}
-}
 
 func (s *appState) appendLog(level, msg string) {
 	if level == "warn" {
@@ -344,50 +307,11 @@ func (s *appState) startCore(fd int) error {
 	if fd <= 0 {
 		return errors.New("无效的 TUN 文件描述符")
 	}
-	if entry, ok := s.selectedCore(); ok {
-		return s.startExternalCore(fd, entry)
+	entry, ok := s.selectedCore()
+	if !ok {
+		return errors.New("没有可用的内核，请在设置 → 内核管理中导入")
 	}
-	raw, err := os.ReadFile(s.activePath)
-	if err != nil {
-		return fmt.Errorf("读取配置失败: %w", err)
-	}
-	patched, err := patchConfigWith(raw, fd, s.tunStack(), patchOptions{overrides: s.cfgOverrides(), host: s.hostOverride(), syncSNI: s.hostSyncSNI(), kernel: s.kernelSettings()})
-	if err != nil {
-		return err
-	}
-	C.SetHomeDir(s.configDir)
-	// mihomo defaults Path.Config() to the relative "config.yaml"; resolve it
-	// into the writable app data directory before config.Init touches it.
-	if !filepath.IsAbs(C.Path.Config()) {
-		C.SetConfig(filepath.Join(s.configDir, C.Path.Config()))
-	}
-	if err := config.Init(s.configDir); err != nil {
-		return err
-	}
-	s.appendLog("info", "starting mihomo core (tun fd)")
-	options := []hub.Option{
-		hub.WithExternalController(fmt.Sprintf("%s:%d", ctlHost, ctlPort)),
-		hub.WithSecret(s.secret),
-	}
-	if err := hub.Parse(patched, options...); err != nil {
-		s.appendLog("error", "parse config error: "+err.Error())
-		return err
-	}
-	s.mu.Lock()
-	savedMode, _ := s.profileState["mode"].(string)
-	s.mu.Unlock()
-	if savedMode != "" {
-		var m tunnel.TunnelMode
-		if err := m.UnmarshalText([]byte(savedMode)); err == nil {
-			tunnel.SetMode(m)
-		}
-	}
-	s.running = true
-	s.startedAt = time.Now()
-	s.lastFD = fd
-	s.cpuTicks = 0
-	s.cpuAt = time.Time{}
-	return nil
+	return s.startExternalCore(fd, entry)
 }
 
 func (s *appState) stopCore() {
@@ -407,7 +331,6 @@ func (s *appState) stopCore() {
 		go releaseOSMemory()
 		return
 	}
-	executor.Shutdown()
 	s.running = false
 	s.startedAt = time.Time{}
 	s.lastFD = 0

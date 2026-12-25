@@ -1701,7 +1701,12 @@
       '<div class="row gap-10 mt-14"><button class="btn primary" id="kernelUpdateBtn">检查更新</button>' +
       '<span class="card-note" id="kernelUpdateNote" style="margin-top:0"></span></div></div>' +
       '</div>';
-    openModal('内核管理', html);
+    const panel = el('corePanel');
+    if (panel && state.tab === 'tools' && state.toolsTab === 'cores') {
+      panel.innerHTML = html;
+    } else {
+      openModal('内核管理', html);
+    }
     const input = el('coreFile');
     if (input) input.addEventListener('change', () => uploadCore(input));
   }
@@ -1714,7 +1719,7 @@
       const data = await api('/api/cores');
       const same = state.cores && JSON.stringify(state.cores) === JSON.stringify(data);
       state.cores = data;
-      const modalOpen = !!document.querySelector('#modal.show [data-core-pick]');
+      const modalOpen = !!document.querySelector('#modal.show [data-core-pick]') || !!el('corePanel');
       // 首次点击必须打开弹窗；已有缓存时只在数据变化且弹窗仍打开时刷新，避免闪烁。
       if (!hadCache || (modalOpen && !same)) renderCoreModal();
     } catch (e) {
@@ -2406,6 +2411,9 @@
         row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
         row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
       '</div>' +
+      '<div class="bb-card bb-tool-group" style="margin-top:14px">' +
+        row('cores', '内核管理', 'Dance RS / 导入 / 切换内核', 'tools') +
+      '</div>' +
       '<div class="bb-sec-title">通用</div>' +
       '<div class="bb-card bb-tool-group">' +
         row('theme', '主题', '背景图、透明度、深浅色', 'moon') +
@@ -2418,6 +2426,11 @@
   function renderToolsBody() {
     const box = el('toolsBody');
     if (!box) return;
+    if (state.toolsTab === 'cores') {
+      box.innerHTML = '<div id="corePanel"><div class="empty">正在读取…</div></div>';
+      openCoreModal();
+      return;
+    }
     if (state.toolsTab === 'dns' || state.toolsTab === 'sniffer') {
       renderKernelPanel(box, state.toolsTab);
       return;

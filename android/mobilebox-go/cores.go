@@ -22,7 +22,6 @@ import (
 	"sync"
 	"time"
 
-	C "github.com/metacubex/mihomo/constant"
 	"golang.org/x/sys/unix"
 )
 
@@ -137,9 +136,6 @@ func (s *appState) coreIDLocked() string {
 	if id == "" {
 		return defaultCoreID()
 	}
-	if id == coreBuiltin {
-		return coreBuiltin
-	}
 	for _, e := range s.cores {
 		if e.ID == id {
 			return id
@@ -150,22 +146,15 @@ func (s *appState) coreIDLocked() string {
 
 func (s *appState) currentCoreInfo() map[string]any {
 	id := s.coreID()
-	if id == coreBuiltin {
-		return map[string]any{"id": coreBuiltin, "name": "内置内核", "builtin": true}
-	}
 	if e, ok := s.findCore(id); ok {
-		return map[string]any{"id": e.ID, "name": e.Name, "builtin": false}
+		return map[string]any{"id": e.ID, "name": e.Name, "builtin": e.Preset}
 	}
-	return map[string]any{"id": coreBuiltin, "name": "内置内核", "builtin": true}
+	return map[string]any{"id": id, "name": "Dance RS", "builtin": true}
 }
 
 // selectedCore returns the imported core the user picked, if any.
 func (s *appState) selectedCore() (coreEntry, bool) {
-	id := s.coreID()
-	if id == coreBuiltin {
-		return coreEntry{}, false
-	}
-	return s.findCore(id)
+	return s.findCore(s.coreID())
 }
 
 func (s *appState) savedMode() string {
@@ -188,14 +177,7 @@ func (s *appState) handleCores(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{
 		"current": s.coreID(),
-		"builtin": map[string]any{
-			"id":      coreBuiltin,
-			"name":    "内置内核",
-			"version": C.Version,
-			"arch":    "arm64",
-			"builtin": true,
-		},
-		"cores": list,
+		"cores":   list,
 	})
 }
 
