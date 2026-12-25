@@ -514,7 +514,7 @@ func inspectCoreELF(path string) (string, error) {
 // coreVersionPattern matches the usual version banner embedded in mihomo /
 // Clash.Meta style binaries, so an imported core can be labelled even when the
 // OS refuses to run it just to probe `-v`.
-var coreVersionPattern = regexp.MustCompile(`(?i)(mihomo|clash[ ._-]?meta|clash|alpha-smart)[^\x00\r\n]{0,24}?v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z._-]+)?`)
+var coreVersionPattern = regexp.MustCompile(`(?i)(dance[ ._-]?rs|mihomo|clash[ ._-]?meta|clash|alpha-smart)[^\x00\r\n]{0,24}?v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z._-]+)?`)
 
 // coreTagPattern matches fork build tags such as alpha-smart-71f9b98-ebpf-zero
 // that carry a commit hash instead of a semantic version.
@@ -531,8 +531,15 @@ func runCoreVersion(path string) string {
 	try := func(name string, args ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
-		out, _ := exec.CommandContext(ctx, name, args...).CombinedOutput()
-		return trimVersionText(firstNonEmptyLine(string(out)))
+		cmd := exec.CommandContext(ctx, name, args...)
+		// Rust cores need libc++_shared.so next to the binary (same as start).
+		cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Dir(path))
+		out, _ := cmd.CombinedOutput()
+		line := firstNonEmptyLine(string(out))
+		if strings.Contains(line, "CANNOT LINK") {
+			return ""
+		}
+		return trimVersionText(line)
 	}
 	if line := try(path, "-v"); line != "" {
 		return line
