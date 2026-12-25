@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -682,17 +683,17 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 配置覆写胶囊与网络检测胶囊同一行对齐 + 国内/国外地区一行
+        // 配置覆写胶囊与网络检测胶囊上下排列、同宽对齐 + 国内/国外地区一行
         Column(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+          Column(
+            Modifier.width(IntrinsicSize.Max),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            OverridePill(overrideData?.optJSONObject("override")) {
+            OverridePill(overrideData?.optJSONObject("override"), Modifier.fillMaxWidth()) {
                 scope.launch {
                     try {
                         overrideData = Api.request("GET", "/api/override")
@@ -704,6 +705,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
             Row(
                 Modifier
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(50))
                     .background(CardColor)
                     .clickable(enabled = !egressBusy) {
@@ -722,6 +724,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     }
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
             ) {
                 Box(
                     Modifier

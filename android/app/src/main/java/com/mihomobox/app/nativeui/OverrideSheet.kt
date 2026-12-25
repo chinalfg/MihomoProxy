@@ -45,11 +45,11 @@ internal fun overrideActive(ov: JSONObject?): Boolean =
     ov != null && ov.optBoolean("enabled") && ov.optString("content").isNotBlank()
 
 /**
- * 首页「配置覆写」胶囊入口（与网络检测胶囊同一行）。
+ * 首页「配置覆写」胶囊入口（与网络检测胶囊上下排列、同宽对齐）。
  * 已选：绿点 + 「启动 · 免流」；未选：灰点 + 「不启动」。
  */
 @Composable
-fun OverridePill(ov: JSONObject?, onClick: () -> Unit) {
+fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val on = overrideActive(ov)
     val label = if (on) {
         "启动 · " + ov?.optString("name").orEmpty().ifBlank { "已选覆写" }
@@ -57,12 +57,13 @@ fun OverridePill(ov: JSONObject?, onClick: () -> Unit) {
         "不启动"
     }
     Row(
-        Modifier
+        modifier
             .clip(RoundedCornerShape(50))
             .background(CardColor)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier
