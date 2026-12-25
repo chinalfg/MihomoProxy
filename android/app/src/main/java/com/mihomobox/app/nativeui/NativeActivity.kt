@@ -810,7 +810,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .height(96.dp)
+                        .height(104.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = CardColor),
@@ -819,7 +819,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 14.dp, horizontal = 4.dp),
+                            .padding(vertical = 12.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
