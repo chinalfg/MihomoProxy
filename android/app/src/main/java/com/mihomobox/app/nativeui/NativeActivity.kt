@@ -441,6 +441,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var overrideData by remember { mutableStateOf<JSONObject?>(null) }
+    var showOverride by remember { mutableStateOf(false) }
     var tunStack by remember { mutableStateOf("gvisor") }
     var egress by remember { mutableStateOf<JSONObject?>(null) }
     var egressBusy by remember { mutableStateOf(false) }
@@ -465,6 +467,14 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             egress = Api.request("GET", "/api/egress", timeoutMs = 20_000)
         } catch (e: Exception) {
             // 检测行保持 —
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            overrideData = Api.request("GET", "/api/override")
+        } catch (e: Exception) {
+            // 入口保持「不启动」
         }
     }
 
@@ -523,6 +533,19 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 )
             }
         }
+
+        // 配置覆写入口：状态条上方，未选显示「不启动」，选中显示「启动 · 名称」
+        OverridePill(overrideData?.optJSONObject("override")) {
+            scope.launch {
+                try {
+                    overrideData = Api.request("GET", "/api/override")
+                } catch (e: Exception) {
+                    // 沿用上次数据
+                }
+                showOverride = true
+            }
+        }
+        Spacer(Modifier.height(8.dp))
 
         // 运行状态胶囊：运行中 · 内核名 · TUN stack（点按切换 gvisor/mips）
         Row(
@@ -905,4 +928,12 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     }
     }
     }
+    if (showOverride) {
+        OverrideDialog(
+            initial = overrideData,
+            onDismiss = { showOverride = false },
+            onChanged = { overrideData = it },
+        )
+    }
+
 }
