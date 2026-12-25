@@ -81,15 +81,26 @@ type appState struct {
 	port         int
 	secret       string
 
-	coreMu    sync.Mutex
-	running   bool
-	runningFlag atomic.Bool
+	coreMu         sync.Mutex
+	running        bool
+	runningFlag    atomic.Bool
 	coreActionBusy atomic.Bool
-	startedAt time.Time
-	lastFD    int
-	cpuTicks  int64
-	cpuAt     time.Time
-	ext       extCoreState
+	startedAt      time.Time
+	lastFD         int
+	cpuTicks       int64
+	cpuAt          time.Time
+	cpuHist        []float64 // 最近 3 次 CPU 采样（滑动平均，coreMu 保护）
+
+	// overview 控制接口缓存：/configs、/version 30 秒，/connections 汇总 10 秒，
+	// 避免 UI 轮询每轮都打内核控制接口。PATCH configs 与内核启停时失效。
+	ovMu        sync.Mutex
+	ovConfigs   map[string]any
+	ovConfigsAt time.Time
+	ovVersion   map[string]any
+	ovVersionAt time.Time
+	ovConns     connSummary
+	ovConnsAt   time.Time
+	ext         extCoreState
 
 	logMu  sync.Mutex
 	logs   []logEntry
@@ -286,7 +297,6 @@ func (s *appState) initProfiles() {
 
 // ---------------------------------------------------------------- log capture
 
-
 func (s *appState) appendLog(level, msg string) {
 	if level == "warn" {
 		level = "warning"
@@ -336,6 +346,7 @@ func (s *appState) stopCore() {
 		s.lastFD = 0
 		s.cpuTicks = 0
 		s.cpuAt = time.Time{}
+		s.cpuHist = nil
 		s.appendLog("info", "external core stopped")
 		go releaseOSMemory()
 		return
@@ -345,6 +356,7 @@ func (s *appState) stopCore() {
 	s.lastFD = 0
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
+	s.cpuHist = nil
 	s.appendLog("info", "mihomo core stopped")
 	go releaseOSMemory()
 }

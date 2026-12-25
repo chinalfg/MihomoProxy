@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
 )
 
 func (s *appState) providerQuota() map[string]int64 {
@@ -226,15 +225,21 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	// rejects PATCH /configs with 405. Handle the mode switch ourselves so
 	// the UI's rule/global/direct toggle keeps working.
 	if r.Method == http.MethodPatch && strings.Trim(strings.TrimSuffix(suffix, "/"), "/") == "configs" {
+		// 模式/参数变更后 overview 缓存失效，下轮轮询读新值
+		s.invalidateOvCache()
 		var payload map[string]any
 		if json.Unmarshal(body, &payload) == nil {
 			handled := false
 			for _, k := range []string{"allow-lan", "ipv6", "log-level", "mixed-port", "socks-port", "port"} {
 				if v, ok := payload[k]; ok {
 					s.mu.Lock()
-					if s.profileState == nil { s.profileState = map[string]any{} }
+					if s.profileState == nil {
+						s.profileState = map[string]any{}
+					}
 					ov, _ := s.profileState["cfg_overrides"].(map[string]any)
-					if ov == nil { ov = map[string]any{} }
+					if ov == nil {
+						ov = map[string]any{}
+					}
 					ov[k] = v
 					s.profileState["cfg_overrides"] = ov
 					s.saveState()

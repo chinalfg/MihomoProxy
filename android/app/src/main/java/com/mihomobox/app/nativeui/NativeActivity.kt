@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -241,8 +244,25 @@ fun AppShell() {
     // 子页面：traffic/host/conns/logs/kernel:params|dns|sniffer/theme/about，null 为主 tab 页
     var subPage by remember { mutableStateOf<String?>(null) }
 
-    // 2 秒轮询 overview 刷新运行状态；失败静默（与旧版一致）。
-    LaunchedEffect(Unit) {
+    // 前后台感知：进后台暂停全部轮询（别在后台打内核控制接口），
+    // 回前台 LaunchedEffect 重启立即拉一次。
+    var foreground by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalContext.current as? ComponentActivity
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> foreground = true
+                Lifecycle.Event.ON_STOP -> foreground = false
+                else -> {}
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+
+    // 5 秒轮询 overview 刷新运行状态；失败静默（与旧版一致）。
+    LaunchedEffect(foreground) {
+        if (!foreground) return@LaunchedEffect
         while (true) {
             try {
                 val ov = Api.request("GET", "/api/overview")
@@ -250,11 +270,13 @@ fun AppShell() {
             } catch (e: Exception) {
                 // 忽略轮询中的临时错误
             }
-            delay(3000)
+            delay(5000)
         }
     }
-    // 当前节点名来自代理组（与旧版 currentNodeName 同逻辑），低频刷新。
-    LaunchedEffect(state.running) {
+    // 当前节点名来自代理组（与旧版 currentNodeName 同逻辑），15 秒低频刷新，
+    // 仅内核运行且在前台时跑（全量 /proxies 不便宜）。
+    LaunchedEffect(foreground, state.running) {
+        if (!foreground || !state.running) return@LaunchedEffect
         while (true) {
             try {
                 val data = Api.request("GET", "/api/mihomo/proxies")
@@ -263,7 +285,7 @@ fun AppShell() {
             } catch (e: Exception) {
                 // 内核未运行时接口不可用，保持上次显示
             }
-            delay(5000)
+            delay(15000)
         }
     }
 

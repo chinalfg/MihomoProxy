@@ -565,11 +565,11 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { load(silent = false) }
-    // 自动轮询与旧版一致 2 秒一次；离开页面或关掉开关即停
+    // 自动轮询 4 秒一次（降 CPU）；离开页面或关掉开关即停
     LaunchedEffect(auto) {
         if (!auto) return@LaunchedEffect
         while (true) {
-            delay(2000)
+            delay(4000)
             load(silent = true)
         }
     }
@@ -881,11 +881,11 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { load(append = false, silent = false) }
-    // 实时刷新与旧版一致 2 秒增量拉取；暂停或离开页面即停
+    // 实时刷新 4 秒增量拉取（降 CPU）；暂停或离开页面即停
     LaunchedEffect(paused) {
         if (paused) return@LaunchedEffect
         while (true) {
-            delay(2000)
+            delay(4000)
             load(append = true, silent = true)
         }
     }

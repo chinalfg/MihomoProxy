@@ -55,6 +55,7 @@ func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 				}
 			}
 		}
+		s.invalidateOvCache()
 		if err != nil {
 			s.appendLog("error", "[app] core "+action+" failed: "+err.Error())
 		}
@@ -151,13 +152,72 @@ func (s *appState) ctlGetConnSummary() connSummary {
 	return connSummary{downloadTotal: out.DownloadTotal, uploadTotal: out.UploadTotal, count: len(out.Connections)}
 }
 
+// invalidateOvCache drops the overview controller caches. Called after a
+// PATCH /configs (mode switch etc.) and after core start/stop/restart so the
+// next overview poll reads fresh values instead of waiting out the TTL.
+func (s *appState) invalidateOvCache() {
+	s.ovMu.Lock()
+	s.ovConfigs = nil
+	s.ovConfigsAt = time.Time{}
+	s.ovVersion = nil
+	s.ovVersionAt = time.Time{}
+	s.ovConns = connSummary{}
+	s.ovConnsAt = time.Time{}
+	s.ovMu.Unlock()
+}
+
+// ctlGetCached serves /configs and /version from a 30s cache: they change
+// rarely (mode switch invalidates), but overview polling used to hit the
+// core controller for both on every round.
+func (s *appState) ctlGetCached(path string) map[string]any {
+	s.ovMu.Lock()
+	var cached map[string]any
+	var at time.Time
+	if path == "/configs" {
+		cached, at = s.ovConfigs, s.ovConfigsAt
+	} else {
+		cached, at = s.ovVersion, s.ovVersionAt
+	}
+	s.ovMu.Unlock()
+	if cached != nil && time.Since(at) < 30*time.Second {
+		return cached
+	}
+	fresh := s.ctlGet(path)
+	if fresh == nil {
+		return cached // 内核未就绪时回退旧值（可能为 nil，调用方兜底）
+	}
+	s.ovMu.Lock()
+	if path == "/configs" {
+		s.ovConfigs, s.ovConfigsAt = fresh, time.Now()
+	} else {
+		s.ovVersion, s.ovVersionAt = fresh, time.Now()
+	}
+	s.ovMu.Unlock()
+	return fresh
+}
+
+// connSummaryCached serves the /connections totals from a 10s cache.
+func (s *appState) connSummaryCached() connSummary {
+	s.ovMu.Lock()
+	cached, at := s.ovConns, s.ovConnsAt
+	s.ovMu.Unlock()
+	if !at.IsZero() && time.Since(at) < 10*time.Second {
+		return cached
+	}
+	fresh := s.ctlGetConnSummary()
+	s.ovMu.Lock()
+	s.ovConns, s.ovConnsAt = fresh, time.Now()
+	s.ovMu.Unlock()
+	return fresh
+}
+
 func (s *appState) overview() map[string]any {
-	configs := s.ctlGet("/configs")
+	configs := s.ctlGetCached("/configs")
 	if configs == nil {
 		configs = map[string]any{}
 	}
-	conns := s.ctlGetConnSummary()
-	version := s.ctlGet("/version")
+	conns := s.connSummaryCached()
+	version := s.ctlGetCached("/version")
 	if version == nil {
 		version = map[string]any{}
 	}
@@ -217,9 +277,24 @@ func (s *appState) stats() (float64, int64) {
 	} else if now.Sub(lastAt) > 200*time.Millisecond {
 		if ticks >= lastTicks {
 			cpu = float64(ticks-lastTicks) / 100.0 / now.Sub(lastAt).Seconds() * 100.0
+			if cpu < 0 {
+				cpu = 0
+			}
+			// 滑动平均最近 3 次采样，抹掉轮询瞬间打内核的尖峰
+			s.cpuHist = append(s.cpuHist, cpu)
+			if len(s.cpuHist) > 3 {
+				s.cpuHist = s.cpuHist[len(s.cpuHist)-3:]
+			}
 		}
 		s.cpuTicks = ticks
 		s.cpuAt = now
+	}
+	if len(s.cpuHist) > 0 {
+		sum := 0.0
+		for _, v := range s.cpuHist {
+			sum += v
+		}
+		cpu = sum / float64(len(s.cpuHist))
 	}
 	s.coreMu.Unlock()
 	if cpu < 0 {

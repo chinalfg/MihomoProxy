@@ -922,6 +922,7 @@ func (s *appState) awaitExternalCore(cmd *exec.Cmd, done chan struct{}) {
 	s.lastFD = 0
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
+	s.cpuHist = nil
 	s.coreMu.Unlock()
 	if stopping {
 		s.appendLog("info", "external core stopped")
@@ -960,6 +961,7 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) erro
 	s.startedAt = time.Now()
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
+	s.cpuHist = nil
 	s.appendLog("info", "外部内核已启动")
 	return nil
 }
