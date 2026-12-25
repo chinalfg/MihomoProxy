@@ -480,9 +480,7 @@ fun ProxiesPage(state: AppState) {
                                                     ).show()
                                                     load()
                                                 } catch (e: Exception) {
-                                                    Toast.makeText(
-                                                        context, friendlyError(e), Toast.LENGTH_LONG,
-                                                    ).show()
+                                                    showErrorToast(context, e)
                                                 }
                                             }
                                         }
@@ -568,7 +566,7 @@ fun ProfilesPage(state: AppState) {
             }
             profiles = list
         } catch (e: Exception) {
-            Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+            showErrorToast(context, e)
             if (profiles == null) profiles = emptyList()
         }
     }
@@ -652,7 +650,7 @@ fun ProfilesPage(state: AppState) {
                 }
                 load()
             } catch (e: Exception) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
             } finally {
                 importing = false
             }
@@ -678,9 +676,7 @@ fun ProfilesPage(state: AppState) {
                                 deleting = null
                                 load()
                             } catch (e: Exception) {
-                                Toast.makeText(
-                                    context, friendlyError(e), Toast.LENGTH_LONG,
-                                ).show()
+                                showErrorToast(context, e)
                             } finally {
                                 busyName = null
                             }
@@ -832,9 +828,7 @@ fun ProfilesPage(state: AppState) {
                                                 ).show()
                                                 load()
                                             } catch (e: Exception) {
-                                                Toast.makeText(
-                                                    context, friendlyError(e), Toast.LENGTH_LONG,
-                                                ).show()
+                                                showErrorToast(context, e)
                                             } finally {
                                                 busyName = null
                                             }
@@ -860,9 +854,7 @@ fun ProfilesPage(state: AppState) {
                                                 ).show()
                                                 load()
                                             } catch (e: Exception) {
-                                                Toast.makeText(
-                                                    context, friendlyError(e), Toast.LENGTH_LONG,
-                                                ).show()
+                                                showErrorToast(context, e)
                                             } finally {
                                                 busyName = null
                                             }
@@ -928,7 +920,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
             }
             cores = list
         } catch (e: Exception) {
-            Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+            showErrorToast(context, e)
             if (cores == null) cores = emptyList()
         }
     }
@@ -953,7 +945,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                 Toast.makeText(context, "内核已导入：$coreName", Toast.LENGTH_SHORT).show()
                 loadCores()
             } catch (e: Exception) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
             } finally {
                 importingCore = false
             }
@@ -998,9 +990,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                                 deletingCore = null
                                 loadCores()
                             } catch (e: Exception) {
-                                Toast.makeText(
-                                    context, friendlyError(e), Toast.LENGTH_LONG,
-                                ).show()
+                                showErrorToast(context, e)
                             } finally {
                                 coreDeleteBusy = false
                             }
@@ -1070,9 +1060,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                                                 ).show()
                                                 loadCores()
                                             } catch (e: Exception) {
-                                                Toast.makeText(
-                                                    context, friendlyError(e), Toast.LENGTH_LONG,
-                                                ).show()
+                                                showErrorToast(context, e)
                                             }
                                         }
                                     }

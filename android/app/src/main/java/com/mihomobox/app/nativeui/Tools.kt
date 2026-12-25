@@ -231,7 +231,7 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
             } catch (e: Exception) {
                 error = friendlyError(e)
                 if (loaded) {
-                    Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                    showErrorToast(context, e)
                 }
             } finally {
                 loading = false
@@ -253,7 +253,7 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
             } finally {
                 busy = false
             }
@@ -543,7 +543,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
             error = friendlyError(e)
             if (conns == null) conns = emptyList()
             if (!silent) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
             }
         } finally {
             refreshing = false
@@ -560,7 +560,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                 expandedId = null
                 load(silent = true)
             } catch (e: Exception) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
             } finally {
                 closingId = null
             }
@@ -600,7 +600,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                 expandedId = null
                 load(silent = true)
             } catch (e: Exception) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
                 load(silent = true)
             } finally {
                 closingAll = false
@@ -929,7 +929,7 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
             error = friendlyError(e)
             loaded = true
             if (!silent) {
-                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                showErrorToast(context, e)
             }
         } finally {
             loading = false

@@ -122,6 +122,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var ovTemplate by remember { mutableStateOf("时: t2\\n剩: g1\\n耗: c\\n免: f") }
 
     fun toast(msg: String, long: Boolean = false) {
+        if (msg.isBlank()) return // 协程取消的 friendlyError 为空串，静默
         Toast.makeText(
             context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
         ).show()

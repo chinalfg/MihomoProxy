@@ -24,7 +24,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +92,6 @@ fun OverrideDialog(
     onChanged: (JSONObject?) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val ov = remember { initial?.optJSONObject("override") }
     val builtins = remember { initial?.optJSONArray("builtins") ?: JSONArray() }
     val activeName = if (overrideActive(ov)) ov?.optString("name").orEmpty() else ""
@@ -173,7 +171,7 @@ fun OverrideDialog(
                                         RoundedCornerShape(14.dp),
                                     )
                                     .clickable(enabled = !busy) {
-                                        scope.launch {
+                                        AppScope.launch { // 提交后弹窗关闭离开组合，不能用 rememberCoroutineScope
                                             busy = true
                                             try {
                                                 if (isActive) {
@@ -188,7 +186,7 @@ fun OverrideDialog(
                                                 }
                                                 onDismiss()
                                             } catch (e: Exception) {
-                                                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                                                showErrorToast(context, e)
                                             } finally {
                                                 busy = false
                                             }

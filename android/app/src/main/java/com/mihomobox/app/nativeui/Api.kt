@@ -1,6 +1,11 @@
 package com.mihomobox.app.nativeui
 
+import android.content.Context
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import mobilebox.Mobilebox
 import org.json.JSONObject
@@ -86,6 +91,10 @@ object Api {
                 throw ApiException(detail.ifBlank { "请求失败（$code）" })
             }
             return text
+        } catch (e: CancellationException) {
+            // 协程取消（组合离开等）必须原样抛出，不能包成 ApiException，
+            // 否则「rememberCoroutineScope left the composition」会被 toast 出来
+            throw e
         } catch (e: SocketTimeoutException) {
             throw ApiException("请求超时，请稍后重试")
         } catch (e: ApiException) {
@@ -111,6 +120,20 @@ object Api {
     }
 }
 
-/** 把异常转成给用户看的中文文案。 */
+/**
+ * 不随组合取消的应用级 scope：电源启停轮询、模式/TUN 切换、覆写提交这类
+ * 长任务用它，页面切走/弹窗关闭也不会被 rememberCoroutineScope 取消打断。
+ */
+object AppScope : CoroutineScope by CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+/** 把异常转成给用户看的中文文案；协程取消返回空串，调用方静默不提示。 */
 fun friendlyError(e: Throwable): String =
-    (e as? Api.ApiException)?.message ?: (e.message ?: "操作失败，请稍后重试")
+    if (e is CancellationException) ""
+    else (e as? Api.ApiException)?.message ?: (e.message ?: "操作失败，请稍后重试")
+
+/** 弹错误 toast；协程取消/空文案静默。 */
+fun showErrorToast(context: Context, e: Throwable, long: Boolean = true) {
+    val msg = friendlyError(e)
+    if (msg.isBlank()) return
+    Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+}

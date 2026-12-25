@@ -268,6 +268,7 @@ fun rememberThemePalette(): ThemePalette {
 // ================================================================ 通用小组件
 
 private fun toast(context: Context, msg: String, long: Boolean = false) {
+    if (msg.isBlank()) return // 协程取消的 friendlyError 为空串，静默
     Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 }
 

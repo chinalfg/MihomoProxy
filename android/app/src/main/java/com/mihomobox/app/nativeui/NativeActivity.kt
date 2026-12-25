@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -599,7 +600,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                             text = { Text(st + if (st == tunStack) " ✓" else "") },
                             onClick = {
                                 tunMenu = false
-                                if (st != tunStack) scope.launch {
+                                if (st != tunStack) AppScope.launch { // 长任务不随组合取消
                                     try {
                                         Api.request(
                                             "PUT", "/api/tun-stack",
@@ -608,7 +609,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                         tunStack = st
                                         Toast.makeText(context, "TUN 栈已切换为 $st", Toast.LENGTH_SHORT).show()
                                     } catch (e: Exception) {
-                                        Toast.makeText(context, friendlyError(e), Toast.LENGTH_SHORT).show()
+                                        showErrorToast(context, e, long = false)
                                     }
                                 }
                             },
@@ -636,7 +637,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     .clickable(enabled = !busy) {
                         busy = true
                         val action = if (state.running) "stop" else "start"
-                        scope.launch {
+                        // 启停轮询最长 15s，用 AppScope：切页/重组不取消，
+                        // 否则 rememberCoroutineScope 离开组合会抛错 toast
+                        AppScope.launch {
                             try {
                                 Api.request("POST", "/api/core/$action", JSONObject())
                                 // 后端异步启停（pending），等 overview 真变了再报
@@ -651,6 +654,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                             done = true
                                             break
                                         }
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         // 继续等下一轮
                                     }
@@ -666,8 +671,10 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                     },
                                     if (done) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
                                 ).show()
+                            } catch (e: CancellationException) {
+                                // 取消静默，不 toast 原始异常
                             } catch (e: Exception) {
-                                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                                showErrorToast(context, e)
                             } finally {
                                 busy = false
                             }
@@ -727,13 +734,13 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     .background(CardColor)
                     .clickable(enabled = !egressBusy) {
                         egressBusy = true
-                        scope.launch {
+                        AppScope.launch { // 检测最长 20s，不随组合取消
                             try {
                                 egress = Api.request(
                                     "GET", "/api/egress?refresh=1", timeoutMs = 20_000,
                                 )
                             } catch (e: Exception) {
-                                Toast.makeText(context, friendlyError(e), Toast.LENGTH_SHORT).show()
+                                showErrorToast(context, e, long = false)
                             } finally {
                                 egressBusy = false
                             }
@@ -818,7 +825,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                 text = { Text(modeLabel(m) + if (m == state.mode) " ✓" else "") },
                                 onClick = {
                                     modeMenu = false
-                                    if (m != state.mode) scope.launch {
+                                    if (m != state.mode) AppScope.launch { // 含重启，不随组合取消
                                         try {
                                             Api.request(
                                                 "PATCH", "/api/mihomo/configs",
@@ -842,7 +849,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                                 // 轮询会补上
                                             }
                                         } catch (e: Exception) {
-                                            Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                                            showErrorToast(context, e)
                                         }
                                     }
                                 },
