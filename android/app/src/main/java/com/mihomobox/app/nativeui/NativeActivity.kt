@@ -549,33 +549,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
 
         // 地球占位：渐变圆 + 大电源开关
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            // 地球复用旧版 WebGL 地球（assets/globe.html），只这一块用 WebView，
-            // 其余界面原生，页面操作不依赖它加载。
-            androidx.compose.ui.viewinterop.AndroidView(
-                factory = { ctx ->
-                    android.webkit.WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        @Suppress("DEPRECATION")
-                        settings.allowFileAccess = true
-                        settings.allowContentAccess = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.useWideViewPort = false
-                        settings.loadWithOverviewMode = false
-                        settings.setSupportZoom(false)
-                        settings.textZoom = 100
-                        webChromeClient = android.webkit.WebChromeClient()
-                        isVerticalScrollBarEnabled = false
-                        isHorizontalScrollBarEnabled = false
-                        loadUrl("http://127.0.0.1:" + mobilebox.Mobilebox.port() + "/static/globe.html")
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(320.dp),
-            )
+            // 原生 Canvas 地球（WebView 版真机空白已弃用）
+            NativeGlobe()
             Box(
                 Modifier
                     .padding(top = 288.dp)
