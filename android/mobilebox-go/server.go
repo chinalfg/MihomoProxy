@@ -97,6 +97,16 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleMihomoProxy(w, r)
 	case strings.HasPrefix(path, "/api/profiles/"):
 		s.handleProfile(w, r)
+	case path == "/api/telecom" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleTelecom(w, r)
+	case path == "/api/telecom/query" && method == http.MethodPost:
+		s.handleTelecomQuery(w, r)
+	case path == "/api/telecom/reset" && method == http.MethodPost:
+		s.handleTelecomReset(w, r)
+	case path == "/api/telecom/sms/send" && method == http.MethodPost:
+		s.handleTelecomSMSSend(w, r)
+	case path == "/api/telecom/sms/login" && method == http.MethodPost:
+		s.handleTelecomSMSLogin(w, r)
 	case path == "/api/unicom" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleUnicom(w, r)
 	case path == "/api/unicom/query" && method == http.MethodPost:

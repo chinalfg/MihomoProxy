@@ -138,6 +138,8 @@
     cores: null,
     unicom: null,
     unicomOverlay: null,
+    telecom: null,
+    carrierTab: localStorage.getItem('mihomo-carrier') || 'unicom',
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
     accent: (function () {
@@ -2471,7 +2473,7 @@
       '</section>' +
       '<section class="card"><div class="card-head"><h2 class="card-title">免责声明</h2></div>' +
       '<div class="about-text">' +
-      '<p>本软件仅为本地代理内核的图形控制工具，本身不提供任何代理节点、订阅或网络服务，节点与订阅由用户自行添加和管理。项目开源，源码与更新见 GitHub：chinalfg/mihomobox。</p>' +
+      '<p>本软件仅为本地代理内核的图形控制工具，本身不提供任何代理节点、订阅或网络服务，节点与订阅由用户自行添加和管理。项目开源，源码与更新见 GitHub：chinalfg/MihomoProxy。</p>' +
       '<p>1. 本软件按「现状」提供，不作任何明示或暗示的担保，包括但不限于适销性、特定用途适用性及不侵权担保。</p>' +
       '<p>2. 使用本软件所产生的全部风险由使用者自行承担。因使用或无法使用本软件导致的任何直接或间接损失（包括数据丢失、网络中断、账号或服务受限等），作者不承担责任。</p>' +
       '<p>3. 使用者应遵守所在国家和地区的法律法规，不得将本软件用于任何违法用途。因使用者行为产生的法律责任由使用者自行承担，与作者无关。</p>' +
@@ -2484,7 +2486,7 @@
       btn.disabled = true;
       if (note) note.textContent = '正在检查…';
       try {
-        const res = await fetch('https://api.github.com/repos/chinalfg/mihomobox/releases/latest');
+        const res = await fetch('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest');
         if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
         const rel = await res.json();
         const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
@@ -2707,7 +2709,134 @@
     return html;
   }
 
+  function carrierToggleHtml() {
+    const cur = state.carrierTab === 'telecom' ? 'telecom' : 'unicom';
+    return '<select class="btn sm" id="carrierToggle" title="切换运营商" style="appearance:auto">' +
+      '<option value="unicom"' + (cur === 'unicom' ? ' selected' : '') + '>联通</option>' +
+      '<option value="telecom"' + (cur === 'telecom' ? ' selected' : '') + '>电信</option></select>';
+  }
+  function bindCarrierToggle() {
+    const b = el('carrierToggle');
+    if (b) b.addEventListener('change', () => {
+      state.carrierTab = b.value === 'telecom' ? 'telecom' : 'unicom';
+      localStorage.setItem('mihomo-carrier', state.carrierTab);
+      render();
+    });
+  }
+  function renderTelecom(box) {
+    const d = state.telecom;
+    if (!d) {
+      box.innerHTML = '<div class="empty">正在读取…</div>';
+      loadTelecom();
+      return;
+    }
+    const cur = d.current || null;
+    const queried = ucTime(d.queried_at);
+    let html = '<div class="stack">' +
+      '<section class="card"><div class="card-head uc-head">' +
+        '<div class="uc-head-main"><h2 class="card-title">电信流量监控</h2>' +
+        '<div class="card-note" style="margin-top:2px">' + (queried ? '上次查询 ' + esc(queried) : '尚未查询') + '</div></div>' +
+        '<div class="row gap-10">' + carrierToggleHtml() +
+          '<button class="btn sm primary" id="tcQuery">查询</button>' +
+          '<button class="btn sm" id="tcReset">重置</button>' +
+        '</div></div>' +
+      (d.error ? '<div class="uc-err">' + esc(d.error) + '</div>' : '') +
+      '</section>';
+    const genSub = cur && cur.general_total > 0
+      ? '总量 ' + ucFmt(cur.general_total) + ' · 剩余 ' + ucFmt(Math.max(0, cur.general_total - cur.general_used)) : '';
+    const freeSub = cur && cur.free_total > 0
+      ? '总量 ' + ucFmt(cur.free_total) + ' · 剩余 ' + ucFmt(Math.max(0, cur.free_total - cur.free_used)) : '';
+    html += '<div class="uc-grid">' +
+      '<section class="card uc-tile"><div class="uc-label">已用通用流量</div>' +
+        '<div class="uc-value">' + (cur ? ucFmt(cur.general_used) : '—') + '</div>' +
+        '<div class="uc-sub">' + esc(genSub || '暂无数据') + '</div></section>' +
+      '<section class="card uc-tile"><div class="uc-label">已用定向流量</div>' +
+        '<div class="uc-value">' + (cur ? ucFmt(cur.free_used) : '—') + '</div>' +
+        '<div class="uc-sub">' + esc(freeSub || '暂无数据') + '</div></section>' +
+      '</div>';
+    html += '<section class="card"><div class="card-head"><h2 class="card-title">流量监控</h2>' +
+      '<span class="pill">' + (queried ? '运行 · ' + esc(queried) : '运行 —') + '</span></div>' +
+      '<div class="uc-block"><div class="uc-block-title">本次查询的流量</div>' + ucDeltaText(cur, d.prev) + '</div>' +
+      '<div class="uc-block"><div class="uc-block-title">首次查询流量</div>' + ucDeltaText(cur, d.first) + '</div>' +
+      (d.balance ? '<div class="uc-balance">可用余额：<b>¥' + esc(d.balance) + '</b></div>' : '') +
+      (d.voice_total ? '<div class="uc-balance">语音：已用 ' + esc(d.voice_used) + ' / ' + esc(d.voice_total) + ' 分钟</div>' : '') +
+      '</section>';
+    html += '<section class="card"><div class="card-head" id="tcCredToggle" style="cursor:pointer"><h2 class="card-title">电信账号</h2>' +
+      '<span class="pill ' + (d.configured ? 'green' : '') + '">' + (d.configured ? '已配置' : '未配置') + '</span><span class="acc-caret">' + (state.tcCredOpen ? '▾' : '▸') + '</span></div>' +
+      (state.tcCredOpen ? '' : '<div style="display:none">') +
+      '<div class="card-note">填写电信手机号与服务密码（6 位数字，网上营业厅查询密码），仅保存在本机，直接向中国电信官方接口登录查询，不经第三方。</div>' +
+      '<div class="field"><label class="field-label">手机号' + (d.phone ? '（当前 ' + esc(d.phone) + '）' : '') + '</label>' +
+      '<input class="input" id="tcPhone" inputmode="numeric" maxlength="11" placeholder="11 位电信手机号" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label">服务密码' + (d.configured ? '（已保存，留空不修改）' : '') + '</label>' +
+      '<input class="input" id="tcPassword" type="password" inputmode="numeric" maxlength="6" placeholder="6 位服务密码" autocomplete="off"></div>' +
+      '<div class="row gap-10"><button class="btn primary" id="tcSave">保存并查询</button></div>' +
+      '<div class="card-note" style="margin-top:14px">服务密码登录报「设备未信任」时用短信登录：先点「发送验证码」（自动过滑块），收到短信后填验证码登录。</div>' +
+      '<div class="field"><label class="field-label">短信验证码</label>' +
+      '<div class="uc-appid-row"><input class="input" id="tcCode" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="off">' +
+      '<button class="btn sm" id="tcSendSms">发送验证码</button></div></div>' +
+      '<div class="row gap-10"><button class="btn primary" id="tcSmsLogin">短信登录并查询</button></div>' +
+      '</section>' + (state.tcCredOpen ? '' : '</div>') + '</div>';
+    box.innerHTML = html;
+    bindCarrierToggle();
+    const tcT = el('tcCredToggle'); if (tcT) tcT.addEventListener('click', () => { state.tcCredOpen = !state.tcCredOpen; render(); });
+    const qb = el('tcQuery');
+    if (qb) qb.addEventListener('click', () => runTelecomQuery(qb));
+    const rb = el('tcReset');
+    if (rb) rb.addEventListener('click', async () => {
+      try { state.telecom = await api('/api/telecom/reset', { method: 'POST' }); } catch (e) { toast(e.message); }
+      render();
+    });
+    const sendBtn = el('tcSendSms');
+    if (sendBtn) sendBtn.addEventListener('click', async () => {
+      sendBtn.disabled = true; sendBtn.textContent = '发送中…';
+      try {
+        await api('/api/telecom/sms/send', { method: 'POST', body: JSON.stringify({ phone: el('tcPhone').value.trim() }) });
+        toast('验证码已发送');
+      } catch (e) { toast(e.message); }
+      sendBtn.disabled = false; sendBtn.textContent = '发送验证码';
+    });
+    const smsBtn = el('tcSmsLogin');
+    if (smsBtn) smsBtn.addEventListener('click', async () => {
+      smsBtn.disabled = true; smsBtn.textContent = '登录中…';
+      try {
+        state.telecom = await api('/api/telecom/sms/login', { method: 'POST', body: JSON.stringify({
+          phone: el('tcPhone').value.trim(), code: el('tcCode').value.trim() }) });
+        toast('登录并查询完成');
+      } catch (e) {
+        toast(e.message);
+        try { state.telecom = await api('/api/telecom'); } catch (err) {}
+      }
+      render();
+    });
+    const sb = el('tcSave');
+    if (sb) sb.addEventListener('click', async () => {
+      sb.disabled = true;
+      try {
+        state.telecom = await api('/api/telecom', { method: 'PUT', body: JSON.stringify({
+          phone: el('tcPhone').value.trim(), password: el('tcPassword').value.trim() }) });
+        await runTelecomQuery(sb);
+      } catch (e) { toast(e.message); sb.disabled = false; }
+    });
+  }
+  async function loadTelecom() {
+    try { state.telecom = await api('/api/telecom'); }
+    catch (e) { state.telecom = { configured: false }; }
+    if (state.tab === 'unicom') render();
+  }
+  async function runTelecomQuery(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = '查询中…'; }
+    try {
+      state.telecom = await api('/api/telecom/query', { method: 'POST' });
+      toast('查询完成');
+    } catch (e) {
+      toast(e.message);
+      try { state.telecom = await api('/api/telecom'); } catch (err) {}
+    }
+    if (state.tab === 'unicom') render();
+  }
+
   function renderUnicom(box) {
+    if (state.carrierTab === 'telecom') { renderTelecom(box); return; }
     const d = state.unicom;
     if (!d) {
       box.innerHTML = '<div class="empty">正在读取…</div>';
@@ -2723,7 +2852,7 @@
           (queried ? '上次查询 ' + esc(queried) : '尚未查询') +
           (d.package ? ' · ' + esc(d.package) : '') +
         '</div></div>' +
-        '<div class="row gap-10">' +
+        '<div class="row gap-10">' + carrierToggleHtml() +
           '<button class="btn sm primary" id="ucQuery">查询</button>' +
           '<button class="btn sm" id="ucReset">重置</button>' +
         '</div>' +
@@ -2790,6 +2919,7 @@
     const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
     const ct = el('ucCredToggle'); if (ct) ct.addEventListener('click', () => { state.ucCredOpen = !state.ucCredOpen; render(); });
     const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('联通流量悬浮窗', overlayCardHtml()); bindOverlayControls(); });
+    bindCarrierToggle();
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
     const genBtn = el('ucGenAppId');
@@ -3067,7 +3197,7 @@
     if (btn) btn.disabled = true;
     if (note) note.textContent = '正在检查…';
     try {
-      const res = await fetch('https://api.github.com/repos/chinalfg/mihomobox/releases/latest');
+      const res = await fetch('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest');
       if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
       const rel = await res.json();
       const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
@@ -3143,7 +3273,7 @@
     if (btn) btn.disabled = true;
     if (note) note.textContent = '正在检查…';
     try {
-      const res = await fetch('https://api.github.com/repos/chinalfg/mihomobox/releases/latest');
+      const res = await fetch('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest');
       if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
       const rel = await res.json();
       const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
