@@ -569,7 +569,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         webChromeClient = android.webkit.WebChromeClient()
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
-                        loadUrl("http://127.0.0.1:" + mobilebox.Mobilebox.port() + "/globe.html")
+                        loadUrl("http://127.0.0.1:" + mobilebox.Mobilebox.port() + "/static/globe.html")
                     }
                 },
                 modifier = Modifier
@@ -810,7 +810,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .height(88.dp)
+                        .height(96.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = CardColor),
