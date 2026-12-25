@@ -412,7 +412,14 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenLegacy: (
                 factory = { ctx ->
                     android.webkit.WebView(ctx).apply {
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                         settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccess = true
+                        settings.allowContentAccess = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        webChromeClient = android.webkit.WebChromeClient()
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
                         loadUrl("file:///android_asset/globe.html")
@@ -638,9 +645,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenLegacy: (
         ) {
             // 第一版：流量监控/自定义 Host/活跃连接/日志先跳旧版界面对应功能
             listOf(
-                Triple("流量监控", "◎", Color(0xFFDFF3EE) to TealDark),
+                Triple("流量监控", "◉", Color(0xFFDFF3EE) to TealDark),
                 Triple("自定义 Host", "⚡", Color(0xFFFFF3D6) to Color(0xFFB8860B)),
-                Triple("活跃连接", "⇄", Color(0xFFE2F5E9) to Color(0xFF2E7D32)),
+                Triple("活跃连接", "⇌", Color(0xFFE2F5E9) to Color(0xFF2E7D32)),
                 Triple("日志", "☰", Color(0xFFEDE7F6) to Color(0xFF6A4C93)),
             ).forEach { (label, glyph, colors) ->
                 Card(
