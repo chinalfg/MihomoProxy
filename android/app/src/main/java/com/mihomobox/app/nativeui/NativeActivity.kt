@@ -637,7 +637,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     .clickable(enabled = !busy) {
                         busy = true
                         val action = if (state.running) "stop" else "start"
-                        // 启停轮询最长 15s，用 AppScope：切页/重组不取消，
+                        // 启停轮询最长 40s（内核拉 provider 慢），用 AppScope：切页/重组不取消，
                         // 否则 rememberCoroutineScope 离开组合会抛错 toast
                         AppScope.launch {
                             try {
@@ -646,7 +646,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                 // 结果；旧版立刻 toast「已启动」但状态没变，像卡屏。
                                 val wantRunning = action != "stop"
                                 var done = false
-                                for (i in 0 until 30) {
+                                for (i in 0 until 80) {
                                     try {
                                         val ov = Api.request("GET", "/api/overview")
                                         state.overview = ov

@@ -28,7 +28,11 @@ import (
 const (
 	coreBuiltin   = "builtin"
 	maxCoreSize   = 160 << 20
-	coreReadyWait = 6 * time.Second
+	// 内核启动要同步拉 proxy-providers/rule-providers（无缓存时每个 http
+	// provider 超时 10s），controller 在其后才监听；6s 会误杀正在启动的
+	// 内核（选免流覆写实测 6s 超时失败、第二次缓存后才起）。放宽到 30s，
+	// 进程提前退出仍立即报错，不等满。
+	coreReadyWait = 30 * time.Second
 	androidLinker = "/system/bin/linker64"
 )
 

@@ -38,7 +38,9 @@ public class VpnController implements Callbacks {
         Intent intent = new Intent(app, MihomoVpnService.class);
         intent.setAction(MihomoVpnService.ACTION_START);
         app.startForegroundService(intent);
-        if (!waitFor(true, 8000)) {
+        // 内核同步拉 provider 时 controller 最长约 30s 才就绪（Go 侧
+        // coreReadyWait），这里等 35s 防误报启动超时。
+        if (!waitFor(true, 35000)) {
             String err = MihomoVpnService.getLastError();
             if (err != null && !err.isEmpty()) {
                 log("error", "VPN 启动失败: " + err);
