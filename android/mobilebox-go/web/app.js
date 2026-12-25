@@ -839,6 +839,8 @@
     set('agRunText', running ? '运行中' : '已停止');
     set('agCoreText', coreStatusText(ov));
     set('agStackText', String(stack).toLowerCase());
+    const agTun = el('agTunBtn');
+    if (agTun) agTun.dataset.tunStack = state.tunStack === 'mips' ? 'gvisor' : 'mips';
     set('agNodeName', currentNodeName());
     set('agModePill', modeLabel(cfg.mode || 'rule') + ' ▾');
     set('agNodeSub', '连接 ' + (ov.connections || 0));
