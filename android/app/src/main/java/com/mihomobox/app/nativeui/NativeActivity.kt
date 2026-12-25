@@ -153,6 +153,40 @@ class AppState {
         get() = overview?.optJSONObject("core")?.optString("name", "Dance RS")
             ?.ifBlank { "Dance RS" } ?: "Dance RS"
     val version: String get() = overview?.optString("version", "") ?: ""
+
+    // 实时速率：与旧版 updateSpeeds 一致，用 overview 累计流量差值 / 时间差
+    var downSpeed by mutableStateOf(0.0)
+    var upSpeed by mutableStateOf(0.0)
+    private var lastDownTotal = -1.0
+    private var lastUpTotal = -1.0
+    private var lastSpeedAtMs = 0L
+
+    fun updateSpeeds(ov: JSONObject) {
+        if (ov.optBoolean("running") != true) {
+            downSpeed = 0.0
+            upSpeed = 0.0
+            lastDownTotal = -1.0
+            lastUpTotal = -1.0
+            return
+        }
+        val down = ov.optDouble("downloadTotal", 0.0)
+        val up = ov.optDouble("uploadTotal", 0.0)
+        val now = System.currentTimeMillis()
+        if (lastDownTotal >= 0 && lastSpeedAtMs > 0) {
+            val dt = (now - lastSpeedAtMs) / 1000.0
+            if (dt > 0.2) {
+                downSpeed = maxOf(0.0, (down - lastDownTotal) / dt)
+                upSpeed = maxOf(0.0, (up - lastUpTotal) / dt)
+                lastDownTotal = down
+                lastUpTotal = up
+                lastSpeedAtMs = now
+            }
+        } else {
+            lastDownTotal = down
+            lastUpTotal = up
+            lastSpeedAtMs = now
+        }
+    }
 }
 
 enum class Tab(val label: String, val icon: ImageVector) {
@@ -242,7 +276,9 @@ fun AppShell() {
     LaunchedEffect(Unit) {
         while (true) {
             try {
-                state.overview = Api.request("GET", "/api/overview")
+                val ov = Api.request("GET", "/api/overview")
+                state.updateSpeeds(ov)
+                state.overview = ov
             } catch (e: Exception) {
                 // 忽略轮询中的临时错误
             }
@@ -405,6 +441,14 @@ fun WhiteCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     }
 }
 
+/** 首页活跃连接预览一条（字段照旧版 homeConns / Tools 活跃连接页）。 */
+private data class HomeConn(
+    val host: String,
+    val sub: String,
+    val download: Double,
+    val upload: Double,
+)
+
 @Composable
 private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (String) -> Unit) {
     val context = LocalContext.current
@@ -413,6 +457,54 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     var tunStack by remember { mutableStateOf("gvisor") }
     var egress by remember { mutableStateOf<JSONObject?>(null) }
     var egressBusy by remember { mutableStateOf(false) }
+    var homeConns by remember { mutableStateOf<List<HomeConn>?>(null) }
+    var homeConnTotal by remember { mutableStateOf(0) }
+
+    // 活跃连接预览：跟随 overview 轮询节奏（3 秒）刷新，只在首页可见时拉取
+    LaunchedEffect(state.overview) {
+        if (!state.running) {
+            homeConns = emptyList()
+            homeConnTotal = 0
+            return@LaunchedEffect
+        }
+        try {
+            val data = Api.request("GET", "/api/mihomo/connections")
+            val arr = data.optJSONArray("connections")
+            val list = mutableListOf<HomeConn>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    val meta = c.optJSONObject("metadata") ?: JSONObject()
+                    val hostBase = meta.optString("host", "")
+                        .ifBlank { meta.optString("destinationIP", "") }
+                        .ifBlank { "—" }
+                    val port = meta.optString("destinationPort", "")
+                    val chains = c.optJSONArray("chains")
+                    val chain = if (chains == null) "" else {
+                        (0 until chains.length())
+                            .map { chains.optString(it) }
+                            .reversed()
+                            .joinToString(" › ")
+                    }
+                    val rule = listOf(c.optString("rule", ""), c.optString("rulePayload", ""))
+                        .filter { it.isNotBlank() }.joinToString(" ")
+                    list.add(
+                        HomeConn(
+                            host = if (port.isNotBlank()) "$hostBase:$port" else hostBase,
+                            sub = chain.ifBlank { rule },
+                            download = c.optDouble("download", 0.0),
+                            upload = c.optDouble("upload", 0.0),
+                        )
+                    )
+                }
+            }
+            // 旧版按下载量从大到小排，首页只预览前 5 条
+            homeConnTotal = list.size
+            homeConns = list.sortedByDescending { it.download }.take(5)
+        } catch (e: Exception) {
+            if (homeConns == null) homeConns = emptyList()
+        }
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -503,7 +595,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 maxLines = 1,
             )
             Text(
-                " · Dance RS" + if (state.version.isNotBlank()) " ${state.version}" else "",
+                " · Dance RS" + if (state.version.isNotBlank()) " " + state.version.removePrefix("dance-rs ").trim() else "",
                 color = TextSub,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -804,6 +896,130 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(label, fontSize = 12.sp, color = TextMain, maxLines = 1)
+                    }
+                }
+            }
+        }
+        // 流量卡：实时速率 + 累计（overview downloadTotal/uploadTotal，旧版同字段）
+        WhiteCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("流量", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(SoftColor)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        "连接 ${state.overview?.optInt("connections", 0) ?: 0}",
+                        fontSize = 12.sp, color = TealDark, maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (!state.running) {
+                Text("内核未运行，启动后显示实时流量", fontSize = 13.sp, color = TextSub)
+            } else {
+                Row(Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("↓ 下载", fontSize = 13.sp, color = TextSub)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            fmtBytes(state.downSpeed) + "/s",
+                            fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            color = TextMain, maxLines = 1,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "累计 " + fmtBytes(state.overview?.optDouble("downloadTotal", 0.0) ?: 0.0),
+                            fontSize = 12.sp, color = TextSub, maxLines = 1,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("↑ 上传", fontSize = 13.sp, color = TextSub)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            fmtBytes(state.upSpeed) + "/s",
+                            fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            color = TextMain, maxLines = 1,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "累计 " + fmtBytes(state.overview?.optDouble("uploadTotal", 0.0) ?: 0.0),
+                            fontSize = 12.sp, color = TextSub, maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 活跃连接预览：前 5 条，点卡片进活跃连接页
+        WhiteCard(modifier = Modifier.clickable { onOpenTool("活跃连接") }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("活跃连接", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(SoftColor)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text("$homeConnTotal", fontSize = 12.sp, color = TealDark, maxLines = 1)
+                }
+                Spacer(Modifier.weight(1f))
+                Text("查看全部 ›", fontSize = 13.sp, color = TealDark, maxLines = 1)
+            }
+            Spacer(Modifier.height(10.dp))
+            val conns = homeConns
+            when {
+                !state.running ->
+                    Text("内核未运行", fontSize = 13.sp, color = TextSub)
+                conns == null ->
+                    Text("正在读取连接…", fontSize = 13.sp, color = TextSub)
+                conns.isEmpty() ->
+                    Text("当前没有活动连接", fontSize = 13.sp, color = TextSub)
+                else -> {
+                    conns.forEachIndexed { index, c ->
+                        if (index > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(BorderColor)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    c.host,
+                                    fontSize = 14.sp, color = TextMain, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                                if (c.sub.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        c.sub,
+                                        fontSize = 12.sp, color = TextSub, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("↓ " + fmtBytes(c.download), fontSize = 12.sp, color = TextSub, maxLines = 1)
+                                Text("↑ " + fmtBytes(c.upload), fontSize = 12.sp, color = TextSub, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (homeConnTotal > conns.size) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "还有 ${homeConnTotal - conns.size} 个，点卡片查看全部",
+                            fontSize = 12.sp, color = TextSub,
+                        )
                     }
                 }
             }
