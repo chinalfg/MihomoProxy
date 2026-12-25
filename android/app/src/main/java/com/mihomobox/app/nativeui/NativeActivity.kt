@@ -26,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
@@ -350,12 +349,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenLegacy: (
                 if (busy) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(30.dp))
                 } else {
-                    Icon(
-                        Icons.Filled.PowerSettingsNew,
-                        contentDescription = "启动/停止内核",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp),
-                    )
+                    Text("⏻", color = Color.White, fontSize = 34.sp)
                 }
             }
         }
