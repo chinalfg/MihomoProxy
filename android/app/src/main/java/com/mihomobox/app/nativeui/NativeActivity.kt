@@ -447,6 +447,10 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         settings.allowFileAccess = true
                         settings.allowContentAccess = true
                         settings.mediaPlaybackRequiresUserGesture = false
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.setSupportZoom(false)
+                        settings.textZoom = 100
                         webChromeClient = android.webkit.WebChromeClient()
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
@@ -681,7 +685,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .height(92.dp)
+                        .height(104.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
