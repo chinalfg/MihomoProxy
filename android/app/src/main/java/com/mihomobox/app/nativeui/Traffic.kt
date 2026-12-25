@@ -156,7 +156,10 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         ovInterval = numText(r, "interval_min", "5")
         ovBg = r.optString("bg_color", "#0B1B3A").ifBlank { "#0B1B3A" }
         ovFg = r.optString("fg_color", "#35D07F").ifBlank { "#35D07F" }
-        ovTemplate = r.optString("template", "").ifBlank { "时: t2\\n剩: g1\\n耗: c\\n免: f" }
+        // 后端存的是真实换行，输入框里反转成字面 \n 显示（与占位提示一致）
+        ovTemplate = r.optString("template", "")
+            .ifBlank { "时: t2\\n剩: g1\\n耗: c\\n免: f" }
+            .replace("\n", "\\n")
     }
 
     suspend fun loadUnicom() {
@@ -218,15 +221,27 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
 
     // 悬浮窗保存：字段拼装照旧版 saveOverlaySettings（解析不了的数字不发送，
     // 颜色 / 模板为空不发送）；interval_min 后端为整数，必须发整数。
+    // padding / radius 例外：后端 PUT 用结构体零值判读，字段缺省会被解成 0
+    // 并写入（>=0 即生效），留空光不提交仍会把边距/弧度清成 0；所以留空时
+    // 回填上次 GET 到的已存值提交，效果才是「留空保留原值」。显式填 0 照常提交。
     suspend fun saveOverlay() {
         val body = JSONObject()
         ovFont.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { body.put("font_size", it) }
-        ovPad.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { body.put("padding", it) }
-        ovRadius.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { body.put("radius", it) }
+        val pad = ovPad.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+            ?: overlay?.takeIf { it.has("padding") && !it.isNull("padding") }
+                ?.optDouble("padding")?.takeIf { it.isFinite() }
+        pad?.let { body.put("padding", it) }
+        val radius = ovRadius.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+            ?: overlay?.takeIf { it.has("radius") && !it.isNull("radius") }
+                ?.optDouble("radius")?.takeIf { it.isFinite() }
+        radius?.let { body.put("radius", it) }
         ovInterval.toIntOrNull()?.let { body.put("interval_min", it) }
         if (ovBg.trim().isNotEmpty()) body.put("bg_color", ovBg.trim())
         if (ovFg.trim().isNotEmpty()) body.put("fg_color", ovFg.trim())
-        if (ovTemplate.isNotEmpty()) body.put("template", ovTemplate)
+        // 输入的字面 \n 转成真实换行再存，悬浮窗 TextView 才能分行显示
+        if (ovTemplate.isNotEmpty()) {
+            body.put("template", ovTemplate.replace("\\n", "\n"))
+        }
         val r = Api.request("PUT", "/api/unicom/overlay", body)
         overlay = r
         overlayPreview = r.optString("text", "")
@@ -531,7 +546,11 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                         val savedPhone = d.optString("phone", "")
                         TrafficField(
                             label = "手机号（可选，共享套餐按号码统计）" +
-                                if (savedPhone.isNotBlank()) "（当前 $savedPhone）" else "",
+                                if (savedPhone.isNotBlank()) {
+                                    "（当前 $savedPhone，留空不修改）"
+                                } else {
+                                    ""
+                                },
                             value = ucPhone,
                             onValueChange = { ucPhone = it },
                             placeholder = "11 位手机号",
@@ -553,6 +572,14 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                     }
                                     if (ucPhone.trim().isNotEmpty()) {
                                         body.put("phone", ucPhone.trim())
+                                    } else if (savedPhone.isNotBlank() &&
+                                        body.length() > 0
+                                    ) {
+                                        // phone 留空保留原值：后端 PUT 把缺省/
+                                        // 空 phone 解成 "" 并清空已存号码，光不
+                                        // 提交保不住；回填 GET 的脱敏值（数字
+                                        // 不足 11 位）后端既不清空也不覆盖。
+                                        body.put("phone", savedPhone)
                                     }
                                     if (body.length() == 0) {
                                         toast("请填写 AppID 或 token_online")

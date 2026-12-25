@@ -1,5 +1,7 @@
 package com.mihomobox.app.nativeui
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -30,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -574,6 +577,92 @@ fun ProfilesPage(state: AppState) {
         }
     }
 
+    /**
+     * 逐条导入（链接对话框与剪贴板共用）：http(s) 链接走 url 并按文件名
+     * 生成不重名的配置名，其余（节点链接/base64）走 content。
+     * 返回 (成功条数, 首个错误)。
+     */
+    suspend fun importLines(lines: List<String>): Pair<Int, String?> {
+        var ok = 0
+        var firstErr: String? = null
+        val existing = (profiles ?: emptyList()).map { it.name }.toMutableList()
+        for (line in lines) {
+            try {
+                val isHttp = line.startsWith("http://") || line.startsWith("https://")
+                val payload = JSONObject()
+                if (isHttp) {
+                    val stem = line.substringBefore("?")
+                        .substringAfterLast("/")
+                        .substringBeforeLast(".")
+                        .ifBlank { "订阅" }
+                    var name = stem
+                    var n = 2
+                    while (name in existing) {
+                        name = "$stem ($n)"
+                        n++
+                    }
+                    payload.put("name", name)
+                    payload.put("url", line)
+                    existing.add(name)
+                } else {
+                    payload.put("content", line)
+                }
+                Api.request("POST", "/api/profiles/import", payload, 60_000)
+                ok++
+            } catch (e: Exception) {
+                if (firstErr == null) firstErr = friendlyError(e)
+            }
+        }
+        return ok to firstErr
+    }
+
+    // 从剪贴板导入（照旧版 importProfileFromClipboard）：全是 http(s) 链接
+    // 时逐条批量导入；否则整段文本作为 content 一次导入（YAML/base64 不能逐行拆）。
+    fun importFromClipboard() {
+        if (importing) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = cm?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val lines = text.lines().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+        importing = true
+        scope.launch {
+            try {
+                if (lines.isNotEmpty() &&
+                    lines.all { it.startsWith("http://") || it.startsWith("https://") }
+                ) {
+                    val (ok, firstErr) = importLines(lines)
+                    Toast.makeText(
+                        context,
+                        "已从剪贴板导入 $ok 条订阅" +
+                            (firstErr?.let { "，失败：$it" } ?: ""),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    Api.request(
+                        "POST", "/api/profiles/import",
+                        JSONObject().put("content", text), 60_000,
+                    )
+                    Toast.makeText(context, "已从剪贴板导入", Toast.LENGTH_SHORT).show()
+                }
+                load()
+            } catch (e: Exception) {
+                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+            } finally {
+                importing = false
+            }
+        }
+    }
+
     // 首次进入与从子页返回时刷新列表
     LaunchedEffect(subpage) { if (subpage == null) load() }
 
@@ -666,37 +755,7 @@ fun ProfilesPage(state: AppState) {
                         }
                         importing = true
                         scope.launch {
-                            var ok = 0
-                            var firstErr: String? = null
-                            val existing = (profiles ?: emptyList()).map { it.name }.toMutableList()
-                            for (line in lines) {
-                                try {
-                                    // 与旧版一致：http(s) 链接走 url，其余走 content（节点链接/base64）
-                                    val isHttp = line.startsWith("http://") || line.startsWith("https://")
-                                    val payload = JSONObject()
-                                    if (isHttp) {
-                                        val stem = line.substringBefore("?")
-                                            .substringAfterLast("/")
-                                            .substringBeforeLast(".")
-                                            .ifBlank { "订阅" }
-                                        var name = stem
-                                        var n = 2
-                                        while (name in existing) {
-                                            name = "$stem ($n)"
-                                            n++
-                                        }
-                                        payload.put("name", name)
-                                        payload.put("url", line)
-                                        existing.add(name)
-                                    } else {
-                                        payload.put("content", line)
-                                    }
-                                    Api.request("POST", "/api/profiles/import", payload, 60_000)
-                                    ok++
-                                } catch (e: Exception) {
-                                    if (firstErr == null) firstErr = friendlyError(e)
-                                }
-                            }
+                            val (ok, firstErr) = importLines(lines)
                             importing = false
                             showImport = false
                             importText = ""
@@ -736,13 +795,29 @@ fun ProfilesPage(state: AppState) {
                 Icon(Icons.Filled.Add, contentDescription = "导入订阅", tint = TealDark)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                enabled = !importing,
+                onClick = { importFromClipboard() },
+            ) {
+                Text(
+                    if (importing) "导入中…" else "从剪贴板导入",
+                    color = TealDark, maxLines = 1,
+                )
+            }
+            Text(
+                "自动识别订阅链接或 YAML 内容",
+                fontSize = 12.sp, color = TextSub, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
         when {
             profiles == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Teal)
             }
             profiles!!.isEmpty() -> WhiteCard {
-                Text("还没有订阅，点右上角 + 从链接导入。", color = TextSub)
+                Text("还没有订阅，点右上角 + 从链接导入，或从剪贴板导入。", color = TextSub)
             }
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(profiles!!) { p ->
@@ -875,6 +950,8 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     var cores by remember { mutableStateOf<List<CoreEntry>?>(null) }
     var currentCore by remember { mutableStateOf("") }
     var importingCore by remember { mutableStateOf(false) }
+    var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
+    var coreDeleteBusy by remember { mutableStateOf(false) }
 
     suspend fun loadCores() {
         try {
@@ -929,6 +1006,68 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                 importingCore = false
             }
         }
+    }
+
+    // 删除内核确认（仅非预置内核有入口；后端 DELETE /api/cores/{id}
+    // 对预置内核也会拒绝，删当前内核时自动切回预置并重启）
+    deletingCore?.let { c ->
+        AlertDialog(
+            onDismissRequest = { if (!coreDeleteBusy) deletingCore = null },
+            title = { Text("删除内核") },
+            text = {
+                Text(
+                    if (c.id == currentCore) {
+                        "确定删除当前内核「${c.name}」吗？删除后将切回预置内核并重启。"
+                    } else {
+                        "确定删除内核「${c.name}」吗？"
+                    },
+                    color = TextSub,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !coreDeleteBusy,
+                    onClick = {
+                        coreDeleteBusy = true
+                        scope.launch {
+                            try {
+                                val res = Api.request(
+                                    "DELETE", "/api/cores/" + Api.enc(c.id),
+                                )
+                                Toast.makeText(
+                                    context,
+                                    if (res.optBoolean("restarting")) {
+                                        "已删除内核，正在重启…"
+                                    } else {
+                                        "已删除内核"
+                                    },
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                deletingCore = null
+                                loadCores()
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context, friendlyError(e), Toast.LENGTH_LONG,
+                                ).show()
+                            } finally {
+                                coreDeleteBusy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (coreDeleteBusy) "删除中…" else "删除",
+                        color = Color(0xFFC62828),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !coreDeleteBusy,
+                    onClick = { deletingCore = null },
+                ) { Text("取消", color = TextSub) }
+            },
+        )
     }
 
     LazyColumn(
@@ -1005,6 +1144,20 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                                         tint = Teal,
                                         modifier = Modifier.size(18.dp),
                                     )
+                                }
+                                if (!c.preset) {
+                                    IconButton(
+                                        enabled = !coreDeleteBusy,
+                                        onClick = { deletingCore = c },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = "删除内核 ${c.name}",
+                                            tint = Color(0xFFC62828),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

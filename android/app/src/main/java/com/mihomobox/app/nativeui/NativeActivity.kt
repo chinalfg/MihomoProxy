@@ -70,6 +70,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 全局当前 palette，由 AppShell 根部从 ThemeStore 同步；颜色常量 getter 读它，
  *  Compose 读取 mutableState 会订阅，改主题各页立即重组生效。 */
@@ -154,9 +157,11 @@ class AppState {
     val running: Boolean get() = overview?.optBoolean("running") == true
     val mode: String
         get() = overview?.optJSONObject("configs")?.optString("mode", "rule") ?: "rule"
+    // 内核名以 overview.core.name 为准（后端 currentCoreInfo），
+    // overview 还没拉到时先显示「内核」，不再写死具体内核名
     val coreName: String
-        get() = overview?.optJSONObject("core")?.optString("name", "Dance RS")
-            ?.ifBlank { "Dance RS" } ?: "Dance RS"
+        get() = overview?.optJSONObject("core")?.optString("name", "")
+            ?.ifBlank { "内核" } ?: "内核"
     val version: String get() = overview?.optString("version", "") ?: ""
 
 }
@@ -439,6 +444,17 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     var tunStack by remember { mutableStateOf("gvisor") }
     var egress by remember { mutableStateOf<JSONObject?>(null) }
     var egressBusy by remember { mutableStateOf(false) }
+    var quota by remember { mutableStateOf<JSONObject?>(null) }
+    // 配额随当前配置走：active 变化（切订阅后回首页）重新拉 GET /api/quota；
+    // 拉不到保持 null，配额条维持占位
+    val activeProfile = state.overview?.optString("active", "") ?: ""
+    LaunchedEffect(activeProfile) {
+        try {
+            quota = Api.request("GET", "/api/quota")
+        } catch (e: Exception) {
+            // 保持占位，不弹错
+        }
+    }
     LaunchedEffect(Unit) {
         try {
             tunStack = Api.request("GET", "/api/tun-stack").optString("stack", "gvisor")
@@ -530,8 +546,24 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
+            // 内核名读 overview.core.name；版本串若已带内核名前缀
+            // （如 dance-rs 0.5.19 / Dance RS 0.5.19）去掉前缀防重复
+            val coreName = state.coreName
+            val versionLabel = state.version.trim().let { v ->
+                when {
+                    v.isBlank() -> ""
+                    v.startsWith(coreName, ignoreCase = true) &&
+                        v.length > coreName.length &&
+                        v[coreName.length] == ' ' ->
+                        v.drop(coreName.length).trim()
+                    v.startsWith("dance-rs ", ignoreCase = true) ->
+                        v.drop("dance-rs ".length).trim()
+                    else -> v
+                }
+            }
             Text(
-                " · Dance RS" + if (state.version.isNotBlank()) " " + state.version.removePrefix("dance-rs ").trim() else "",
+                " · $coreName" +
+                    if (versionLabel.isNotBlank()) " $versionLabel" else "",
                 color = TextSub,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -777,7 +809,17 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Text("›", color = TextSub, fontSize = 18.sp)
             }
             Spacer(Modifier.height(14.dp))
-            // 配额进度条（原版同款）：暂无配额数据，只画左端一小段占位
+            // 配额进度条：GET /api/quota 的 used/total 画进度、expire 显示到期；
+            // 无数据（available=false / total<=0 / 拉取失败）保持左端一小段占位
+            val quotaTotal = quota?.optDouble("total", 0.0) ?: 0.0
+            val quotaUsed = quota?.optDouble("used", 0.0) ?: 0.0
+            val quotaAvailable = quota?.optBoolean("available") == true &&
+                quotaTotal > 0
+            val quotaFraction = if (quotaAvailable) {
+                (quotaUsed / quotaTotal).toFloat().coerceIn(0f, 1f)
+            } else {
+                0.02f
+            }
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -787,11 +829,34 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth(0.02f)
+                        .fillMaxWidth(quotaFraction)
                         .height(5.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF37474F))
+                        .background(
+                            if (quotaAvailable) TealDark else Color(0xFF37474F),
+                        )
                 )
+            }
+            if (quotaAvailable) {
+                Spacer(Modifier.height(8.dp))
+                val expire = quota?.optLong("expire", 0L) ?: 0L
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "已用 ${fmtBytes(quotaUsed)} / ${fmtBytes(quotaTotal)}" +
+                            " · 剩余 ${fmtBytes((quotaTotal - quotaUsed).coerceAtLeast(0.0))}",
+                        fontSize = 12.sp, color = TextSub, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (expire > 0) {
+                        Text(
+                            " · 到期 " + SimpleDateFormat(
+                                "yyyy-MM-dd", Locale.CHINA,
+                            ).format(Date(expire * 1000)),
+                            fontSize = 12.sp, color = TextSub, maxLines = 1,
+                        )
+                    }
+                }
             }
         }
 

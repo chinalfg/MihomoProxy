@@ -56,37 +56,53 @@ func (s *appState) quotaPayload() map[string]any {
 		"source_url": sourceURL,
 		"updated_at": updatedAt,
 	}
+	// 所有分支统一输出 used/total/expire（首页配额条）+ remaining，
+	// upload/download 无数据时为 0，字段形状保持一致。
+	remaining := func(used, total int64) int64 {
+		if total-used < 0 {
+			return 0
+		}
+		return total - used
+	}
 	if manual != nil && int64Or(manual["total"], 0) > 0 {
 		used := int64Or(manual["used"], 0)
 		if used < 0 {
 			used = 0
 		}
+		total := int64Or(manual["total"], 0)
 		base["available"] = true
 		base["from"] = "manual"
+		base["upload"] = int64(0)
+		base["download"] = int64(0)
 		base["used"] = used
-		base["total"] = int64Or(manual["total"], 0)
+		base["total"] = total
+		base["remaining"] = remaining(used, total)
 		base["expire"] = int64Or(manual["expire"], 0)
 		return base
 	}
 	if sub != nil && int64Or(sub["total"], 0) > 0 {
 		up := int64Or(sub["upload"], 0)
 		down := int64Or(sub["download"], 0)
+		total := int64Or(sub["total"], 0)
 		base["available"] = true
 		base["from"] = "subscription"
 		base["upload"] = up
 		base["download"] = down
 		base["used"] = up + down
-		base["total"] = int64Or(sub["total"], 0)
+		base["total"] = total
+		base["remaining"] = remaining(up+down, total)
 		base["expire"] = int64Or(sub["expire"], 0)
 		return base
 	}
 	if prov := s.providerQuota(); prov != nil {
+		used := prov["upload"] + prov["download"]
 		base["available"] = true
 		base["from"] = "provider"
 		base["upload"] = prov["upload"]
 		base["download"] = prov["download"]
-		base["used"] = prov["upload"] + prov["download"]
+		base["used"] = used
 		base["total"] = prov["total"]
+		base["remaining"] = remaining(used, prov["total"])
 		base["expire"] = prov["expire"]
 		return base
 	}
@@ -96,6 +112,7 @@ func (s *appState) quotaPayload() map[string]any {
 	base["download"] = int64(0)
 	base["used"] = int64(0)
 	base["total"] = int64(0)
+	base["remaining"] = int64(0)
 	base["expire"] = int64(0)
 	return base
 }
@@ -210,10 +227,6 @@ func (s *appState) handleQuotaManual(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
-	if !s.isRunning() {
-		writeErr(w, 503, "内核未运行")
-		return
-	}
 	prefix := "/api/mihomo/"
 	suffix := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	target := fmt.Sprintf("http://%s:%d/%s", ctlHost, ctlPort, suffix)
@@ -221,54 +234,88 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 		target += "?" + r.URL.RawQuery
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	// PATCH /configs 的保存分支必须在 isRunning 检查之前：停机时也要能存
+	// cfg_overrides / mode（下次启动由 patchConfigWith 注入），只是不重启。
 	// The cmfa build tag puts mihomo's controller into embed mode, which
-	// rejects PATCH /configs with 405. Handle the mode switch ourselves so
-	// the UI's rule/global/direct toggle keeps working.
+	// rejects PATCH /configs with 405, so these keys are never forwarded.
 	if r.Method == http.MethodPatch && strings.Trim(strings.TrimSuffix(suffix, "/"), "/") == "configs" {
-		// 模式/参数变更后 overview 缓存失效，下轮轮询读新值
-		s.invalidateOvCache()
 		var payload map[string]any
-		if json.Unmarshal(body, &payload) == nil {
-			handled := false
-			for _, k := range []string{"allow-lan", "ipv6", "log-level", "mixed-port", "socks-port", "port"} {
-				if v, ok := payload[k]; ok {
-					s.mu.Lock()
-					if s.profileState == nil {
-						s.profileState = map[string]any{}
-					}
-					ov, _ := s.profileState["cfg_overrides"].(map[string]any)
-					if ov == nil {
-						ov = map[string]any{}
-					}
-					ov[k] = v
-					s.profileState["cfg_overrides"] = ov
-					s.saveState()
-					s.mu.Unlock()
-					handled = true
+		if json.Unmarshal(body, &payload) == nil && len(payload) > 0 {
+			cfgKeys := []string{"allow-lan", "ipv6", "log-level", "mixed-port", "socks-port", "port"}
+			_, hasMode := payload["mode"]
+			hasCfg := false
+			for _, k := range cfgKeys {
+				if _, ok := payload[k]; ok {
+					hasCfg = true
+					break
 				}
 			}
-			if handled {
-				s.triggerRestart()
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if raw, ok := payload["mode"].(string); ok && raw != "" {
-				mode := strings.ToLower(strings.TrimSpace(raw))
-				if mode != "rule" && mode != "global" && mode != "direct" {
-					writeErr(w, 400, "无效的代理模式: "+raw)
-					return
+			if hasCfg || hasMode {
+				// 先校验 mode 再落盘，避免一半保存一半报错。
+				mode := ""
+				modeSet := false
+				if hasMode && payload["mode"] != nil {
+					raw, ok := payload["mode"].(string)
+					if !ok || strings.TrimSpace(raw) == "" {
+						writeErr(w, 400, "无效的代理模式")
+						return
+					}
+					mode = strings.ToLower(strings.TrimSpace(raw))
+					if mode != "rule" && mode != "global" && mode != "direct" {
+						writeErr(w, 400, "无效的代理模式: "+raw)
+						return
+					}
+					modeSet = true
 				}
 				s.mu.Lock()
 				if s.profileState == nil {
 					s.profileState = map[string]any{}
 				}
-				s.profileState["mode"] = mode
+				if hasCfg {
+					ov, _ := s.profileState["cfg_overrides"].(map[string]any)
+					if ov == nil {
+						ov = map[string]any{}
+					}
+					for _, k := range cfgKeys {
+						if v, ok := payload[k]; ok {
+							if v == nil {
+								// null = 删存档键，恢复跟随配置文件
+								delete(ov, k)
+							} else {
+								ov[k] = v
+							}
+						}
+					}
+					s.profileState["cfg_overrides"] = ov
+				}
+				if hasMode {
+					if modeSet {
+						s.profileState["mode"] = mode
+					} else {
+						delete(s.profileState, "mode")
+					}
+				}
 				s.saveState()
 				s.mu.Unlock()
-				s.appendLog("info", "proxy mode changed to "+mode)
-				// fall through: forward the PATCH to the running core too
+				// 模式/参数变更后 overview 缓存失效，下轮轮询读新值
+				s.invalidateOvCache()
+				if modeSet {
+					s.appendLog("info", "proxy mode changed to "+mode)
+				}
+				if hasCfg {
+					// 运行中重启内核使参数生效；停机只存档，不重启。
+					// mode 不走这里：前端切模式时自行重启，存完直接 204，
+					// 不转发内核（embed 模式会 405，且与存档不一致）。
+					s.triggerRestart()
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
 			}
 		}
+	}
+	if !s.isRunning() {
+		writeErr(w, 503, "内核未运行")
+		return
 	}
 	req, err := http.NewRequest(r.Method, target, bytes.NewReader(body))
 	if err != nil {

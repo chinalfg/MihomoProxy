@@ -44,7 +44,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,12 +59,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -274,7 +271,7 @@ private fun toast(context: Context, msg: String, long: Boolean = false) {
     Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 }
 
-/** 子页骨架：顶部返回+标题，背景色/背景图/文本缩放跟随主题，内容纵向滚动。 */
+/** 子页骨架：顶部返回+标题，背景色/背景图跟随主题（文本缩放由全局 ThemedRoot 做），内容纵向滚动。 */
 @Composable
 private fun S2Page(
     title: String,
@@ -285,8 +282,7 @@ private fun S2Page(
     remember { ThemeStore.init(context) }
     val prefs by ThemeStore.state.collectAsState()
     val palette = rememberThemePalette()
-    val density = LocalDensity.current
-    val scale = ThemeStore.textScaleFactor(prefs)
+    // 文本缩放由全局 ThemedRoot 统一做，这里不再二次缩放。
     val bgBitmap = remember(prefs.bgPath, prefs.bgVersion) {
         val path = prefs.bgPath
         if (path == null) {
@@ -299,49 +295,45 @@ private fun S2Page(
             }
         }
     }
-    CompositionLocalProvider(
-        LocalDensity provides Density(density.density, density.fontScale * scale)
-    ) {
-        Box(Modifier.fillMaxSize().background(palette.bg)) {
-            if (bgBitmap != null) {
-                Image(
-                    bitmap = bgBitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+    Box(Modifier.fillMaxSize().background(palette.bg)) {
+        if (bgBitmap != null) {
+            Image(
+                bitmap = bgBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.25f)))
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "‹",
+                    fontSize = 30.sp,
+                    color = palette.text,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onBack() }
+                        .padding(horizontal = 8.dp),
                 )
-                Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.25f)))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    title,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "‹",
-                        fontSize = 30.sp,
-                        color = palette.text,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onBack() }
-                            .padding(horizontal = 8.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        title,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                content(palette)
-                Spacer(Modifier.height(8.dp))
-            }
+            content(palette)
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -451,6 +443,7 @@ private fun ValueRow(
     title: String,
     value: String,
     enabled: Boolean = true,
+    desc: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -466,13 +459,17 @@ private fun ValueRow(
             .padding(vertical = 10.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            color = p.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = p.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (desc != null) {
+                Text(desc, fontSize = 12.sp, color = p.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         Text(value, color = p.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (onClick != null) {
             Text(" ›", color = p.sub, maxLines = 1)
@@ -618,6 +615,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     var portDialog by remember { mutableStateOf<Pair<String, String>?>(null) } // key to 标题
     var showLogLevel by remember { mutableStateOf(false) }
     var showDelayDialog by remember { mutableStateOf(false) }
+    var showResetParams by remember { mutableStateOf(false) }
 
     // ---- 内存模式 / 配额
     var memMode by remember { mutableStateOf<String?>(null) }
@@ -626,7 +624,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     var quotaLoaded by remember { mutableStateOf(false) }
     var showQuotaDialog by remember { mutableStateOf(false) }
 
-    // ---- DNS / 嗅探（GET /api/kernel-settings 全量字段，保存时原样带回未改字段）
+    // ---- DNS / 嗅探（GET /api/kernel-settings；保存按 tab 只提交本页字段，后端合并保存）
     var ksBase by remember { mutableStateOf<JSONObject?>(null) }
     var ksError by remember { mutableStateOf<String?>(null) }
     var dnsEnable by remember { mutableStateOf(false) }
@@ -642,7 +640,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     var snOverride by remember { mutableStateOf(false) }
     var snTls by remember { mutableStateOf(false) }
     var snHttp by remember { mutableStateOf(false) }
-    var snQuic by remember { mutableStateOf(false) }
+    // 双标志：哪页保存过哪页为 true；旧后端只有 configured 时两页都按它回填。
+    var dnsConfigured by remember { mutableStateOf(false) }
+    var snifferConfigured by remember { mutableStateOf(false) }
 
     fun fillKernelFields(ks: JSONObject) {
         dnsEnable = ks.optBoolean("dns_enable")
@@ -671,7 +671,13 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         snOverride = ks.optBoolean("sniffer_override")
         snTls = ks.optBoolean("sniff_tls")
         snHttp = ks.optBoolean("sniff_http")
-        snQuic = ks.optBoolean("sniff_quic")
+        // QUIC 嗅探已下掉（Dance RS 不支持），不再读/写 sniff_quic。
+        dnsConfigured =
+            if (ks.has("dns_configured")) ks.optBoolean("dns_configured")
+            else ks.optBoolean("configured")
+        snifferConfigured =
+            if (ks.has("sniffer_configured")) ks.optBoolean("sniffer_configured")
+            else ks.optBoolean("configured")
     }
 
     suspend fun loadKernelSettings() {
@@ -739,14 +745,43 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         }
     }
 
-    fun saveKernelSettings() {
-        val base = ksBase ?: return
+    // 恢复默认：对 cfg_overrides 各键发 PATCH null，删掉覆盖、恢复跟随配置。
+    fun resetParamsOverrides() {
         if (busy != null) return
+        busy = "cfg-reset"
+        scope.launch {
+            try {
+                val payload = JSONObject()
+                listOf(
+                    "mixed-port", "socks-port", "port",
+                    "allow-lan", "ipv6", "log-level",
+                ).forEach { payload.put(it, JSONObject.NULL) }
+                Api.request("PATCH", "/api/mihomo/configs", payload)
+                toast(context, "已恢复默认，内核重启中")
+                delay(2500)
+                try {
+                    val ov = Api.request("GET", "/api/overview")
+                    state.overview = ov
+                    parseParams(ov)?.let { params = it }
+                } catch (e: Exception) {
+                    // 壳的轮询会补上
+                }
+            } catch (e: Exception) {
+                toast(context, friendlyError(e), long = true)
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    fun saveKernelSettings() {
+        if (ksBase == null || busy != null) return
         busy = "ks-save"
         scope.launch {
             try {
-                // 旧版 Object.assign({}, state.kernelSettings, {...})：未改字段原样带回。
-                val payload = JSONObject(base.toString())
+                // 按 tab 只提交本页字段 + 本页标志，后端合并保存，
+                // 不再整包提交覆盖另一页（另一页未保存的编辑也不会被带上）。
+                val payload = JSONObject()
                 if (tab == "dns") {
                     val policy = JSONObject()
                     policyText.lines().forEach { line ->
@@ -768,16 +803,25 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     payload.put("fake_ip_filter", lines(fakeFilter))
                     payload.put("respect_rules", respectRules)
                     payload.put("nameserver_policy", policy)
+                    payload.put("dns_configured", true)
                 } else {
                     payload.put("sniffer_enable", snEnable)
                     payload.put("sniffer_override", snOverride)
                     payload.put("sniff_tls", snTls)
                     payload.put("sniff_http", snHttp)
-                    payload.put("sniff_quic", snQuic)
+                    // 不提交 sniff_quic：QUIC 嗅探开关已下掉。
+                    payload.put("sniffer_configured", true)
                 }
-                payload.put("configured", true)
                 val res = Api.request("PUT", "/api/kernel-settings", payload)
-                ksBase = payload
+                // 本地合并已保存字段到 ksBase（不整页重读，避免冲掉另一页未保存的编辑）。
+                val merged = JSONObject((ksBase ?: JSONObject()).toString())
+                val keys = payload.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    merged.put(k, payload.opt(k))
+                }
+                ksBase = merged
+                if (tab == "dns") dnsConfigured = true else snifferConfigured = true
                 toast(context, if (res.optBoolean("restarted")) "已保存，内核重启中" else "已保存")
                 refreshOverviewDelayed()
             } catch (e: Exception) {
@@ -833,12 +877,17 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         ValueRow(p, "混合端口", ps.mixedPort?.toString() ?: "—", busy == null) {
                             portDialog = "mixed-port" to "混合端口"
                         }
-                        ValueRow(p, "SOCKS 端口", ps.socksPort?.toString() ?: "—", busy == null) {
-                            portDialog = "socks-port" to "SOCKS 端口"
-                        }
-                        ValueRow(p, "HTTP 端口", ps.httpPort?.toString() ?: "—", busy == null) {
-                            portDialog = "port" to "HTTP 端口"
-                        }
+                        // SOCKS/HTTP 由混合端口统一提供，不可单独改（只读展示）。
+                        ValueRow(
+                            p, "SOCKS 端口",
+                            ps.mixedPort?.toString() ?: "—",
+                            desc = "由混合端口提供，不可单独修改",
+                        )
+                        ValueRow(
+                            p, "HTTP 端口",
+                            ps.mixedPort?.toString() ?: "—",
+                            desc = "由混合端口提供，不可单独修改",
+                        )
                         SwitchRow(p, "允许局域网", ps.allowLan, busy == null) { on ->
                             patchConfig("allow-lan", on) {
                                 params = params?.copy(allowLan = on)
@@ -850,13 +899,29 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             }
                         }
                         ValueRow(p, "日志等级", ps.logLevel, busy == null) { showLogLevel = true }
-                        ValueRow(p, "TUN 模式", if (ps.tunEnable) "开启" else "关闭")
+                        // TUN 由系统 VPN 决定，此处只读、不可关。
+                        ValueRow(
+                            p, "TUN 模式",
+                            if (ps.tunEnable) "开启" else "关闭",
+                            desc = "由系统 VPN 决定，此处不可关闭",
+                        )
                         ValueRow(p, "延迟测试超时", "$delayTimeout ms", busy == null) {
                             showDelayDialog = true
                         }
                     }
                 }
-                NoteText(p, "点每行可修改，保存后自动重启内核。")
+                NoteText(p, "混合端口、开关、日志等级可修改，保存后自动重启内核。")
+                Row {
+                    TextButton(
+                        onClick = { showResetParams = true },
+                        enabled = busy == null,
+                    ) {
+                        Text(
+                            if (busy == "cfg-reset") "恢复中…" else "恢复默认（跟随配置）",
+                            color = p.primary,
+                        )
+                    }
+                }
 
                 SectionTitle(p, "TUN 栈")
                 S2Card(p) {
@@ -890,7 +955,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     Spacer(Modifier.height(10.dp))
                     NoteText(
                         p,
-                        "gVisor 兼容稳定；Mips 是内核默认的高性能栈，内存占用更低、吞吐更高。切换后会自动重启内核生效。",
+                        "Dance RS 固定 smoltcp，切换仅对 mihomo 内核生效。切换后会自动重启内核。",
                     )
                 }
 
@@ -1099,9 +1164,20 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         }
                     }
                     tab == "dns" -> {
-                        NoteText(p, "覆盖当前配置的 dns 段，保存后重启内核生效。")
+                        NoteText(
+                            p,
+                            "覆盖当前配置的 dns 段，保存后重启内核生效。" +
+                                if (dnsConfigured) "（已保存自定义）" else "（当前跟随配置）",
+                        )
                         S2Card(p) {
                             SwitchRow(p, "启用内置 DNS", dnsEnable) { dnsEnable = it }
+                            if (!dnsEnable) {
+                                Text(
+                                    "警告：关闭内置 DNS 后，TUN 模式下 DNS 可能不通（域名解析失败）。",
+                                    fontSize = 13.sp,
+                                    color = Color(0xFFE5484D),
+                                )
+                            }
                             Spacer(Modifier.height(8.dp))
                             Text("DNS 模式", fontSize = 13.sp, color = p.sub, maxLines = 1)
                             Spacer(Modifier.height(6.dp))
@@ -1152,7 +1228,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         }
                     }
                     else -> {
-                        NoteText(p, "对 IP 直连的连接嗅探域名，让规则和代理按域名生效。")
+                        NoteText(
+                            p,
+                            "对 IP 直连的连接嗅探域名，让规则和代理按域名生效。" +
+                                if (snifferConfigured) "（已保存自定义）" else "（当前跟随配置）",
+                        )
                         S2Card(p) {
                             SwitchRow(p, "启用域名嗅探", snEnable) { snEnable = it }
                             SwitchRow(p, "嗅探结果覆盖目标地址", snOverride) { snOverride = it }
@@ -1160,7 +1240,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             Text("嗅探协议", fontSize = 13.sp, color = p.sub, maxLines = 1)
                             SwitchRow(p, "TLS (443)", snTls) { snTls = it }
                             SwitchRow(p, "HTTP (80)", snHttp) { snHttp = it }
-                            SwitchRow(p, "QUIC (443)", snQuic) { snQuic = it }
                         }
                     }
                 }
@@ -1188,32 +1267,47 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     val portDlg = portDialog
     if (portDlg != null) {
         val (key, title) = portDlg
-        val current = when (key) {
-            "mixed-port" -> params?.mixedPort
-            "socks-port" -> params?.socksPort
-            else -> params?.httpPort
-        }
+        val current = params?.mixedPort
         InputDialog(
             p,
             title = title,
-            label = "新端口（0-65535，保存后重启内核）",
+            label = "新端口（1-65535，不能为 0，保存后重启内核）",
             initial = current?.toString() ?: "",
             onDismiss = { portDialog = null },
         ) { input ->
             portDialog = null
             val v = input.trim().toIntOrNull()
-            if (v == null || v < 0 || v > 65535) {
-                toast(context, "端口无效")
+            if (v == null || v < 1 || v > 65535) {
+                toast(context, "端口无效（不能为 0，需 1-65535）")
             } else {
                 patchConfig(key, v) {
-                    params = when (key) {
-                        "mixed-port" -> params?.copy(mixedPort = v)
-                        "socks-port" -> params?.copy(socksPort = v)
-                        else -> params?.copy(httpPort = v)
-                    }
+                    params = params?.copy(mixedPort = v)
                 }
             }
         }
+    }
+    if (showResetParams) {
+        AlertDialog(
+            onDismissRequest = { showResetParams = false },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text,
+            title = { Text("恢复默认") },
+            text = {
+                Text("清除混合端口、允许局域网、IPv6、日志等级等覆盖，恢复跟随配置，并重启内核？")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetParams = false
+                    resetParamsOverrides()
+                }) { Text("恢复默认", color = p.primary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetParams = false }) {
+                    Text("取消", color = p.sub)
+                }
+            },
+        )
     }
     if (showDelayDialog) {
         InputDialog(
@@ -1636,9 +1730,24 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
 }
 
 // ================================================================ 关于页
-// 旧版 renderAbout：版本取 overview.version，检查更新查 GitHub releases/latest。
+// 关于页：App 版本读 PackageManager 的真实 versionName，检查更新查 GitHub releases/latest 并比版本。
 
 private data class UpdateInfo(val tag: String, val apkUrl: String?)
+
+/** 比较版本号（忽略 v 前缀与 -后缀后的非数字段）：a>b 返回正数，相等 0，a<b 负数。 */
+private fun compareVersions(a: String, b: String): Int {
+    fun parts(v: String): List<Int> =
+        v.trim().removePrefix("v").removePrefix("V")
+            .split('.', '-', '_', '+')
+            .map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    val pa = parts(a)
+    val pb = parts(b)
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+        val d = (pa.getOrNull(i) ?: 0) - (pb.getOrNull(i) ?: 0)
+        if (d != 0) return d
+    }
+    return 0
+}
 
 /** 与旧版一致：GET GitHub 最新 Release，找 .apk 附件的下载地址。 */
 private suspend fun fetchLatestRelease(): UpdateInfo = withContext(Dispatchers.IO) {
@@ -1681,7 +1790,7 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
     var updateNote by remember { mutableStateOf<String?>(null) }
     var apkUrl by remember { mutableStateOf<String?>(null) }
 
-    // 旧版版本号取 overview.version；拿不到时用 PackageManager 的 versionName。
+    // App 版本读真实 versionName（overview.version 是内核版本，不用它冒充 App 版本）。
     val pkgVersion = remember {
         try {
             @Suppress("DEPRECATION")
@@ -1690,7 +1799,7 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
             ""
         }
     }
-    val version = state.version.ifBlank { pkgVersion }
+    val version = pkgVersion
 
     S2Page("关于", onBack) { p ->
         S2Card(p) {
@@ -1751,7 +1860,7 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "基于 alpha-smart 内核的多平台代理客户端，简单易用，开源无广告。",
+                    "基于 Dance RS 内核的代理客户端，简单易用，开源无广告。",
                     fontSize = 13.sp,
                     color = p.sub,
                     textAlign = TextAlign.Center,
@@ -1768,9 +1877,17 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
                     scope.launch {
                         try {
                             val info = fetchLatestRelease()
-                            apkUrl = info.apkUrl
-                            updateNote = "最新版 ${info.tag}" +
-                                if (info.apkUrl != null) "" else " · 无 APK 附件"
+                            if (pkgVersion.isNotBlank() && info.tag.isNotBlank() &&
+                                compareVersions(pkgVersion, info.tag) >= 0
+                            ) {
+                                apkUrl = null
+                                updateNote = "已是最新版（当前 $pkgVersion，最新 ${info.tag}）"
+                            } else {
+                                apkUrl = info.apkUrl
+                                updateNote = "发现新版 ${info.tag}" +
+                                    (if (pkgVersion.isNotBlank()) "（当前 $pkgVersion）" else "") +
+                                    (if (info.apkUrl != null) "" else " · 无 APK 附件")
+                            }
                         } catch (e: Exception) {
                             updateNote = e.message ?: "检查失败"
                         } finally {
@@ -1811,7 +1928,7 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
                 "1. 本软件按「现状」提供，不作任何明示或暗示的担保，包括但不限于适销性、特定用途适用性及不侵权担保。",
                 "2. 使用本软件所产生的全部风险由使用者自行承担。因使用或无法使用本软件导致的任何直接或间接损失（包括数据丢失、网络中断、账号或服务受限等），作者不承担责任。",
                 "3. 使用者应遵守所在国家和地区的法律法规，不得将本软件用于任何违法用途。因使用者行为产生的法律责任由使用者自行承担，与作者无关。",
-                "4. 本软件内置的第三方组件（mihomo 内核等）遵循其各自的开源许可证，相关权利归原作者所有。",
+                "4. 本软件内置的第三方组件（Dance RS 内核等）遵循其各自的开源许可证，相关权利归原作者所有。",
                 "5. 作者保留随时修改、更新或停止维护本软件的权利，恕不另行通知。继续使用即视为接受本声明。",
             )
             paragraphs.forEachIndexed { index, text ->

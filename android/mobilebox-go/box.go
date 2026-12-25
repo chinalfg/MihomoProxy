@@ -400,14 +400,40 @@ func patchConfig(raw []byte, fd int, stack string) ([]byte, error) {
 	return patchConfigWith(raw, fd, stack, patchOptions{})
 }
 
-// applyKernelSettings overlays the app-level DNS / sniffer settings on a config.
+// kernelGroupConfigured reports whether one kernel-settings group (DNS or
+// sniffer) was saved from the app. New saves carry dns_configured /
+// sniffer_configured separately (per-tab merge); old saves only have the
+// shared configured flag, which then applies to both groups. With no flag
+// at all, a present settings map counts as configured (legacy behaviour).
+func kernelGroupConfigured(ks map[string]any, key string) bool {
+	if len(ks) == 0 {
+		return false
+	}
+	if v, ok := ks[key].(bool); ok {
+		return v
+	}
+	if v, ok := ks["configured"].(bool); ok {
+		return v
+	}
+	return true
+}
+
+// applyKernelSettings overlays the app-level DNS / sniffer settings on a
+// config. DNS and sniffer apply independently: a group the user never saved
+// (per-tab) leaves the profile's own section untouched.
 func applyKernelSettings(doc map[string]any, ks map[string]any) {
 	if len(ks) == 0 {
 		return
 	}
-	if on, ok := ks["configured"].(bool); ok && !on {
-		return
+	if kernelGroupConfigured(ks, "dns_configured") {
+		applyKernelDNS(doc, ks)
 	}
+	if kernelGroupConfigured(ks, "sniffer_configured") {
+		applyKernelSniffer(doc, ks)
+	}
+}
+
+func applyKernelDNS(doc map[string]any, ks map[string]any) {
 	dns, _ := doc["dns"].(map[string]any)
 	if dns == nil {
 		dns = map[string]any{}
@@ -432,7 +458,7 @@ func applyKernelSettings(doc map[string]any, ks map[string]any) {
 		dns["fallback"] = v
 	}
 	if v, ok := ks["fake_ip_filter"]; ok {
-		dns["fake-ip-filter"] = v
+		dns["fake-ip-filter"] = stripFakeIPFilterPrefixes(v)
 	}
 	if v, ok := ks["respect_rules"].(bool); ok {
 		dns["respect-rules"] = v
@@ -445,30 +471,60 @@ func applyKernelSettings(doc map[string]any, ks map[string]any) {
 		}
 	}
 	doc["dns"] = dns
-	if on, ok := ks["sniffer_enable"].(bool); ok {
-		if !on {
-			doc["sniffer"] = map[string]any{"enable": false}
-			return
-		}
-		sniff := map[string]any{"enable": true}
-		if v, ok := ks["sniffer_override"].(bool); ok {
-			sniff["override-destination"] = v
-		}
-		ports := map[string]any{}
-		if v, _ := ks["sniff_tls"].(bool); v {
-			ports["TLS"] = []any{443}
-		}
-		if v, _ := ks["sniff_http"].(bool); v {
-			ports["HTTP"] = []any{80}
-		}
-		if v, _ := ks["sniff_quic"].(bool); v {
-			ports["QUIC"] = []any{443}
-		}
-		if len(ports) > 0 {
-			sniff["sniff"] = ports
-		}
-		doc["sniffer"] = sniff
+}
+
+// stripFakeIPFilterPrefixes removes the "+." / "*." wildcard prefixes users
+// copy from rules / nameserver-policy: fake-ip-filter entries are plain
+// domain suffixes, and the prefixed form never matches in the core.
+func stripFakeIPFilterPrefixes(v any) any {
+	arr, ok := v.([]any)
+	if !ok {
+		return v
 	}
+	out := make([]any, 0, len(arr))
+	for _, item := range arr {
+		str, ok := item.(string)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		str = strings.TrimSpace(str)
+		str = strings.TrimPrefix(str, "+.")
+		str = strings.TrimPrefix(str, "*.")
+		if str != "" {
+			out = append(out, str)
+		}
+	}
+	return out
+}
+
+func applyKernelSniffer(doc map[string]any, ks map[string]any) {
+	on, ok := ks["sniffer_enable"].(bool)
+	if !ok {
+		return
+	}
+	if !on {
+		doc["sniffer"] = map[string]any{"enable": false}
+		return
+	}
+	sniff := map[string]any{"enable": true}
+	if v, ok := ks["sniffer_override"].(bool); ok {
+		sniff["override-destination"] = v
+	}
+	ports := map[string]any{}
+	if v, _ := ks["sniff_tls"].(bool); v {
+		ports["TLS"] = []any{443}
+	}
+	if v, _ := ks["sniff_http"].(bool); v {
+		ports["HTTP"] = []any{80}
+	}
+	if v, _ := ks["sniff_quic"].(bool); v {
+		ports["QUIC"] = []any{443}
+	}
+	// 始终写 sniff（全关时为空 map）：缺省 sniff 时内核可能按默认协议
+	// 嗅探，配置里的旧 sniff 也可能复活，开关就成了假开关。
+	sniff["sniff"] = ports
+	doc["sniffer"] = sniff
 }
 
 // patchConfigWith is patchConfig plus optional controller/mode fields used
@@ -513,6 +569,11 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 		doc[k] = v
 	}
 	applyKernelSettings(doc, opts.kernel)
+	if on, _ := doc["allow-lan"].(bool); on {
+		// allow-lan 开了但 bind-address 仍是 127.0.0.1 时局域网连不进来，
+		// 开关就是假的；强制绑所有地址。
+		doc["bind-address"] = "*"
+	}
 	if opts.controller != "" {
 		doc["external-controller"] = opts.controller
 	}

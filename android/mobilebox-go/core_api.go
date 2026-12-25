@@ -70,6 +70,9 @@ func (s *appState) lastFDNumber() int {
 }
 
 func (s *appState) triggerRestart() bool {
+	// 统一失效 overview 缓存：所有调用方（参数/DNS/嗅探/Host/TUN 栈/配置
+	// 切换等）重启后下轮轮询都读新值，不必各自记得 invalidate。
+	s.invalidateOvCache()
 	if !s.isRunning() {
 		return false
 	}
@@ -241,6 +244,16 @@ func (s *appState) overview() map[string]any {
 	for _, key := range keys {
 		if v, ok := configs[key]; ok {
 			outConfigs[key] = v
+		}
+	}
+	if !running {
+		// 停机时内核接口读不到（或只有旧缓存），回显存档值：cfg_overrides
+		// 与保存的 mode 覆盖到 configs 输出，设置页停机也能看到已存参数。
+		for k, v := range s.cfgOverrides() {
+			outConfigs[k] = v
+		}
+		if mode := s.savedMode(); mode != "" {
+			outConfigs["mode"] = mode
 		}
 	}
 	return map[string]any{

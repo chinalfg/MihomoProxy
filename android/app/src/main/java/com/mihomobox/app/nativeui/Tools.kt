@@ -62,8 +62,10 @@ import java.util.Locale
  * 旧版「自定义 Host / 活跃连接 / 日志」三个功能的原生页面。
  * 接口与字段照抄旧版 web/app.js：
  * - Host：GET/PUT /api/host-override，字段 host / enabled / sync_sni
- * - 连接：GET /api/mihomo/connections，DELETE /api/mihomo/connections/{id}
- * - 日志：GET /api/logs?after={lastId}，字段 id / time / level / msg
+ * - 连接：GET /api/mihomo/connections，DELETE /api/mihomo/connections/{id}，
+ *   关闭全部 DELETE /api/mihomo/connections（内核不支持时逐条删兜底）
+ * - 日志：GET /api/logs?after={lastId}，字段 id / time / level / msg，
+ *   级别过滤在本地做
  */
 
 // ---------------------------------------------------------------- 通用小组件
@@ -476,6 +478,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
     var showAll by remember { mutableStateOf(false) }
     var expandedId by remember { mutableStateOf<String?>(null) }
     var closingId by remember { mutableStateOf<String?>(null) }
+    var closingAll by remember { mutableStateOf(false) }
     var loadedAtMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
     suspend fun load(silent: Boolean) {
@@ -564,6 +567,47 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
         }
     }
 
+    fun closeAllConns() {
+        val targets = conns ?: emptyList()
+        if (closingAll || closingId != null || targets.isEmpty()) return
+        closingAll = true
+        scope.launch {
+            try {
+                try {
+                    // mihomo 控制接口：DELETE /connections 关闭全部，
+                    // 经后端 /api/mihomo/* 代理转发（方法原样透传）
+                    Api.request("DELETE", "/api/mihomo/connections")
+                } catch (e: Exception) {
+                    // 个别内核不支持批量关闭时，退回逐条 DELETE /{id}
+                    var failed = 0
+                    for (c in targets) {
+                        if (c.id.isBlank()) continue
+                        try {
+                            Api.request(
+                                "DELETE", "/api/mihomo/connections/" + Api.enc(c.id),
+                            )
+                        } catch (err: Exception) {
+                            failed++
+                        }
+                    }
+                    if (failed > 0) {
+                        throw Api.ApiException(
+                            "关闭全部失败：$failed 个连接未能关闭（${friendlyError(e)}）",
+                        )
+                    }
+                }
+                Toast.makeText(context, "已关闭全部连接", Toast.LENGTH_SHORT).show()
+                expandedId = null
+                load(silent = true)
+            } catch (e: Exception) {
+                Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
+                load(silent = true)
+            } finally {
+                closingAll = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { load(silent = false) }
     // 自动轮询 4 秒一次（降 CPU）；离开页面或关掉开关即停
     LaunchedEffect(auto) {
@@ -585,6 +629,15 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         ToolTopBar("活跃连接", onBack) {
+            TextButton(
+                enabled = list.isNotEmpty() && !closingAll && closingId == null,
+                onClick = { closeAllConns() },
+            ) {
+                Text(
+                    if (closingAll) "关闭中…" else "关闭全部连接",
+                    color = Color(0xFFC62828), maxLines = 1,
+                )
+            }
             TextButton(
                 enabled = !refreshing,
                 onClick = { scope.launch { load(silent = false) } },
@@ -782,7 +835,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                                     Text("复制链接", color = TealDark, maxLines = 1)
                                 }
                                 TextButton(
-                                    enabled = closingId == null,
+                                    enabled = closingId == null && !closingAll,
                                     onClick = { closeConn(c) },
                                 ) {
                                     Text(
@@ -824,6 +877,8 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 级别本地过滤：all / info / warning / error，不重新请求后端
+    var levelFilter by remember { mutableStateOf("all") }
     // 增量游标：清空视图时保留，只显示之后的新日志
     var lastId by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
@@ -844,10 +899,11 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
                         LogItem(
                             id = l.optLong("id", 0L),
                             time = l.optString("time", ""),
-                            level = if (lv in setOf("debug", "info", "warning", "error")) {
-                                lv
-                            } else {
-                                "info"
+                            // 后端同时有 warn / warning 两种写法，统一成 warning
+                            level = when (lv) {
+                                "warn" -> "warning"
+                                "debug", "info", "warning", "error" -> lv
+                                else -> "info"
                             },
                             msg = l.optString("msg", ""),
                         )
@@ -889,9 +945,14 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
             load(append = true, silent = true)
         }
     }
+    val filteredLogs = if (levelFilter == "all") {
+        logs
+    } else {
+        logs.filter { it.level == levelFilter }
+    }
     // 新日志进来自动滚到底（旧版 renderLogs 同行为），暂停时不打扰查看
-    val shownCount = minOf(logs.size, 300)
-    LaunchedEffect(shownCount, paused) {
+    val shownCount = minOf(filteredLogs.size, 300)
+    LaunchedEffect(shownCount, paused, levelFilter) {
         if (!paused && shownCount > 0) {
             listState.animateScrollToItem(shownCount - 1)
         }
@@ -954,6 +1015,27 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
             }
         }
 
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                "all" to "全部",
+                "info" to "info",
+                "warning" to "warning",
+                "error" to "error",
+            ).forEach { (key, label) ->
+                ToolChip(label, levelFilter == key) { levelFilter = key }
+            }
+            if (levelFilter != "all") {
+                Text(
+                    "${filteredLogs.size} 条",
+                    fontSize = 12.sp, color = TextSub, maxLines = 1,
+                )
+            }
+        }
+
         if (error != null && logs.isNotEmpty()) {
             Text(
                 "刷新失败：$error",
@@ -976,14 +1058,18 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
                 !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Teal)
                 }
-                logs.isEmpty() -> Box(
+                filteredLogs.isEmpty() -> Box(
                     Modifier
                         .fillMaxSize()
                         .padding(18.dp),
                     contentAlignment = Alignment.TopStart,
                 ) {
                     Text(
-                        if (error != null) "日志读取失败：$error" else "暂无日志",
+                        when {
+                            error != null && logs.isEmpty() -> "日志读取失败：$error"
+                            levelFilter != "all" -> "暂无 $levelFilter 级别日志"
+                            else -> "暂无日志"
+                        },
                         color = TextSub,
                     )
                 }
@@ -993,8 +1079,8 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
                         .fillMaxSize()
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
-                    // 旧版列表最多展示最近 300 条
-                    items(logs.takeLast(300)) { l ->
+                    // 旧版列表最多展示最近 300 条（过滤后）
+                    items(filteredLogs.takeLast(300)) { l ->
                         val levelColor = when (l.level) {
                             "error" -> Color(0xFFC62828)
                             "warning" -> Color(0xFFB8860B)

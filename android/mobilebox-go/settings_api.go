@@ -3,7 +3,10 @@ package mobilebox
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // handleTunStack serves GET/PUT /api/tun-stack so the web UI can pick the TUN
@@ -87,25 +90,40 @@ func (s *appState) handleHostOverride(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Kernel-settings fields split by UI tab: a save merges only the submitted
+// fields, and each group gets its own configured flag so saving the DNS tab
+// never clobbers (or silently activates) the sniffer tab and vice versa.
+var kernelDNSFields = []string{
+	"dns_enable", "dns_mode", "fake_ip_range", "fake_ip_range6",
+	"nameserver", "fallback", "fake_ip_filter", "respect_rules",
+	"nameserver_policy",
+}
+
+var kernelSnifferFields = []string{
+	"sniffer_enable", "sniffer_override",
+	"sniff_http", "sniff_tls", "sniff_quic",
+}
 
 // defaultKernelSettings is returned before the user has saved anything.
 func defaultKernelSettings() map[string]any {
 	return map[string]any{
-		"configured":        false,
-		"dns_enable":        true,
-		"dns_mode":          "fake-ip",
-		"fake_ip_range":     "198.18.0.1/16",
-		"fake_ip_range6":    "fc00::1/18",
-		"nameserver":        []any{"223.5.5.5", "119.29.29.29"},
-		"fallback":          []any{"8.8.8.8", "1.1.1.1"},
-		"fake_ip_filter":    []any{},
-		"respect_rules":     false,
-		"nameserver_policy": map[string]any{},
-		"sniffer_enable":    false,
-		"sniffer_override":  false,
-		"sniff_http":        true,
-		"sniff_tls":         true,
-		"sniff_quic":        false,
+		"configured":         false,
+		"dns_configured":     false,
+		"sniffer_configured": false,
+		"dns_enable":         true,
+		"dns_mode":           "fake-ip",
+		"fake_ip_range":      "198.18.0.1/16",
+		"fake_ip_range6":     "fc00::1/18",
+		"nameserver":         []any{"223.5.5.5", "119.29.29.29"},
+		"fallback":           []any{"8.8.8.8", "1.1.1.1"},
+		"fake_ip_filter":     []any{},
+		"respect_rules":      false,
+		"nameserver_policy":  map[string]any{},
+		"sniffer_enable":     false,
+		"sniffer_override":   false,
+		"sniff_http":         true,
+		"sniff_tls":          true,
+		"sniff_quic":         false,
 	}
 }
 
@@ -116,19 +134,16 @@ func (s *appState) kernelSettings() map[string]any {
 	return m
 }
 
-// handleKernelSettings serves GET/PUT /api/kernel-settings: app-level DNS and
-// sniffer overrides applied on top of the active profile at core start.
+// handleKernelSettings serves GET/PUT/POST /api/kernel-settings: app-level
+// DNS and sniffer overrides applied on top of the active profile at core
+// start. Saves merge per tab: only submitted fields are written, and
+// dns_configured / sniffer_configured track each group separately (the
+// legacy shared "configured" flag is still read and echoed for compat).
 func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		out := defaultKernelSettings()
-		if saved := s.kernelSettings(); saved != nil {
-			for k, v := range saved {
-				out[k] = v
-			}
-		}
-		writeJSON(w, 200, out)
-	case http.MethodPut:
+		writeJSON(w, 200, s.kernelSettingsView())
+	case http.MethodPut, http.MethodPost:
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
@@ -148,21 +163,56 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
 			return
 		}
-		body["configured"] = true
-		// 规范化 URL / 域名策略等字段，避免前端传空值破坏配置。
+		// 规范化提交的列表字段，避免前端传空值破坏配置。dns_mode 只在
+		// 提交了才规范化，没提交的 tab 不动。
 		for _, key := range []string{"nameserver", "fallback", "fake_ip_filter"} {
 			if v, ok := body[key]; ok {
 				body[key] = cleanStringList(v)
 			}
 		}
-		if mode, _ := body["dns_mode"].(string); mode != "fake-ip" && mode != "redir-host" {
-			body["dns_mode"] = "fake-ip"
+		if _, ok := body["dns_mode"]; ok {
+			if mode, _ := body["dns_mode"].(string); mode != "fake-ip" && mode != "redir-host" {
+				body["dns_mode"] = "fake-ip"
+			}
 		}
+		hasDNS := hasAnyField(body, kernelDNSFields)
+		hasSniffer := hasAnyField(body, kernelSnifferFields)
 		s.mu.Lock()
 		if s.profileState == nil {
 			s.profileState = map[string]any{}
 		}
-		s.profileState["kernel_settings"] = body
+		merged := map[string]any{}
+		if saved, _ := s.profileState["kernel_settings"].(map[string]any); saved != nil {
+			for k, v := range saved {
+				merged[k] = v
+			}
+		}
+		dnsConfigured := kernelGroupConfigured(merged, "dns_configured")
+		snifferConfigured := kernelGroupConfigured(merged, "sniffer_configured")
+		// 只合并提交的字段；reset/configured/分组标志不作为数据字段写入，
+		// 标志由下面按提交的分组重算。
+		for k, v := range body {
+			switch k {
+			case "reset", "configured", "dns_configured", "sniffer_configured":
+				continue
+			}
+			merged[k] = v
+		}
+		if hasDNS {
+			dnsConfigured = true
+		} else if v, ok := body["dns_configured"].(bool); ok && !v {
+			// 显式 dns_configured:false 且没提交 DNS 字段 = 该组恢复跟随配置
+			dnsConfigured = false
+		}
+		if hasSniffer {
+			snifferConfigured = true
+		} else if v, ok := body["sniffer_configured"].(bool); ok && !v {
+			snifferConfigured = false
+		}
+		merged["dns_configured"] = dnsConfigured
+		merged["sniffer_configured"] = snifferConfigured
+		merged["configured"] = dnsConfigured || snifferConfigured
+		s.profileState["kernel_settings"] = merged
 		s.saveState()
 		s.mu.Unlock()
 		restarted := s.triggerRestart()
@@ -170,6 +220,135 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
 	default:
 		writeErr(w, 405, "Method Not Allowed")
+	}
+}
+
+func hasAnyField(body map[string]any, fields []string) bool {
+	for _, f := range fields {
+		if _, ok := body[f]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// kernelSettingsView builds the GET response: defaults, backfilled from the
+// active profile's real dns/sniffer sections for groups the user has not
+// configured, overlaid with the saved values for configured groups.
+func (s *appState) kernelSettingsView() map[string]any {
+	out := defaultKernelSettings()
+	saved := s.kernelSettings()
+	dnsConfigured := kernelGroupConfigured(saved, "dns_configured")
+	snifferConfigured := kernelGroupConfigured(saved, "sniffer_configured")
+	if !dnsConfigured || !snifferConfigured {
+		s.backfillKernelSettings(out, !dnsConfigured, !snifferConfigured)
+	}
+	if saved != nil {
+		for k, v := range saved {
+			// 未配置分组的残留存档字段不覆盖 active 回填值。
+			if !dnsConfigured && hasAnyField(map[string]any{k: v}, kernelDNSFields) {
+				continue
+			}
+			if !snifferConfigured && hasAnyField(map[string]any{k: v}, kernelSnifferFields) {
+				continue
+			}
+			out[k] = v
+		}
+	}
+	out["dns_configured"] = dnsConfigured
+	out["sniffer_configured"] = snifferConfigured
+	out["configured"] = dnsConfigured || snifferConfigured
+	return out
+}
+
+// backfillKernelSettings fills out's DNS and/or sniffer fields from
+// active.yaml so an unconfigured tab shows what the profile actually runs.
+// Any read/parse failure leaves the defaults in place.
+func (s *appState) backfillKernelSettings(out map[string]any, dnsGroup, snifferGroup bool) {
+	if s.activePath == "" {
+		return
+	}
+	raw, err := os.ReadFile(s.activePath)
+	if err != nil {
+		return
+	}
+	var doc map[string]any
+	if yaml.Unmarshal(raw, &doc) != nil || doc == nil {
+		return
+	}
+	if dnsGroup {
+		if dns, ok := doc["dns"].(map[string]any); ok {
+			if v, ok := dns["enable"].(bool); ok {
+				out["dns_enable"] = v
+			}
+			if mode, ok := dns["enhanced-mode"].(string); ok && mode != "" {
+				out["dns_mode"] = mode
+			} else if v, ok := dns["fake-ip"].(bool); ok && v {
+				out["dns_mode"] = "fake-ip"
+			}
+			if v, ok := dns["fake-ip-range"].(string); ok && v != "" {
+				out["fake_ip_range"] = v
+			}
+			if v, ok := dns["fake-ip-range6"].(string); ok && v != "" {
+				out["fake_ip_range6"] = v
+			}
+			if v, ok := dns["nameserver"]; ok {
+				out["nameserver"] = toStringList(v)
+			}
+			if v, ok := dns["fallback"]; ok {
+				out["fallback"] = toStringList(v)
+			}
+			if v, ok := dns["fake-ip-filter"]; ok {
+				out["fake_ip_filter"] = toStringList(v)
+			}
+			if v, ok := dns["respect-rules"].(bool); ok {
+				out["respect_rules"] = v
+			}
+			if policy, ok := dns["nameserver-policy"].(map[string]any); ok {
+				normalized := map[string]any{}
+				for k, v := range policy {
+					normalized[k] = toStringList(v)
+				}
+				out["nameserver_policy"] = normalized
+			}
+		}
+	}
+	if snifferGroup {
+		if sniffer, ok := doc["sniffer"].(map[string]any); ok {
+			if v, ok := sniffer["enable"].(bool); ok {
+				out["sniffer_enable"] = v
+			}
+			if v, ok := sniffer["override-destination"].(bool); ok {
+				out["sniffer_override"] = v
+			}
+			if sniff, ok := sniffer["sniff"].(map[string]any); ok {
+				// sniff 段存在就按实际协议回填，没写的协议就是关。
+				_, out["sniff_tls"] = sniff["TLS"]
+				_, out["sniff_http"] = sniff["HTTP"]
+				_, out["sniff_quic"] = sniff["QUIC"]
+			} else {
+				// 有 sniffer 段但没 sniff 段：没有协议在嗅探，
+				// 不能用默认的 TLS/HTTP 开来冒充实际值。
+				out["sniff_tls"] = false
+				out["sniff_http"] = false
+				out["sniff_quic"] = false
+			}
+		}
+	}
+}
+
+// toStringList normalizes a YAML scalar-or-list value to []any of strings.
+func toStringList(v any) []any {
+	switch t := v.(type) {
+	case []any:
+		return cleanStringList(t)
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return []any{}
+		}
+		return []any{strings.TrimSpace(t)}
+	default:
+		return []any{}
 	}
 }
 
