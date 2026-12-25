@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,10 +21,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.mihomobox.app.OverlayBridge
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -92,7 +97,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var ucOnlineOpen by remember { mutableStateOf(false) }
     var ucCredOpen by remember { mutableStateOf(false) }
     var tcCredOpen by remember { mutableStateOf(false) }
-    var overlayOpen by remember { mutableStateOf(true) }
+    var overlayOpen by remember { mutableStateOf(false) }
     var showUcReset by remember { mutableStateOf(false) }
 
     // 联通在线获取 Cookie 表单
@@ -773,266 +778,287 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             }
         }
 
-        // 流量悬浮窗（联通+电信）：旧版为 ⚙ 悬浮按钮打开的弹窗，
-        // 原生版改为页面底部可折叠卡片，字段与启停流程照旧版。
-        val ovEnabled = overlay?.optBoolean("enabled") == true
-        val ovShow = ovEnabled || overlayRunning
-        WhiteCard {
-            CollapseHeader(
-                title = "流量悬浮窗（联通+电信）",
-                pillText = if (ovShow) "运行中" else "未启动",
-                pillGreen = ovShow,
-                open = overlayOpen,
-                onToggle = { overlayOpen = !overlayOpen },
-            )
-            if (overlayOpen) {
-                Spacer(Modifier.height(12.dp))
-                if (!overlayPerm) {
-                    ErrorBox(
-                        "悬浮窗权限未授予，点击「启动」后将引导你到系统设置开启" +
-                            "「显示在其他应用上层」。"
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TrafficField(
-                        label = "字体大小（sp）",
-                        value = ovFont,
-                        onValueChange = { ovFont = it },
-                        placeholder = "8",
-                        decimal = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TrafficField(
-                        label = "统一边距（dp）",
-                        value = ovPad,
-                        onValueChange = { ovPad = it },
-                        placeholder = "5",
-                        decimal = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TrafficField(
-                        label = "边角弧度（dp）",
-                        value = ovRadius,
-                        onValueChange = { ovRadius = it },
-                        placeholder = "5",
-                        decimal = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TrafficField(
-                        label = "查询间隔（分钟）",
-                        value = ovInterval,
-                        onValueChange = { ovInterval = it },
-                        placeholder = "5",
-                        numeric = true,
-                        maxLength = 4,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ColorField(
-                        label = "背景颜色",
-                        value = ovBg,
-                        onValueChange = { ovBg = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    ColorField(
-                        label = "字体颜色",
-                        value = ovFg,
-                        onValueChange = { ovFg = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                TrafficField(
-                    label = "显示内容模板",
-                    value = ovTemplate,
-                    onValueChange = { ovTemplate = it },
-                    placeholder = "时: t2\\n剩: g1\\n耗: c\\n免: f",
-                    minLines = 3,
-                )
-                Spacer(Modifier.height(8.dp))
-                Note(
-                    "占位符：t1 日期 t2 时间 g1 通用剩余 g2 通用总量 c 通用已用 f 定向已用 " +
-                        "f2 定向总量 m 余额 p 套餐名；电信：d1 通用剩余 d2 通用总量 dc 通用已用 " +
-                        "df 定向已用 df2 定向总量 dm 余额；\\n 换行。"
-                )
-                Spacer(Modifier.height(12.dp))
-                Text("悬浮窗预览", fontSize = 13.sp, color = TextSub)
-                Spacer(Modifier.height(6.dp))
-                if (overlayPreview.isNotBlank()) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(parseHexColor(ovBg) ?: Color(0xFF0B1B3A))
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            overlayPreview.replace("\\n", "\n"),
-                            color = parseHexColor(ovFg) ?: Color(0xFF35D07F),
-                            fontSize = (ovFont.toFloatOrNull() ?: 8f)
-                                .coerceIn(10f, 24f).sp,
-                        )
-                    }
-                } else {
-                    Note("暂无预览，点「立即查询」刷新。")
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GhostAction(
-                        text = if (busy == "ovSave") "保存中…" else "保存",
-                        enabled = busy == null,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            launchBusy("ovSave") {
-                                try {
-                                    saveOverlay()
-                                    toast("悬浮窗设置已保存")
-                                } catch (e: Exception) {
-                                    toast(friendlyError(e), long = true)
-                                }
-                            }
-                        },
-                    )
-                    PrimaryAction(
-                        text = when {
-                            busy == "ovToggle" && ovShow -> "停止中…"
-                            busy == "ovToggle" -> "启动中…"
-                            ovShow -> "停止"
-                            else -> "启动"
-                        },
-                        enabled = busy == null,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            launchBusy("ovToggle") {
-                                try {
-                                    val bridge = OverlayBridge(context)
-                                    if (bridge.running()) {
-                                        try {
-                                            bridge.stop()
-                                        } catch (e: Exception) {
-                                            // 照旧版：停止失败忽略，继续同步后端开关
-                                        }
-                                        try {
-                                            overlay = Api.request(
-                                                "POST", "/api/unicom/overlay/toggle",
-                                                JSONObject().put("enabled", false),
-                                            )
-                                        } catch (e: Exception) {
-                                            // 照旧版：开关同步失败忽略
-                                        }
-                                        loadOverlay(syncForm = false)
-                                        refreshBridge()
-                                        toast("悬浮窗已停止")
-                                    } else {
-                                        saveOverlay()
-                                        if (!bridge.hasPermission()) {
-                                            bridge.openPermission()
-                                            refreshBridge()
-                                            toast(
-                                                "请先在系统设置中开启「显示在其他应用上层」，" +
-                                                    "再回来点启动",
-                                                long = true,
-                                            )
-                                            return@launchBusy
-                                        }
-                                        try {
-                                            overlay = Api.request(
-                                                "POST", "/api/unicom/overlay/toggle",
-                                                JSONObject().put("enabled", true),
-                                            )
-                                        } catch (e: Exception) {
-                                            // 照旧版：开关同步失败忽略
-                                        }
-                                        val ok = try {
-                                            bridge.start()
-                                        } catch (e: Exception) {
-                                            false
-                                        }
-                                        loadOverlay(syncForm = false)
-                                        refreshBridge()
-                                        toast(
-                                            if (ok) {
-                                                "悬浮窗已启动，拖动可移动位置"
-                                            } else {
-                                                "悬浮窗服务启动失败，请检查悬浮窗权限"
-                                            },
-                                            long = !ok,
-                                        )
-                                    }
-                                } catch (e: Exception) {
-                                    toast(friendlyError(e), long = true)
-                                }
-                            }
-                        },
-                    )
-                    GhostAction(
-                        text = if (busy == "ovQuery") "查询中…" else "立即查询",
-                        enabled = busy == null,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            launchBusy("ovQuery") {
-                                try {
-                                    // 与悬浮窗服务同款请求：force 立即向运营商查询并返回渲染文本
-                                    val r = Api.request(
-                                        "POST", "/api/unicom/overlay/query",
-                                        JSONObject().put("force", true),
-                                        60_000,
-                                    )
-                                    overlay = r
-                                    overlayPreview = r.optString("text", "")
-                                    refreshBridge()
-                                    toast("悬浮窗内容已刷新")
-                                    // 查询已刷新后端数据，静默同步页面展示
-                                    try {
-                                        unicom = Api.request("GET", "/api/unicom")
-                                    } catch (e: Exception) {
-                                        // 保持上次数据
-                                    }
-                                    if (telecom != null) {
-                                        try {
-                                            telecom = Api.request("GET", "/api/telecom")
-                                        } catch (e: Exception) {
-                                            // 保持上次数据
-                                        }
-                                    }
-                                } catch (e: Exception) {
-                                    toast(friendlyError(e), long = true)
-                                }
-                            }
-                        },
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Note(
-                    "启动后可在任何界面显示一个可拖动的悬浮窗，实时显示套餐流量；" +
-                        "点击悬浮窗回到 Mihomo Proxy。查询仍走本机 Go 后端，不会额外上传凭据。"
-                )
-            }
-        }
         Spacer(Modifier.height(16.dp))
     }
-    // 悬浮按键（旧版同款 ⚙）：点按展开悬浮窗卡片并滚到底部
+    // 悬浮按键（旧版同款蓝色圆形齿轮）：点按打开悬浮窗设置弹窗
     Box(
         Modifier
             .align(Alignment.BottomEnd)
             .padding(end = 18.dp, bottom = 22.dp)
             .size(54.dp)
             .clip(CircleShape)
-            .background(Teal)
-            .clickable {
-                overlayOpen = true
-                scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
-            },
+            .background(Color(0xFF3D6E9E))
+            .clickable { overlayOpen = true },
         contentAlignment = Alignment.Center,
     ) {
-        Text("⚙", color = Color.White, fontSize = 24.sp)
+        Icon(Icons.Filled.Settings, contentDescription = "流量悬浮窗", tint = Color.White, modifier = Modifier.size(28.dp))
     }
+    }
+    // 流量悬浮窗设置弹窗（旧版同款）：⚙ 悬浮按键点开，关闭不影响已启动的悬浮窗
+    if (overlayOpen) {
+        val ovEnabled = overlay?.optBoolean("enabled") == true
+        val ovShow = ovEnabled || overlayRunning
+        Dialog(onDismissRequest = { overlayOpen = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(CardColor)
+                    .padding(18.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "流量悬浮窗",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMain,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Pill(if (ovShow) "运行中" else "未启动", ovShow)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "✕",
+                        color = TextSub,
+                        fontSize = 18.sp,
+                        modifier = Modifier.clickable { overlayOpen = false },
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+            Spacer(Modifier.height(12.dp))
+            if (!overlayPerm) {
+                ErrorBox(
+                    "悬浮窗权限未授予，点击「启动」后将引导你到系统设置开启" +
+                        "「显示在其他应用上层」。"
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TrafficField(
+                    label = "字体大小（sp）",
+                    value = ovFont,
+                    onValueChange = { ovFont = it },
+                    placeholder = "8",
+                    decimal = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TrafficField(
+                    label = "统一边距（dp）",
+                    value = ovPad,
+                    onValueChange = { ovPad = it },
+                    placeholder = "5",
+                    decimal = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TrafficField(
+                    label = "边角弧度（dp）",
+                    value = ovRadius,
+                    onValueChange = { ovRadius = it },
+                    placeholder = "5",
+                    decimal = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TrafficField(
+                    label = "查询间隔（分钟）",
+                    value = ovInterval,
+                    onValueChange = { ovInterval = it },
+                    placeholder = "5",
+                    numeric = true,
+                    maxLength = 4,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ColorField(
+                    label = "背景颜色",
+                    value = ovBg,
+                    onValueChange = { ovBg = it },
+                    modifier = Modifier.weight(1f),
+                )
+                ColorField(
+                    label = "字体颜色",
+                    value = ovFg,
+                    onValueChange = { ovFg = it },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            TrafficField(
+                label = "显示内容模板",
+                value = ovTemplate,
+                onValueChange = { ovTemplate = it },
+                placeholder = "时: t2\\n剩: g1\\n耗: c\\n免: f",
+                minLines = 3,
+            )
+            Spacer(Modifier.height(8.dp))
+            Note(
+                "占位符：t1 日期 t2 时间 g1 通用剩余 g2 通用总量 c 通用已用 f 定向已用 " +
+                    "f2 定向总量 m 余额 p 套餐名；电信：d1 通用剩余 d2 通用总量 dc 通用已用 " +
+                    "df 定向已用 df2 定向总量 dm 余额；\\n 换行。"
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("悬浮窗预览", fontSize = 13.sp, color = TextSub)
+            Spacer(Modifier.height(6.dp))
+            if (overlayPreview.isNotBlank()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(parseHexColor(ovBg) ?: Color(0xFF0B1B3A))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        overlayPreview.replace("\\n", "\n"),
+                        color = parseHexColor(ovFg) ?: Color(0xFF35D07F),
+                        fontSize = (ovFont.toFloatOrNull() ?: 8f)
+                            .coerceIn(10f, 24f).sp,
+                    )
+                }
+            } else {
+                Note("暂无预览，点「立即查询」刷新。")
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostAction(
+                    text = if (busy == "ovSave") "保存中…" else "保存",
+                    enabled = busy == null,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        launchBusy("ovSave") {
+                            try {
+                                saveOverlay()
+                                toast("悬浮窗设置已保存")
+                            } catch (e: Exception) {
+                                toast(friendlyError(e), long = true)
+                            }
+                        }
+                    },
+                )
+                PrimaryAction(
+                    text = when {
+                        busy == "ovToggle" && ovShow -> "停止中…"
+                        busy == "ovToggle" -> "启动中…"
+                        ovShow -> "停止"
+                        else -> "启动"
+                    },
+                    enabled = busy == null,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        launchBusy("ovToggle") {
+                            try {
+                                val bridge = OverlayBridge(context)
+                                if (bridge.running()) {
+                                    try {
+                                        bridge.stop()
+                                    } catch (e: Exception) {
+                                        // 照旧版：停止失败忽略，继续同步后端开关
+                                    }
+                                    try {
+                                        overlay = Api.request(
+                                            "POST", "/api/unicom/overlay/toggle",
+                                            JSONObject().put("enabled", false),
+                                        )
+                                    } catch (e: Exception) {
+                                        // 照旧版：开关同步失败忽略
+                                    }
+                                    loadOverlay(syncForm = false)
+                                    refreshBridge()
+                                    toast("悬浮窗已停止")
+                                } else {
+                                    saveOverlay()
+                                    if (!bridge.hasPermission()) {
+                                        bridge.openPermission()
+                                        refreshBridge()
+                                        toast(
+                                            "请先在系统设置中开启「显示在其他应用上层」，" +
+                                                "再回来点启动",
+                                            long = true,
+                                        )
+                                        return@launchBusy
+                                    }
+                                    try {
+                                        overlay = Api.request(
+                                            "POST", "/api/unicom/overlay/toggle",
+                                            JSONObject().put("enabled", true),
+                                        )
+                                    } catch (e: Exception) {
+                                        // 照旧版：开关同步失败忽略
+                                    }
+                                    val ok = try {
+                                        bridge.start()
+                                    } catch (e: Exception) {
+                                        false
+                                    }
+                                    loadOverlay(syncForm = false)
+                                    refreshBridge()
+                                    toast(
+                                        if (ok) {
+                                            "悬浮窗已启动，拖动可移动位置"
+                                        } else {
+                                            "悬浮窗服务启动失败，请检查悬浮窗权限"
+                                        },
+                                        long = !ok,
+                                    )
+                                }
+                            } catch (e: Exception) {
+                                toast(friendlyError(e), long = true)
+                            }
+                        }
+                    },
+                )
+                GhostAction(
+                    text = if (busy == "ovQuery") "查询中…" else "立即查询",
+                    enabled = busy == null,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        launchBusy("ovQuery") {
+                            try {
+                                // 与悬浮窗服务同款请求：force 立即向运营商查询并返回渲染文本
+                                val r = Api.request(
+                                    "POST", "/api/unicom/overlay/query",
+                                    JSONObject().put("force", true),
+                                    60_000,
+                                )
+                                overlay = r
+                                overlayPreview = r.optString("text", "")
+                                refreshBridge()
+                                toast("悬浮窗内容已刷新")
+                                // 查询已刷新后端数据，静默同步页面展示
+                                try {
+                                    unicom = Api.request("GET", "/api/unicom")
+                                } catch (e: Exception) {
+                                    // 保持上次数据
+                                }
+                                if (telecom != null) {
+                                    try {
+                                        telecom = Api.request("GET", "/api/telecom")
+                                    } catch (e: Exception) {
+                                        // 保持上次数据
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                toast(friendlyError(e), long = true)
+                            }
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Note(
+                "启动后可在任何界面显示一个可拖动的悬浮窗，实时显示套餐流量；" +
+                    "点击悬浮窗回到 Mihomo Proxy。查询仍走本机 Go 后端，不会额外上传凭据。"
+            )
+                }
+            }
+        }
     }
 }
 

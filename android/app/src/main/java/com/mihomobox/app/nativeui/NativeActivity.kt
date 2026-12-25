@@ -785,7 +785,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .height(104.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = CardColor),
@@ -794,19 +793,19 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
                             Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
                                 .background(colors.first),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(glyph, color = colors.second, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(label, fontSize = 12.sp, color = TextMain, maxLines = 1)
                     }
                 }
