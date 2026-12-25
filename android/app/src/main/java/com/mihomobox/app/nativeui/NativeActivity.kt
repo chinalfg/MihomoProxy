@@ -547,13 +547,10 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 地球占位：渐变圆 + 大电源开关
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            // 原生 Canvas 地球（WebView 版真机空白已弃用）
-            NativeGlobe()
+        // 大电源开关（地球已删，CPU 太高）
+        Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
             Box(
                 Modifier
-                    .padding(top = 288.dp)
                     .size(64.dp)
                     .clip(CircleShape)
                     .background(
