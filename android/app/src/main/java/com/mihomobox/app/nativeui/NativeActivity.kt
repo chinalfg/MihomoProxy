@@ -534,20 +534,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 配置覆写入口：状态条上方，未选显示「不启动」，选中显示「启动 · 名称」
-        OverridePill(overrideData?.optJSONObject("override")) {
-            scope.launch {
-                try {
-                    overrideData = Api.request("GET", "/api/override")
-                } catch (e: Exception) {
-                    // 沿用上次数据
-                }
-                showOverride = true
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        // 运行状态胶囊：运行中 · 内核名 · TUN stack（点按切换 gvisor/mips）
+        // 运行状态胶囊放顶部：运行中 · 内核名 · TUN stack（点按切换 gvisor/mips）
         Row(
             Modifier
                 .fillMaxWidth()
@@ -695,12 +682,26 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 网络检测胶囊 + 国内/国外地区一行（旧版 AirGo 同款）
+        // 配置覆写胶囊与网络检测胶囊同一行对齐 + 国内/国外地区一行
         Column(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OverridePill(overrideData?.optJSONObject("override")) {
+                scope.launch {
+                    try {
+                        overrideData = Api.request("GET", "/api/override")
+                    } catch (e: Exception) {
+                        // 沿用上次数据
+                    }
+                    showOverride = true
+                }
+            }
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
@@ -736,6 +737,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 )
                 Text(" ›", color = TextSub, fontSize = 14.sp, maxLines = 1)
             }
+          }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("国内 ", fontSize = 13.sp, color = TextSub, maxLines = 1)
                 Text(
