@@ -562,8 +562,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         settings.allowFileAccess = true
                         settings.allowContentAccess = true
                         settings.mediaPlaybackRequiresUserGesture = false
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
+                        settings.useWideViewPort = false
+                        settings.loadWithOverviewMode = false
                         settings.setSupportZoom(false)
                         settings.textZoom = 100
                         webChromeClient = android.webkit.WebChromeClient()
