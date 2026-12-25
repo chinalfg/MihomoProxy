@@ -92,7 +92,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var ucOnlineOpen by remember { mutableStateOf(false) }
     var ucCredOpen by remember { mutableStateOf(false) }
     var tcCredOpen by remember { mutableStateOf(false) }
-    var overlayOpen by remember { mutableStateOf(false) }
+    var overlayOpen by remember { mutableStateOf(true) }
     var showUcReset by remember { mutableStateOf(false) }
 
     // 联通在线获取 Cookie 表单
