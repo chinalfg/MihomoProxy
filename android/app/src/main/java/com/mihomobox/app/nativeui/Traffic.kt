@@ -285,7 +285,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(CardColor)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -306,7 +306,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(50))
-                .background(Color.White)
+                .background(CardColor)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -1036,7 +1036,7 @@ private fun Pill(text: String, green: Boolean) {
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (green) Color(0xFFE0F2F1) else Color(0xFFEEF1F0))
+            .background(if (green) SoftColor else SoftColor)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(

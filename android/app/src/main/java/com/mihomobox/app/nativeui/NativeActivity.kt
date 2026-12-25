@@ -35,7 +35,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,12 +66,42 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-val Teal = Color(0xFF00897B)
-val TealDark = Color(0xFF00695C)
+/** 全局当前 palette，由 AppShell 根部从 ThemeStore 同步；颜色常量 getter 读它，
+ *  Compose 读取 mutableState 会订阅，改主题各页立即重组生效。 */
+object LiveTheme {
+    var palette by mutableStateOf(
+        ThemePalette(
+            dark = false,
+            bg = Color(0xFFF4F7F5),
+            card = Color.White,
+            text = Color(0xFF1A1D21),
+            sub = Color(0xFF7A828E),
+            border = Color(0xFFE1E8E4),
+            primary = Color(0xFF00897B),
+            primarySoft = Color(0xFF00897B).copy(alpha = 0.14f),
+            cardAlpha = 1f,
+        )
+    )
+}
+
+val Teal: Color get() = LiveTheme.palette.primary
+val TealDark: Color
+    get() = if (LiveTheme.palette.dark) {
+        LiveTheme.palette.primary
+    } else {
+        androidx.compose.ui.graphics.lerp(LiveTheme.palette.primary, Color.Black, 0.18f)
+    }
+val CardColor: Color get() = LiveTheme.palette.card.copy(alpha = LiveTheme.palette.cardAlpha)
+val SoftColor: Color get() = LiveTheme.palette.primarySoft
+val BorderColor: Color get() = LiveTheme.palette.border
 const val LOGO_B64 = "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"
-val PageBg = Color(0xFFF4F7F5)
-val TextMain = Color(0xFF1A1D21)
-val TextSub = Color(0xFF7A828E)
+val PageBg: Color
+    get() = LiveTheme.palette.let {
+        // 有背景图时页面根背景半透明，让根部背景图透出来
+        if (it.cardAlpha < 1f) it.bg.copy(alpha = 0.25f) else it.bg
+    }
+val TextMain: Color get() = LiveTheme.palette.text
+val TextSub: Color get() = LiveTheme.palette.sub
 
 /**
  * 原生壳启动 Activity。全部功能走原生页面，不再跳旧版 WebView
@@ -84,16 +121,7 @@ class NativeActivity : ComponentActivity() {
         ThemeStore.init(this)
         requestVpnPermission()
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = Teal,
-                    background = PageBg,
-                    surface = Color.White,
-                    onSurface = TextMain,
-                )
-            ) {
-                AppShell()
-            }
+            ThemedRoot { AppShell() }
         }
     }
 
@@ -134,6 +162,75 @@ enum class Tab(val label: String, val icon: ImageVector) {
     SETTINGS("设置", Icons.Filled.Settings),
 }
 
+/** 全局主题根：同步 ThemeStore palette 到 LiveTheme，铺背景图，文本缩放，
+ *  MaterialTheme 与状态栏图标跟随深浅。改主题立即生效，不用重启。 */
+@Composable
+fun ThemedRoot(content: @Composable () -> Unit) {
+    val palette = rememberThemePalette()
+    val prefs by ThemeStore.state.collectAsState()
+    SideEffect { LiveTheme.palette = palette }
+    val view = LocalView.current
+    SideEffect {
+        @Suppress("DEPRECATION")
+        view.systemUiVisibility = if (palette.dark) {
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        } else {
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
+    val bgBitmap = remember(prefs.bgPath, prefs.bgVersion) {
+        val path = prefs.bgPath
+        if (path == null) {
+            null
+        } else {
+            try {
+                android.graphics.BitmapFactory.decodeFile(path)?.asImageBitmap()
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+    val density = LocalDensity.current
+    val scale = ThemeStore.textScaleFactor(prefs)
+    val scheme = if (palette.dark) {
+        darkColorScheme(
+            primary = palette.primary,
+            background = palette.bg,
+            surface = palette.card,
+            onSurface = palette.text,
+            onBackground = palette.text,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.primary,
+            background = palette.bg,
+            surface = palette.card,
+            onSurface = palette.text,
+            onBackground = palette.text,
+        )
+    }
+    CompositionLocalProvider(
+        LocalDensity provides Density(density.density, density.fontScale * scale)
+    ) {
+        MaterialTheme(colorScheme = scheme) {
+            Box(Modifier.fillMaxSize().background(palette.bg)) {
+                if (bgBitmap != null) {
+                    Image(
+                        bitmap = bgBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.25f)))
+                }
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 fun AppShell() {
     val state = remember { AppState() }
@@ -167,7 +264,7 @@ fun AppShell() {
     }
 
     Scaffold(
-        containerColor = PageBg,
+        containerColor = Color.Transparent,
         bottomBar = {
             // 悬浮胶囊底栏（原版同款）：白底大圆角、左右/底部留边距
             Row(
@@ -175,7 +272,7 @@ fun AppShell() {
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .clip(RoundedCornerShape(28.dp))
-                    .background(Color.White)
+                    .background(CardColor)
                     .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -186,7 +283,7 @@ fun AppShell() {
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(22.dp))
-                            .background(if (selected) Color(0xFFDFF3EE) else Color.Transparent)
+                            .background(if (selected) SoftColor else Color.Transparent)
                             .clickable { tab = t; subPage = null }
                             .padding(vertical = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -301,7 +398,7 @@ fun WhiteCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = CardColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column(Modifier.padding(18.dp)) { content() }
@@ -367,7 +464,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xFFE3F2EC))
+                    .background(SoftColor)
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Text("PRE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealDark)
@@ -388,22 +485,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(50))
-                .background(Color.White)
-                .clickable {
-                    val next = if (tunStack == "mips") "gvisor" else "mips"
-                    scope.launch {
-                        try {
-                            Api.request(
-                                "PUT", "/api/tun-stack",
-                                JSONObject().put("stack", next),
-                            )
-                            tunStack = next
-                            Toast.makeText(context, "TUN 栈已切换为 $next", Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(context, friendlyError(e), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
+                .background(CardColor)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -421,15 +503,48 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 maxLines = 1,
             )
             Text(
-                " · ${state.coreName}" + if (state.version.isNotBlank()) " ${state.version}" else "",
+                " · Dance RS" + if (state.version.isNotBlank()) " ${state.version}" else "",
                 color = TextSub,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             Text(" · TUN ", color = TextSub, maxLines = 1)
-            Text(tunStack, color = TealDark, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(" ⇅", color = TextSub, maxLines = 1)
+            Box {
+                var tunMenu by remember { mutableStateOf(false) }
+                Text(
+                    "$tunStack ▾",
+                    color = TealDark,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.clickable { tunMenu = true },
+                )
+                androidx.compose.material3.DropdownMenu(
+                    expanded = tunMenu,
+                    onDismissRequest = { tunMenu = false },
+                ) {
+                    listOf("gvisor", "mips").forEach { st ->
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(st + if (st == tunStack) " ✓" else "") },
+                            onClick = {
+                                tunMenu = false
+                                if (st != tunStack) scope.launch {
+                                    try {
+                                        Api.request(
+                                            "PUT", "/api/tun-stack",
+                                            JSONObject().put("stack", st),
+                                        )
+                                        tunStack = st
+                                        Toast.makeText(context, "TUN 栈已切换为 $st", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, friendlyError(e), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         // 地球占位：渐变圆 + 大电源开关
@@ -534,7 +649,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White)
+                    .background(CardColor)
                     .clickable(enabled = !egressBusy) {
                         egressBusy = true
                         scope.launch {
@@ -606,47 +721,57 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         .weight(1f)
                         .clickable { onOpenProxies() },
                 )
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFFE0F2F1))
-                        .clickable {
-                            val next = when (state.mode) {
-                                "rule" -> "global"
-                                "global" -> "direct"
-                                else -> "rule"
-                            }
-                            scope.launch {
-                                try {
-                                    Api.request(
-                                        "PATCH", "/api/mihomo/configs",
-                                        JSONObject().put("mode", next),
-                                    )
-                                    if (state.running) {
+                Box {
+                    var modeMenu by remember { mutableStateOf(false) }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(SoftColor)
+                            .clickable { modeMenu = true }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("${modeLabel(state.mode)} ▾", color = TealDark, fontWeight = FontWeight.SemiBold)
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = modeMenu,
+                        onDismissRequest = { modeMenu = false },
+                    ) {
+                        listOf("rule", "global", "direct").forEach { m ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(modeLabel(m) + if (m == state.mode) " ✓" else "") },
+                                onClick = {
+                                    modeMenu = false
+                                    if (m != state.mode) scope.launch {
                                         try {
-                                            Api.request("POST", "/api/core/restart", JSONObject())
+                                            Api.request(
+                                                "PATCH", "/api/mihomo/configs",
+                                                JSONObject().put("mode", m),
+                                            )
+                                            if (state.running) {
+                                                try {
+                                                    Api.request("POST", "/api/core/restart", JSONObject())
+                                                } catch (e: Exception) {
+                                                    // 与旧版一致：重启失败忽略，模式已保存
+                                                }
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                "代理模式已切换为 ${modeLabel(m)}",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                            try {
+                                                state.overview = Api.request("GET", "/api/overview")
+                                            } catch (e: Exception) {
+                                                // 轮询会补上
+                                            }
                                         } catch (e: Exception) {
-                                            // 与旧版一致：重启失败忽略，模式已保存
+                                            Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
                                         }
                                     }
-                                    Toast.makeText(
-                                        context,
-                                        "代理模式已切换为 ${modeLabel(next)}",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    try {
-                                        state.overview = Api.request("GET", "/api/overview")
-                                    } catch (e: Exception) {
-                                        // 轮询会补上
-                                    }
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
-                                }
-                            }
+                                },
+                            )
                         }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text("${modeLabel(state.mode)} ▾", color = TealDark, fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 Spacer(Modifier.width(6.dp))
                 Text("›", color = TextSub, fontSize = 18.sp)
@@ -658,7 +783,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     .fillMaxWidth()
                     .height(5.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xFFE4EAE6))
+                    .background(BorderColor)
             ) {
                 Box(
                     Modifier
@@ -677,7 +802,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         ) {
             // 快捷入口全部走原生页面
             listOf(
-                Triple("流量监控", "◉", Color(0xFFDFF3EE) to TealDark),
+                Triple("流量监控", "◉", SoftColor to TealDark),
                 Triple("自定义 Host", "⚡", Color(0xFFFFF3D6) to Color(0xFFB8860B)),
                 Triple("活跃连接", "⇌", Color(0xFFE2F5E9) to Color(0xFF2E7D32)),
                 Triple("日志", "☰", Color(0xFFEDE7F6) to Color(0xFF6A4C93)),
@@ -688,7 +813,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         .height(88.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    colors = CardDefaults.cardColors(containerColor = CardColor),
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 ) {
                     Column(

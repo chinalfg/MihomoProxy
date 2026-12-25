@@ -102,8 +102,8 @@ import kotlin.math.roundToLong
 //      全屏 Image（ContentScale.Crop），卡片透明度见 ThemePalette.cardAlpha；
 //   4. 文本缩放：CompositionLocalProvider(LocalDensity provides
 //      Density(density.density, density.fontScale * ThemeStore.textScaleFactor(prefs)))。
-// 本文件三个页面已按 palette 自行配色，未接线前切换主题也能在本页看到效果；
-// 首页/代理/订阅/设置列表仍是写死的浅色常量，接线后需把那些常量换成 palette。
+// 全局已接线：NativeActivity 的 LiveTheme 同步 palette，PageBg/TextMain/TextSub/
+// Teal/TealDark/CardColor/SoftColor 均为动态 getter，各页改主题立即生效。
 
 data class ThemePrefs(
     val mode: String = "light",          // auto / light / dark（旧版 THEME_MODES）
@@ -194,6 +194,14 @@ object ThemeStore {
         persist { putInt("mihomo-delay-timeout", ms) }
     }
 
+    /** 代理页排序（旧版 proxyView.sort：default/lat-asc/lat-desc/name）。 */
+    fun proxySort(): String =
+        prefs?.getString("mihomo-proxy-sort", "default") ?: "default"
+
+    fun setProxySort(sort: String) {
+        persist { putString("mihomo-proxy-sort", sort) }
+    }
+
     fun resolvedDark(p: ThemePrefs, systemDark: Boolean): Boolean = when (p.mode) {
         "auto" -> systemDark
         "dark" -> true
@@ -212,7 +220,7 @@ object ThemeStore {
         val accent = try {
             Color(android.graphics.Color.parseColor(p.accentHex))
         } catch (e: Exception) {
-            Teal
+            Color(0xFF00897B)
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
@@ -237,10 +245,10 @@ object ThemeStore {
         } else {
             ThemePalette(
                 dark = false,
-                bg = PageBg,
+                bg = Color(0xFFF4F7F5),
                 card = Color.White,
-                text = TextMain,
-                sub = TextSub,
+                text = Color(0xFF1A1D21),
+                sub = Color(0xFF7A828E),
                 border = Color(0xFFE1E8E4),
                 primary = primary,
                 primarySoft = accent.copy(alpha = 0.14f),

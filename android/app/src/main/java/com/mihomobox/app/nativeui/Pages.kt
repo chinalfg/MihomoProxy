@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -85,6 +88,79 @@ private fun DelayLabel(delay: Int?) {
     }
 }
 
+/** 组头延迟胶囊（旧版 bb-delay：>0 毫秒，-1 测试中，0 超时，未测 —）。 */
+@Composable
+private fun DelayPill(delay: Int?) {
+    val (text, color) = when {
+        delay == null -> "—" to TextSub
+        delay > 0 -> "$delay ms" to TealDark
+        delay == -1 -> "测试中" to TextSub
+        else -> "超时" to Color(0xFFC62828)
+    }
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(SoftColor)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(text, fontSize = 11.sp, color = color, maxLines = 1)
+    }
+}
+
+/** 节点延迟点阵（旧版 mk-dot：<500 绿，>=500 黄，未测/超时灰，当前节点描边放大）。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DelayDots(all: List<String>, now: String, delays: Map<String, Int>) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        all.forEach { node ->
+            val lat = delays[node]
+            val color = when {
+                lat != null && lat > 0 && lat < 500 -> Color(0xFF35D07F)
+                lat != null && lat > 0 -> Color(0xFFF2B544)
+                else -> BorderColor
+            }
+            Box(
+                Modifier
+                    .size(if (node == now) 8.dp else 6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(color)
+            )
+        }
+    }
+}
+
+/** 旧版 sortProxyRows：延迟升/降（未测/超时排后）、名称、默认。 */
+private fun sortNodes(nodes: List<String>, sort: String, delays: Map<String, Int>): List<String> {
+    fun rank(n: String): Int {
+        val lat = delays[n]
+        return when {
+            lat != null && lat > 0 -> lat
+            lat == 0 -> 2_000_000
+            lat == -1 -> 1_999_999
+            else -> 1_999_998
+        }
+    }
+    return when (sort) {
+        "lat-asc" -> nodes.sortedBy { rank(it) }
+        "lat-desc" -> nodes.sortedWith { a, b ->
+            val ha = (delays[a] ?: 0) > 0
+            val hb = (delays[b] ?: 0) > 0
+            when {
+                ha && hb -> (delays[b] ?: 0) - (delays[a] ?: 0)
+                ha != hb -> if (ha) -1 else 1
+                else -> 0
+            }
+        }
+        "name" -> nodes.sortedWith(
+            compareBy(java.text.Collator.getInstance(java.util.Locale.CHINA)) { it }
+        )
+        else -> nodes
+    }
+}
+
 @Composable
 fun ProxiesPage(state: AppState) {
     val context = LocalContext.current
@@ -96,6 +172,13 @@ fun ProxiesPage(state: AppState) {
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 筛选 chips（旧版 proxyRes.filters + state.proxyFilter，-1=全部）
+    var filters by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var filterIdx by remember { mutableStateOf(-1) }
+    // 排序（旧版 proxyView.sort，存 SharedPreferences）
+    var sortMode by remember { mutableStateOf(ThemeStore.proxySort()) }
+    // 测速完成后按延迟排序重排一次的触发计数
+    var sortTick by remember { mutableStateOf(0) }
 
     suspend fun load() {
         try {
@@ -127,6 +210,16 @@ fun ProxiesPage(state: AppState) {
                 )
             }
             groups = list
+            try {
+                val res = Api.request("GET", "/api/resources")
+                val arr = res.optJSONObject("resources")?.optJSONArray("filters")
+                filters = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull {
+                    val f = arr.optJSONObject(it) ?: return@mapNotNull null
+                    f.optString("label") to f.optString("regex")
+                }
+            } catch (e: Exception) {
+                // 筛选拿不到就不显示 chips，不影响代理列表
+            }
             // 保留本次测速结果（含超时 0），history 只补没有测过的值
             delays = delayMap + delays
             error = null
@@ -136,16 +229,18 @@ fun ProxiesPage(state: AppState) {
         }
     }
 
-    // 与旧版 testGroup 一致：逐节点 GET delay，timeout 默认 5000ms，
+    // 与旧版 testGroup 一致：逐节点 GET delay，timeout 读设置页延迟超时（默认 5000ms），
     // 测速地址 http://www.gstatic.com/generate_204，4 并发，跳过内置策略。
     suspend fun testNode(node: String): Int {
         delays = delays + (node to -1)
+        val timeoutMs = ThemeStore.delayTimeoutMs()
         val delay = try {
             val out = Api.request(
                 "GET",
                 "/api/mihomo/proxies/" + Api.enc(node) +
-                    "/delay?timeout=5000&url=" + Api.enc("http://www.gstatic.com/generate_204"),
-                timeoutMs = 8_000,
+                    "/delay?timeout=" + timeoutMs + "&url=" +
+                    Api.enc("http://www.gstatic.com/generate_204"),
+                timeoutMs = timeoutMs + 3_000,
             )
             out.optInt("delay", 0)
         } catch (e: Exception) {
@@ -173,6 +268,7 @@ fun ProxiesPage(state: AppState) {
                         async { semaphore.withPermit { testNode(node) } }
                     }.awaitAll()
                 }
+                if (sortMode == "lat-asc" || sortMode == "lat-desc") sortTick++
                 Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
             } finally {
                 testingGroups = testingGroups - g.name
@@ -202,6 +298,68 @@ fun ProxiesPage(state: AppState) {
             Text("代理", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { scope.launch { load() } }) { Text("刷新", color = TealDark) }
+        }
+        Spacer(Modifier.height(10.dp))
+        // 筛选 chips（旧版 bb-filter-bar：全部 + filters 标签）
+        if (filters.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val labels = listOf("全部") + filters.map { it.first }
+                labels.forEachIndexed { i, label ->
+                    val selected = filterIdx == i - 1
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) Teal else CardColor)
+                            .clickable { filterIdx = i - 1 }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            label, fontSize = 13.sp, maxLines = 1,
+                            color = if (selected) Color.White else TextMain,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        // 排序选择（旧版运行参数 sort 选项）
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("排序", fontSize = 13.sp, color = TextSub)
+            listOf(
+                "default" to "默认",
+                "lat-asc" to "延迟从低到高",
+                "lat-desc" to "延迟从高到低",
+                "name" to "按名称",
+            ).forEach { (value, label) ->
+                val selected = sortMode == value
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) SoftColor else CardColor)
+                        .clickable {
+                            sortMode = value
+                            ThemeStore.setProxySort(value)
+                            sortTick++
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        label, fontSize = 12.sp, maxLines = 1,
+                        color = if (selected) TealDark else TextSub,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         when {
@@ -235,11 +393,11 @@ fun ProxiesPage(state: AppState) {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "${g.type} · ${g.now}", fontSize = 12.sp, color = TextSub,
+                                    "${g.type.uppercase()} · ${g.all.size} 个节点", fontSize = 12.sp, color = TextSub,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            DelayLabel(delays[g.now])
+                            DelayPill(delays[g.now])
                             Spacer(Modifier.width(4.dp))
                             TextButton(
                                 enabled = g.name !in testingGroups,
@@ -251,17 +409,60 @@ fun ProxiesPage(state: AppState) {
                                     color = if (g.name in testingGroups) TextSub else TealDark,
                                 )
                             }
-                            Text(if (g.name in expanded) "▾" else "›", color = TextSub)
+                            Text(
+                                if (g.name in expanded || filterIdx >= 0) "▾" else "›",
+                                color = TextSub,
+                            )
                         }
-                        if (g.name in expanded) {
+                        if (g.name !in expanded && filterIdx < 0) {
+                            // 折叠态：当前节点 + 延迟点阵（旧版 bb-group-current）
                             Spacer(Modifier.height(8.dp))
-                            g.all.forEach { node ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Teal)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    g.now.ifBlank { "未选择" }, color = TextMain,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                DelayDots(g.all, g.now, delays)
+                            }
+                        }
+                        if (g.name in expanded || filterIdx >= 0) {
+                            Spacer(Modifier.height(8.dp))
+                            val activeRegex = if (filterIdx >= 0) {
+                                try {
+                                    Regex(filters.getOrNull(filterIdx)?.second ?: "", RegexOption.IGNORE_CASE)
+                                } catch (e: Exception) {
+                                    null
+                                }
+                            } else {
+                                null
+                            }
+                            val visibleNodes = remember(g.name, sortMode, sortTick, filterIdx, g.all) {
+                                val filtered = if (activeRegex != null) {
+                                    g.all.filter { activeRegex.containsMatchIn(it) }
+                                } else {
+                                    g.all
+                                }
+                                sortNodes(filtered, sortMode, delays)
+                            }
+                            if (visibleNodes.isEmpty()) {
+                                Text("没有匹配的节点", color = TextSub, fontSize = 13.sp)
+                            }
+                            visibleNodes.forEach { node ->
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
-                                            if (node == g.now) Color(0xFFE0F2F1) else Color.Transparent
+                                            if (node == g.now) SoftColor else Color.Transparent
                                         )
                                         .clickable {
                                             scope.launch {
@@ -565,7 +766,7 @@ fun ProfilesPage(state: AppState) {
                                 Box(
                                     Modifier
                                         .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFFE0F2F1))
+                                        .background(SoftColor)
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
                                     Text("使用中", fontSize = 12.sp, color = TealDark)
@@ -756,7 +957,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
-                                        if (c.id == currentCore) Color(0xFFE0F2F1)
+                                        if (c.id == currentCore) SoftColor
                                         else Color.Transparent
                                     )
                                     .clickable(enabled = c.id != currentCore) {
@@ -938,7 +1139,7 @@ private fun ChoiceRow(
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (selected) Color(0xFFE0F2F1) else Color(0xFFF0F3F1))
+                    .background(if (selected) SoftColor else SoftColor)
                     .clickable { onPick(v) }
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
@@ -1522,7 +1723,7 @@ fun ResourcesPage(state: AppState, profile: String, onBack: () -> Unit) {
                                 enabled = !busy,
                                 onClick = { dialog = "script-url" },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFE0F2F1),
+                                    containerColor = SoftColor,
                                     contentColor = TealDark,
                                 ),
                                 modifier = Modifier.weight(1f),
@@ -1538,7 +1739,7 @@ fun ResourcesPage(state: AppState, profile: String, onBack: () -> Unit) {
                                     section = "script-edit"
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFE0F2F1),
+                                    containerColor = SoftColor,
                                     contentColor = TealDark,
                                 ),
                                 modifier = Modifier.weight(1f),

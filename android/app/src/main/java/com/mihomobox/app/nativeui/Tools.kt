@@ -82,7 +82,7 @@ private fun ToolTopBar(
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White)
+                .background(CardColor)
                 .clickable { onBack() },
             contentAlignment = Alignment.Center,
         ) {
@@ -119,7 +119,7 @@ private fun ToolChip(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (active) Color(0xFFDFF3EE) else Color.White)
+            .background(if (active) SoftColor else CardColor)
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
@@ -969,7 +969,7 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
                 .fillMaxWidth()
                 .weight(1f),
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
+            colors = CardDefaults.cardColors(containerColor = CardColor),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         ) {
             when {
