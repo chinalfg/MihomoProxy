@@ -5,6 +5,8 @@
 <canvas id="agGlobe" width="660" height="560" style="position:absolute;inset:0;width:100%;height:100%"></canvas>
 </div>
 <script>
+window.onerror=function(m,s,l){var d=document.createElement('div');d.style.cssText='color:red;font-size:14px;position:absolute;top:0;left:0;z-index:9;background:#fff';d.textContent='ERR: '+m+' @'+l;document.body.appendChild(d);};
+
   let globeRot = -105;
   let globeTilt = 0;
   let globeZoom = 1;
