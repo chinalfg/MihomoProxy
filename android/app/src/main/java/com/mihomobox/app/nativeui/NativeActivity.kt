@@ -149,7 +149,7 @@ fun AppShell() {
             } catch (e: Exception) {
                 // 忽略轮询中的临时错误
             }
-            delay(2000)
+            delay(3000)
         }
     }
     // 当前节点名来自代理组（与旧版 currentNodeName 同逻辑），低频刷新。

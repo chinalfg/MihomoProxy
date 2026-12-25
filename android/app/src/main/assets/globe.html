@@ -166,7 +166,7 @@
     }
     ctx.beginPath(); ctx.arc(cx, cy, R - 1, 0, 7);
     ctx.strokeStyle = 'rgba(120,195,255,.85)'; ctx.lineWidth = 2; ctx.stroke();
-    requestAnimationFrame(frame);
+    setTimeout(function(){requestAnimationFrame(frame);},33);
     };
     frame();
   }
