@@ -27,8 +27,16 @@ func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 		writeJSON(w, 200, map[string]any{"ok": true, "pending": true, "running": s.isRunning()})
 		return
 	}
-	go func() {
-		defer s.coreActionBusy.Store(false)
+	go s.runCoreAction(action)
+	writeJSON(w, 200, map[string]any{"ok": true, "pending": true, "running": s.isRunning()})
+}
+
+// runCoreAction executes one start/stop/restart; caller must hold
+// coreActionBusy (CAS). A restart requested while busy (restartPending,
+// set by triggerRestart) runs right after, so config changes made during
+// a slow VPN bring-up are not lost and never race a second RestartVPN.
+func (s *appState) runCoreAction(action string) {
+	for {
 		var err error
 		if cb := s.callbacks(); cb != nil {
 			switch action {
@@ -59,8 +67,18 @@ func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 		if err != nil {
 			s.appendLog("error", "[app] core "+action+" failed: "+err.Error())
 		}
-	}()
-	writeJSON(w, 200, map[string]any{"ok": true, "pending": true, "running": s.isRunning()})
+		if s.restartPending.CompareAndSwap(true, false) && s.isRunning() {
+			action = "restart"
+			continue
+		}
+		break
+	}
+	s.coreActionBusy.Store(false)
+	// A triggerRestart may have set restartPending between the check above
+	// and clearing busy; pick it up instead of dropping it.
+	if s.restartPending.Load() && s.coreActionBusy.CompareAndSwap(false, true) {
+		s.runCoreAction("restart")
+	}
 }
 
 func (s *appState) lastFDNumber() int {
@@ -76,15 +94,15 @@ func (s *appState) triggerRestart() bool {
 	if !s.isRunning() {
 		return false
 	}
-	if cb := s.callbacks(); cb != nil {
-		_ = cb.RestartVPN()
+	// 异步重启：RestartVPN 同步等停止(≤5s)+启动(≤8s)，在请求线程里跑会
+	// 超过前端 10 秒超时（选覆写卡屏根因），且与电源键的 core action
+	// 并发竞态。忙时只记 pending，当前动作结束后补跑一次。
+	if !s.coreActionBusy.CompareAndSwap(false, true) {
+		s.restartPending.Store(true)
 		return true
 	}
-	if fd := s.lastFDNumber(); fd > 0 {
-		_ = s.restartCore(fd)
-		return true
-	}
-	return false
+	go s.runCoreAction("restart")
+	return true
 }
 
 // ctlHTTPClient is shared by every controller call so the web UI's frequent

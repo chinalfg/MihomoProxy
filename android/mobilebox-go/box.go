@@ -85,6 +85,7 @@ type appState struct {
 	running        bool
 	runningFlag    atomic.Bool
 	coreActionBusy atomic.Bool
+	restartPending atomic.Bool
 	startedAt      time.Time
 	lastFD         int
 	cpuTicks       int64

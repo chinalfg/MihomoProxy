@@ -639,16 +639,33 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         scope.launch {
                             try {
                                 Api.request("POST", "/api/core/$action", JSONObject())
+                                // 后端异步启停（pending），等 overview 真变了再报
+                                // 结果；旧版立刻 toast「已启动」但状态没变，像卡屏。
+                                val wantRunning = action != "stop"
+                                var done = false
+                                for (i in 0 until 30) {
+                                    try {
+                                        val ov = Api.request("GET", "/api/overview")
+                                        state.overview = ov
+                                        if (ov.optBoolean("running") == wantRunning) {
+                                            done = true
+                                            break
+                                        }
+                                    } catch (e: Exception) {
+                                        // 继续等下一轮
+                                    }
+                                    delay(500)
+                                }
                                 Toast.makeText(
                                     context,
-                                    if (action == "stop") "内核已停止" else "内核已启动",
-                                    Toast.LENGTH_SHORT,
+                                    when {
+                                        done && wantRunning -> "内核已启动"
+                                        done -> "内核已停止"
+                                        wantRunning -> "启动超时，请查看日志"
+                                        else -> "停止超时，请查看日志"
+                                    },
+                                    if (done) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
                                 ).show()
-                                try {
-                                    state.overview = Api.request("GET", "/api/overview")
-                                } catch (e: Exception) {
-                                    // 轮询会补上
-                                }
                             } catch (e: Exception) {
                                 Toast.makeText(context, friendlyError(e), Toast.LENGTH_LONG).show()
                             } finally {

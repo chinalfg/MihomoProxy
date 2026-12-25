@@ -871,6 +871,8 @@ var jsMainDefRe = regexp.MustCompile(`(?:function\s+main\s*\(|(?:var|let|const)\
 
 func checkScript(src string) error {
 	vm := goja.New()
+	timer := time.AfterFunc(5*time.Second, func() { vm.Interrupt("脚本执行超时") })
+	defer timer.Stop()
 	fnVal, err := vm.RunString(wrapJSConfig(src))
 	if err != nil {
 		return err
@@ -886,6 +888,9 @@ func checkScript(src string) error {
 
 func runJSConfig(src string, cfg map[string]any) (map[string]any, error) {
 	vm := goja.New()
+	// 超时罩住编译+输入解析+main 执行全程，脚本死循环不能卡死请求线程。
+	timer := time.AfterFunc(5*time.Second, func() { vm.Interrupt("脚本执行超时") })
+	defer timer.Stop()
 	fnVal, err := vm.RunString(wrapJSConfig(src))
 	if err != nil {
 		return nil, err
@@ -902,8 +907,6 @@ func runJSConfig(src string, cfg map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	timer := time.AfterFunc(5*time.Second, func() { vm.Interrupt("脚本执行超时") })
-	defer timer.Stop()
 	result, err := mainFn(goja.Undefined(), input)
 	if err != nil {
 		return nil, err
