@@ -1,6 +1,5 @@
 package com.mihomobox.app.nativeui
 
-import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
 import android.widget.Toast
@@ -56,7 +55,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomobox.app.MainActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -69,8 +67,8 @@ val TextMain = Color(0xFF1A1D21)
 val TextSub = Color(0xFF7A828E)
 
 /**
- * 原生壳启动 Activity。旧 WebView 界面保留在 MainActivity，
- * 设置页里有「旧版界面」入口可跳过去。
+ * 原生壳启动 Activity。全部功能走原生页面，不再跳旧版 WebView
+ * （MainActivity 代码保留，但原生壳内无入口）。
  */
 class NativeActivity : ComponentActivity() {
 
@@ -83,6 +81,7 @@ class NativeActivity : ComponentActivity() {
             android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                 android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
                 android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        ThemeStore.init(this)
         requestVpnPermission()
         setContent {
             MaterialTheme(
@@ -139,7 +138,8 @@ enum class Tab(val label: String, val icon: ImageVector) {
 fun AppShell() {
     val state = remember { AppState() }
     var tab by remember { mutableStateOf(Tab.HOME) }
-    val context = LocalContext.current
+    // 子页面：traffic/host/conns/logs/kernel:params|dns|sniffer/theme/about，null 为主 tab 页
+    var subPage by remember { mutableStateOf<String?>(null) }
 
     // 2 秒轮询 overview 刷新运行状态；失败静默（与旧版一致）。
     LaunchedEffect(Unit) {
@@ -187,7 +187,7 @@ fun AppShell() {
                             .weight(1f)
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (selected) Color(0xFFDFF3EE) else Color.Transparent)
-                            .clickable { tab = t }
+                            .clickable { tab = t; subPage = null }
                             .padding(vertical = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -213,17 +213,45 @@ fun AppShell() {
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            when (tab) {
+            val sub = subPage
+            if (sub != null) {
+                val back = { subPage = null }
+                when {
+                    sub == "traffic" -> TrafficPage(state, back)
+                    sub == "host" -> HostPage(state, back)
+                    sub == "conns" -> ConnectionsPage(state, back)
+                    sub == "logs" -> LogsPage(state, back)
+                    sub.startsWith("kernel:") -> KernelSettingsPage(
+                        state, back, initialTab = sub.removePrefix("kernel:")
+                    )
+                    sub == "theme" -> ThemePage(state, back)
+                    sub == "about" -> AboutPage(state, back)
+                    else -> { subPage = null }
+                }
+            } else when (tab) {
                 Tab.HOME -> HomePage(
                     state = state,
                     onOpenProxies = { tab = Tab.PROXIES },
-                    onOpenLegacy = {
-                        context.startActivity(Intent(context, MainActivity::class.java))
+                    onOpenTool = { label ->
+                        subPage = when (label) {
+                            "流量监控" -> "traffic"
+                            "自定义 Host" -> "host"
+                            "活跃连接" -> "conns"
+                            else -> "logs"
+                        }
                     },
                 )
                 Tab.PROXIES -> ProxiesPage(state)
                 Tab.PROFILES -> ProfilesPage(state)
-                Tab.SETTINGS -> SettingsPage(state)
+                Tab.SETTINGS -> SettingsPage(state) { title ->
+                    subPage = when (title) {
+                        "运行参数" -> "kernel:params"
+                        "DNS 设置" -> "kernel:dns"
+                        "域名嗅探" -> "kernel:sniffer"
+                        "主题" -> "theme"
+                        else -> "about"
+                    }
+                }
             }
         }
     }
@@ -281,7 +309,7 @@ fun WhiteCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenLegacy: () -> Unit) {
+private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -643,7 +671,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenLegacy: (
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 第一版：流量监控/自定义 Host/活跃连接/日志先跳旧版界面对应功能
+            // 快捷入口全部走原生页面
             listOf(
                 Triple("流量监控", "◉", Color(0xFFDFF3EE) to TealDark),
                 Triple("自定义 Host", "⚡", Color(0xFFFFF3D6) to Color(0xFFB8860B)),
@@ -654,7 +682,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenLegacy: (
                     modifier = Modifier
                         .weight(1f)
                         .height(92.dp)
-                        .clickable { onOpenLegacy() },
+                        .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
