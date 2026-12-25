@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -82,6 +83,8 @@ type appState struct {
 
 	coreMu    sync.Mutex
 	running   bool
+	runningFlag atomic.Bool
+	coreActionBusy atomic.Bool
 	startedAt time.Time
 	lastFD    int
 	cpuTicks  int64
@@ -184,10 +187,16 @@ func Running() bool {
 	return st.isRunning()
 }
 
+// isRunning must never block: the Android host polls it while coreMu may be
+// held for seconds during external-core startup, and blocking here used to
+// stall VPN start/stop until the UI request timed out.
 func (s *appState) isRunning() bool {
-	s.coreMu.Lock()
-	defer s.coreMu.Unlock()
-	return s.running
+	return s.runningFlag.Load()
+}
+
+func (s *appState) setRunning(v bool) {
+	s.running = v
+	s.runningFlag.Store(v)
 }
 
 // CoreStart starts mihomo with the supplied TUN file descriptor. The fd is
@@ -322,7 +331,7 @@ func (s *appState) stopCore() {
 	}
 	if s.ext.cmd != nil {
 		s.killExternalCoreLocked()
-		s.running = false
+		s.setRunning(false)
 		s.startedAt = time.Time{}
 		s.lastFD = 0
 		s.cpuTicks = 0
@@ -331,7 +340,7 @@ func (s *appState) stopCore() {
 		go releaseOSMemory()
 		return
 	}
-	s.running = false
+	s.setRunning(false)
 	s.startedAt = time.Time{}
 	s.lastFD = 0
 	s.cpuTicks = 0

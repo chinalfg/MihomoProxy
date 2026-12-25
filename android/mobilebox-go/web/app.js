@@ -174,6 +174,11 @@
         throw new Error(detail || ('请求失败 (' + res.status + ')'));
       }
       return data;
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || /aborted/i.test(e.message || ''))) {
+        throw new Error('请求超时，后端可能正忙，请稍后再试');
+      }
+      throw e;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -3842,14 +3847,24 @@
     }
     if (target.closest('#agNodeCard')) { const b = document.querySelector('[data-tab="proxies"]'); if (b) b.click(); return; }
     if (target.closest('#coreToggle')) {
+      if (state.coreToggling) return;
       const running = !!(state.overview && state.overview.running);
+      state.coreToggling = true;
+      toast(running ? '正在停止…' : '正在启动…');
       try {
         await api('/api/core/' + (running ? 'stop' : 'start'), { method: 'POST' });
-        toast(running ? '内核已停止' : '内核已启动');
-        await refreshOverview();
-        renderHeader();
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 500));
+          await refreshOverview();
+          renderHeader();
+          if (!!(state.overview && state.overview.running) !== running) break;
+        }
+        toast(state.overview && state.overview.running ? '内核已启动' : '内核已停止');
       } catch (e) {
         toast(e.message);
+      } finally {
+        state.coreToggling = false;
+        render();
       }
       return;
     }

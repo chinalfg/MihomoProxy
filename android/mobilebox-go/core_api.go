@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// handleCoreAction starts/stops/restarts the core in the background and
+// answers immediately. VPN bring-up can take seconds (and used to block this
+// request until the WebView aborted it, looking like a frozen page); the UI
+// polls /api/overview for the resulting state.
 func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 	switch action {
 	case "start", "stop", "restart":
@@ -19,49 +23,43 @@ func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 		writeErr(w, 404, "未知操作")
 		return
 	}
-	cb := s.callbacks()
-	var err error
-	if cb != nil {
-		switch action {
-		case "start":
-			err = cb.StartVPN()
-		case "stop":
-			err = cb.StopVPN()
-		case "restart":
-			err = cb.RestartVPN()
-		}
-	} else {
-		switch action {
-		case "start":
-			if fd := s.lastFDNumber(); fd > 0 {
-				err = s.startCore(fd)
-			} else {
-				err = errors.New("当前环境没有可用的 VPN 通道")
-			}
-		case "stop":
-			s.stopCore()
-		case "restart":
-			if fd := s.lastFDNumber(); fd > 0 {
-				err = s.restartCore(fd)
-			}
-		}
-	}
-	if err != nil {
-		writeErr(w, 500, err.Error())
+	if !s.coreActionBusy.CompareAndSwap(false, true) {
+		writeJSON(w, 200, map[string]any{"ok": true, "pending": true, "running": s.isRunning()})
 		return
 	}
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		if action == "stop" {
-			if !s.isRunning() {
-				break
+	go func() {
+		defer s.coreActionBusy.Store(false)
+		var err error
+		if cb := s.callbacks(); cb != nil {
+			switch action {
+			case "start":
+				err = cb.StartVPN()
+			case "stop":
+				err = cb.StopVPN()
+			case "restart":
+				err = cb.RestartVPN()
 			}
-		} else if s.isRunning() {
-			break
+		} else {
+			switch action {
+			case "start":
+				if fd := s.lastFDNumber(); fd > 0 {
+					err = s.startCore(fd)
+				} else {
+					err = errors.New("当前环境没有可用的 VPN 通道")
+				}
+			case "stop":
+				s.stopCore()
+			case "restart":
+				if fd := s.lastFDNumber(); fd > 0 {
+					err = s.restartCore(fd)
+				}
+			}
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "running": s.isRunning()})
+		if err != nil {
+			s.appendLog("error", "[app] core "+action+" failed: "+err.Error())
+		}
+	}()
+	writeJSON(w, 200, map[string]any{"ok": true, "pending": true, "running": s.isRunning()})
 }
 
 func (s *appState) lastFDNumber() int {

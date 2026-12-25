@@ -917,7 +917,7 @@ func (s *appState) awaitExternalCore(cmd *exec.Cmd, done chan struct{}) {
 		s.ext.fd = nil
 	}
 	wasRunning := s.running
-	s.running = false
+	s.setRunning(false)
 	s.startedAt = time.Time{}
 	s.lastFD = 0
 	s.cpuTicks = 0
@@ -956,7 +956,7 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) erro
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	s.running = true
+	s.setRunning(true)
 	s.startedAt = time.Now()
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
