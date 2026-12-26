@@ -238,22 +238,31 @@ object ThemeStore {
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
-        // 全 App 黑色透明毛玻璃：所有卡/框/弹窗/底栏统一黑半透明，
-        // 文字白色；分段未选白半透明、选中蓝半透明（Seg*Bg）。
+        // 白色毛玻璃：卡片白半透明（深色模式深灰半透明），选中主题色高亮。
         val cardAlpha = if (p.bgPath != null) {
-            (0.45f + p.bgOpacity / 100f * 0.15f).coerceIn(0.50f, 0.60f)
+            (p.bgOpacity / 100f * 0.55f).coerceIn(0.15f, 0.55f)
         } else {
-            0.55f
+            0.62f
         }
-        return ThemePalette(
+        return if (dark) ThemePalette(
             dark = true,
             bg = if (p.pureBlack) Color.Black else Color(0xFF101314),
-            card = Color.Black,
+            card = Color(0xFF1C2124),
             text = Color.White,
             sub = Color(0xFFC9D1D9),
-            border = Color.White.copy(alpha = 0.18f),
-            primary = lerp(accent, Color.White, 0.25f),
+            border = Color.White.copy(alpha = 0.14f),
+            primary = primary,
             primarySoft = accent.copy(alpha = 0.20f),
+            cardAlpha = cardAlpha,
+        ) else ThemePalette(
+            dark = false,
+            bg = Color(0xFFF2F5F3),
+            card = Color.White,
+            text = Color(0xFF1A1D21),
+            sub = Color(0xFF6B7280),
+            border = Color.Black.copy(alpha = 0.08f),
+            primary = primary,
+            primarySoft = accent.copy(alpha = 0.12f),
             cardAlpha = cardAlpha,
         )
     }
