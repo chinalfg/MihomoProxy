@@ -241,7 +241,7 @@ object ThemeStore {
         // 全 App 黑色透明毛玻璃：所有卡/框/弹窗/底栏统一黑半透明，
         // 文字白色；分段未选白半透明、选中蓝半透明（Seg*Bg）。
         val cardAlpha = if (p.bgPath != null) {
-            (p.bgOpacity / 100f * 0.6f).coerceIn(0.30f, 0.60f)
+            (0.45f + p.bgOpacity / 100f * 0.15f).coerceIn(0.50f, 0.60f)
         } else {
             0.55f
         }
