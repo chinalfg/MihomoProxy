@@ -27,6 +27,13 @@
             </intent-filter>
         </activity>
 
+        <!-- 旧 WebView 界面保留，设置页「旧版界面」可跳入 -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:exported="false"
+            android:launchMode="singleTask" />
+
         <service
             android:name=".MihomoVpnService"
             android:exported="false"

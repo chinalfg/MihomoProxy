@@ -238,33 +238,38 @@ object ThemeStore {
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
-        // 白色毛玻璃：卡片白半透明（深色模式深灰半透明），选中主题色高亮。
+        // 毛玻璃：卡片恒半透明。有背景图时 alpha = opacity/100 * 0.55，
+        // 无背景图也保持 0.62 透出底色渐变；背景图层真模糊（API31+）垫底。
         val cardAlpha = if (p.bgPath != null) {
             (p.bgOpacity / 100f * 0.55f).coerceIn(0.15f, 0.55f)
         } else {
             0.62f
         }
-        return if (dark) ThemePalette(
-            dark = true,
-            bg = if (p.pureBlack) Color.Black else Color(0xFF101314),
-            card = Color(0xFF1C2124),
-            text = Color.White,
-            sub = Color(0xFFC9D1D9),
-            border = Color.White.copy(alpha = 0.14f),
-            primary = primary,
-            primarySoft = accent.copy(alpha = 0.20f),
-            cardAlpha = cardAlpha,
-        ) else ThemePalette(
-            dark = false,
-            bg = Color(0xFFF2F5F3),
-            card = Color.White,
-            text = Color(0xFF1A1D21),
-            sub = Color(0xFF6B7280),
-            border = Color.Black.copy(alpha = 0.08f),
-            primary = primary,
-            primarySoft = accent.copy(alpha = 0.12f),
-            cardAlpha = cardAlpha,
-        )
+        return if (dark) {
+            ThemePalette(
+                dark = true,
+                bg = if (p.pureBlack) Color.Black else Color(0xFF101613),
+                card = if (p.pureBlack) Color(0xFF141414) else Color(0xFF1C2320),
+                text = Color(0xFFF2F5F3),
+                sub = Color(0xFF9AA7A0),
+                border = Color(0xFF2C3631),
+                primary = primary,
+                primarySoft = accent.copy(alpha = 0.20f),
+                cardAlpha = cardAlpha,
+            )
+        } else {
+            ThemePalette(
+                dark = false,
+                bg = Color(0xFFF4F7F5),
+                card = Color.White,
+                text = Color(0xFF1A1D21),
+                sub = Color(0xFF7A828E),
+                border = Color(0xFFE1E8E4),
+                primary = primary,
+                primarySoft = accent.copy(alpha = 0.14f),
+                cardAlpha = cardAlpha,
+            )
+        }
     }
 }
 
@@ -391,7 +396,7 @@ private fun Segmented(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(50))
-            .background(SegBoxBg)
+            .background(p.border.copy(alpha = 0.55f))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -402,7 +407,7 @@ private fun Segmented(
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
-                    .background(if (on) SegSelBg else SegUnselBg)
+                    .background(if (on) p.primary else Color.Transparent)
                     .clickable(enabled = enabled && !on) { onSelect(value) }
                     .padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -410,7 +415,7 @@ private fun Segmented(
                 Text(
                     label,
                     fontSize = 14.sp,
-                    color = if (on) Color.White else p.text,
+                    color = if (on) Color.White else p.sub,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1680,7 +1685,7 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                             Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (on) SegSelBg else SegUnselBg)
+                                .background(if (on) p.primarySoft else Color.Transparent)
                                 .clickable { ThemeStore.setAccent(hex) }
                                 .padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1697,7 +1702,7 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
-                            Text(name, fontSize = 12.sp, color = if (on) Color.White else p.text, maxLines = 1)
+                            Text(name, fontSize = 12.sp, color = p.text, maxLines = 1)
                         }
                     }
                 }

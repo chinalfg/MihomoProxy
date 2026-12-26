@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"mime"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -45,6 +48,10 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	method := r.Method
 	switch {
+	case path == "/":
+		s.serveStatic(w, "index.html")
+	case strings.HasPrefix(path, "/static/"):
+		s.serveStatic(w, strings.TrimPrefix(path, "/static/"))
 	case path == "/api/overview" && method == http.MethodGet:
 		writeJSON(w, 200, s.overview())
 	case path == "/api/egress" && method == http.MethodGet:
@@ -68,6 +75,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleHostOverride(w, r)
 	case path == "/api/kernel-settings" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPost):
 		s.handleKernelSettings(w, r)
+	case path == "/api/delay-probe" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleDelayProbe(w, r)
 	case path == "/api/memory-mode" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleMemoryMode(w, r)
 	case path == "/api/memory/release" && method == http.MethodPost:
@@ -127,6 +136,24 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, 404, "Not Found")
 	}
+}
+
+func (s *appState) serveStatic(w http.ResponseWriter, name string) {
+	name = strings.TrimPrefix(name, "/")
+	if name == "" || strings.Contains(name, "..") || s.webFS == nil {
+		writeErr(w, 404, "Not Found")
+		return
+	}
+	data, err := fs.ReadFile(s.webFS, name)
+	if err != nil {
+		writeErr(w, 404, "Not Found")
+		return
+	}
+	if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
 }
 
 // keep errors import used in this file for future guards

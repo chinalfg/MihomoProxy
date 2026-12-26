@@ -112,8 +112,8 @@ fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modif
     Row(
         modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) SegSelBg else SegUnselBg)
-            .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
+            .background(if (selected) SoftColor else CardColor)
+            .border(1.dp, if (selected) Teal else GlassBorder, RoundedCornerShape(16.dp))
             .clickable(enabled = !busy, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -129,19 +129,19 @@ fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modif
         Text(
             label,
             fontSize = 15.sp,
-            color = if (selected) Color.White else TextMain,
+            color = if (selected) TealDark else TextMain,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,
         )
-        Text(" 配置", fontSize = 13.sp, color = if (selected) Color.White.copy(alpha = 0.8f) else TextSub, maxLines = 1)
-        if (selected) Text(" ✓", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(" 配置", fontSize = 13.sp, color = TextSub, maxLines = 1)
+        if (selected) Text(" ✓", fontSize = 13.sp, color = TealDark, fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.width(6.dp))
         Box(
             Modifier.size(28.dp).clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.45f))
+                .background(if (selected) Color.White.copy(alpha = 0.45f) else SoftColor)
                 .clickable(enabled = !busy, onClick = onEdit),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Filled.Edit, contentDescription = "编辑配置", tint = if (selected) Color.White else TealDark, modifier = Modifier.size(15.dp)) }
+        ) { Icon(Icons.Filled.Edit, contentDescription = "编辑配置", tint = TealDark, modifier = Modifier.size(15.dp)) }
     }
 }
 
@@ -221,18 +221,18 @@ fun OverrideDialog(
                             Column(
                                 Modifier.weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isActive) SegSelBg else SegUnselBg)
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
+                                    .background(if (isActive) SoftColor else Color.Transparent)
+                                    .border(1.dp, if (isActive) Teal else BorderColor, RoundedCornerShape(14.dp))
                                     .clickable(enabled = !busy) {
                                         name = scName; kind = sc.optString("kind").ifBlank { "js" }; content = sc.optString("content")
                                     }
                                     .padding(12.dp),
                             ) {
                                 Text(scName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                                    color = if (isActive) Color.White else TextMain, maxLines = 1)
+                                    color = if (isActive) TealDark else TextMain, maxLines = 1)
                                 Spacer(Modifier.height(2.dp))
                                 Text("${sc.optString("content").length} 字符 · " + if (sc.optString("kind") == "full") "完整配置" else "全量覆写",
-                                    fontSize = 11.sp, color = if (isActive) Color.White.copy(alpha = 0.8f) else TextSub, maxLines = 1)
+                                    fontSize = 11.sp, color = TextSub, maxLines = 1)
                             }
                         }
                     }
@@ -279,12 +279,12 @@ fun OverrideDialog(
                             val on = kind == k
                             Box(
                                 Modifier.clip(RoundedCornerShape(50))
-                                    .background(if (on) SegSelBg else SegUnselBg)
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                                    .background(if (on) SoftColor else Color.Transparent)
+                                    .border(1.dp, if (on) Teal else BorderColor, RoundedCornerShape(50))
                                     .clickable(enabled = !busy) { kind = k }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                             ) {
-                                Text(label, fontSize = 13.sp, color = if (on) Color.White else TextMain, maxLines = 1)
+                                Text(label, fontSize = 13.sp, color = if (on) TealDark else TextMain, maxLines = 1)
                             }
                         }
                     }

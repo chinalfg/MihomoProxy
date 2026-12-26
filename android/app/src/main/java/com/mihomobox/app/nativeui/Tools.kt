@@ -121,14 +121,14 @@ private fun ToolChip(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (active) SegSelBg else SegUnselBg)
+            .background(if (active) SoftColor else CardColor)
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
             text,
             fontSize = 13.sp,
-            color = if (active) Color.White else TextMain,
+            color = if (active) TealDark else TextSub,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
         )
