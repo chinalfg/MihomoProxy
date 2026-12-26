@@ -103,16 +103,16 @@ fun rememberConfigFilePicker(onUploaded: (JSONObject?) -> Unit): () -> Unit {
     }
 }
 
-/** 首页胶囊左半：启动/停止。运行中绿点+「停止」，停止灰点+「启动」，带内存/CPU。 */
+/** 首页覆写框：免流 / 不免流并排等宽，点选启用对应内置覆写，选中高亮。 */
 @Composable
-fun StartPill(running: Boolean, busy: Boolean, modifier: Modifier = Modifier, memLabel: String = "", onClick: () -> Unit) {
+fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
         modifier
-            .clip(RoundedCornerShape(50))
-            .background(CardColor)
-            .border(1.dp, GlassBorder, RoundedCornerShape(50))
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) SoftColor else CardColor)
+            .border(1.dp, if (selected) Teal else GlassBorder, RoundedCornerShape(16.dp))
             .clickable(enabled = !busy, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -120,55 +120,18 @@ fun StartPill(running: Boolean, busy: Boolean, modifier: Modifier = Modifier, me
             Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(if (running) Color(0xFF2ECC71) else Color(0xFFB0B7C3))
+                .background(if (selected) Color(0xFF2ECC71) else Color(0xFFB0B7C3))
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            when {
-                busy -> "处理中…"
-                running -> "停止"
-                else -> "启动"
-            },
-            fontSize = 13.sp,
-            color = if (running) TealDark else TextSub,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-        if (memLabel.isNotBlank()) {
-            Text("  |  ", color = TextSub, fontSize = 13.sp, maxLines = 1)
-            Text(memLabel, color = TextSub, fontSize = 13.sp, maxLines = 1)
-        }
-    }
-}
-
-/** 首页胶囊右半：当前配置（覆写名），点进覆写选择。 */
-@Composable
-fun ConfigPill(ov: JSONObject?, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val on = overrideActive(ov)
-    val label = if (on) {
-        ov?.optString("name").orEmpty().ifBlank { "已选覆写" }
-    } else {
-        "无覆写"
-    }
-    Row(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(CardColor)
-            .border(1.dp, GlassBorder, RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Text("配置 · ", color = TextSub, fontSize = 13.sp, maxLines = 1)
-        Text(
             label,
-            fontSize = 13.sp,
-            color = if (on) TealDark else TextSub,
-            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = 15.sp,
+            color = if (selected) TealDark else TextMain,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,
         )
-        Text(" ›", color = TextSub, fontSize = 13.sp, maxLines = 1)
+        Text(" 配置", fontSize = 13.sp, color = TextSub, maxLines = 1)
+        if (selected) Text(" ✓", fontSize = 13.sp, color = TealDark, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

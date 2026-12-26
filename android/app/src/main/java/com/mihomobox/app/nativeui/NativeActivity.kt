@@ -465,7 +465,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var overrideData by remember { mutableStateOf<JSONObject?>(null) }
-    var showOverride by remember { mutableStateOf(false) }
     var tunStack by remember { mutableStateOf("gvisor") }
     var egress by remember { mutableStateOf<JSONObject?>(null) }
     var quota by remember { mutableStateOf<JSONObject?>(null) }
@@ -601,6 +600,12 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Text("PRE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealDark)
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.running) {
+                val mem = state.overview?.optLong("mem_mib", 0) ?: 0
+                val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
+                Text("内存 $mem MB · CPU ${cpu.toInt()}%", fontSize = 12.sp, color = TextSub, maxLines = 1)
             }
         }
 
@@ -900,32 +905,55 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 状态卡下胶囊行拆两半：左启动/停止（带内存/CPU），右当前配置
-        val mem = state.overview?.optLong("mem_mib", 0) ?: 0
-        val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
+        // 状态卡下：只要覆写，免流 / 不免流两个框并排等宽，点选启用
+        var overrideBusy by remember { mutableStateOf(false) }
+        fun selectBuiltin(label: String) {
+            if (overrideBusy) return
+            overrideBusy = true
+            AppScope.launch {
+                try {
+                    var data = overrideData
+                    if (data?.optJSONArray("builtins") == null) {
+                        data = Api.request("GET", "/api/override")
+                        overrideData = data
+                    }
+                    val builtins = data?.optJSONArray("builtins")
+                    var target: JSONObject? = null
+                    if (builtins != null) {
+                        for (i in 0 until builtins.length()) {
+                            val b = builtins.optJSONObject(i) ?: continue
+                            if (b.optString("name") == label) { target = b; break }
+                        }
+                    }
+                    if (target == null) throw Exception("找不到内置覆写「$label」")
+                    val payload = JSONObject()
+                        .put("name", label)
+                        .put("enabled", true)
+                        .put("kind", "js")
+                        .put("content", target.optString("content"))
+                    Api.request("PUT", "/api/override", JSONObject().put("override", payload))
+                    overrideData = try { Api.request("GET", "/api/override") } catch (e: Exception) { data }
+                    Toast.makeText(context, "已启用「$label」配置", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    showErrorToast(context, e)
+                } finally {
+                    overrideBusy = false
+                }
+            }
+        }
+        val currentOv = overrideData?.optJSONObject("override")
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StartPill(
-                running = state.running,
-                busy = busy,
-                modifier = Modifier.weight(1f),
-                memLabel = if (state.running) "$mem MB · ${cpu.toInt()}%" else "",
-            ) { togglePower() }
-            ConfigPill(
-                overrideData?.optJSONObject("override"),
-                modifier = Modifier.weight(1f),
-            ) {
-                scope.launch {
-                    try {
-                        overrideData = Api.request("GET", "/api/override")
-                    } catch (e: Exception) {
-                        // 沿用上次数据
-                    }
-                    showOverride = true
-                }
+            for (label in listOf("免流", "不免流")) {
+                OverrideBox(
+                    label = label,
+                    selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
+                    busy = overrideBusy,
+                    modifier = Modifier.weight(1f),
+                ) { selectBuiltin(label) }
             }
         }
 
@@ -1111,13 +1139,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
     }
-    }
-    if (showOverride) {
-        OverrideDialog(
-            initial = overrideData,
-            onDismiss = { showOverride = false },
-            onChanged = { overrideData = it },
-        )
     }
 
 }
