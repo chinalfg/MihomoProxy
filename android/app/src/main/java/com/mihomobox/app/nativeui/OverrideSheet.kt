@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -138,7 +141,7 @@ fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modif
                 .background(if (selected) Color.White.copy(alpha = 0.45f) else SoftColor)
                 .clickable(enabled = !busy, onClick = onEdit),
             contentAlignment = Alignment.Center,
-        ) { Text("✎", fontSize = 14.sp, color = TealDark, fontWeight = FontWeight.Bold) }
+        ) { Icon(Icons.Filled.Edit, contentDescription = "编辑配置", tint = TealDark, modifier = Modifier.size(15.dp)) }
     }
 }
 
