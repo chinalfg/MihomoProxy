@@ -16,6 +16,13 @@ function main(config) {
       timeout: 2000,
     },
   };
+  // 国内免流直连节点走国内运营商出口，连不到 gstatic，健康检查改用百度。
+  const cnHealthCheck = {
+    enable: true,
+    url: "https://www.baidu.com",
+    interval: 86400,
+    timeout: 2000,
+  };
   const hostOverride = {
     "override-expr": [
       '.servername = "v.qq.com"',
@@ -157,12 +164,14 @@ function main(config) {
     "百度直连": {
       type: "http",
       ...providersBase,
+      "health-check": cnHealthCheck,
       url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/BaiduDirect",
       override: { "additional-prefix": "百度直连/" },
     },
     "钉钉直连": {
       type: "http",
       ...providersBase,
+      "health-check": cnHealthCheck,
       url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/DingTalkDirect",
       override: {
         "additional-prefix": "钉钉直连/",
@@ -175,18 +184,21 @@ function main(config) {
     "CNS订阅": {
       type: "http",
       ...providersBase,
+      "health-check": cnHealthCheck,
       url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/cns",
       override: { "additional-prefix": "CNS订阅/", ...hostOverride },
     },
     "免流订阅": {
       type: "http",
       ...providersBase,
+      "health-check": cnHealthCheck,
       url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/MLSub",
       override: { "additional-prefix": "免流订阅/", ...hostOverride },
     },
     "免流节点": {
       type: "file",
       ...providersBase,
+      "health-check": cnHealthCheck,
       path: "./proxies/免流节点.yaml",
       override: { "additional-prefix": "免流节点/", ...hostOverride },
     },

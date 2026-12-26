@@ -105,31 +105,32 @@ proxies:
   - { name: 直连出口, type: direct }
 
 代理合集: &providers { interval: 3600, proxy: 订阅出口, health-check: { enable: true, url: https://www.gstatic.com/generate_204, interval: 86400, timeout: 2000 } }
+国内代理合集: &cn_providers { interval: 3600, proxy: 订阅出口, health-check: { enable: true, url: https://www.baidu.com, interval: 86400, timeout: 2000 } }
 混淆覆写: &host { override-expr: ['.servername = "v.qq.com"', '.sni = .servername', '(select(.network == "ws") | .["ws-opts"].headers.Host) = .servername', '(select(.network == "http") | .["http-opts"].headers.Host) = [.servername]', '(select(.network == "h2") | .["h2-opts"].headers.Host) = [.servername]', '(select(.network == "xhttp") | .["xhttp-opts"].headers.Host) = .servername', '(select(.type == "cns") | .headers.Host) = .servername'] }
 proxy-providers:
   百度直连:
     type: http
-    <<: *providers
+    <<: *cn_providers
     url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/BaiduDirect"
     override: { additional-prefix: "百度直连/" }
   钉钉直连:
     type: http
-    <<: *providers
+    <<: *cn_providers
     url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/DingTalkDirect"
     override: { additional-prefix: "钉钉直连/", override-expr: ['.path = "gw.alicdn.com"', '(select(.type == "http") | .path) = ("@" + .path)'] }
   CNS订阅:
     type: http
-    <<: *providers
+    <<: *cn_providers
     url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/cns"
     override: { additional-prefix: "CNS订阅/", <<: *host }
   免流订阅:
     type: http
-    <<: *providers
+    <<: *cn_providers
     url: "https://gist.githubusercontent.com/jieluojun/d4b528ee3418740112357a80e940d912/raw/MLSub"
     override: { additional-prefix: "免流订阅/", <<: *host }
   免流节点:
     type: file
-    <<: *providers
+    <<: *cn_providers
     path: ./proxies/免流节点.yaml
     override: { additional-prefix: "免流节点/", <<: *host }
   非免订阅:

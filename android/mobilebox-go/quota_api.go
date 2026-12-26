@@ -230,8 +230,8 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	prefix := "/api/mihomo/"
 	suffix := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	target := fmt.Sprintf("http://%s:%d/%s", ctlHost, ctlPort, suffix)
-	if r.URL.RawQuery != "" {
-		target += "?" + r.URL.RawQuery
+	if query := s.rewriteDelayProbe(r.URL.EscapedPath(), r.URL.RawQuery); query != "" {
+		target += "?" + query
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 	// PATCH /configs 的保存分支必须在 isRunning 检查之前：停机时也要能存
