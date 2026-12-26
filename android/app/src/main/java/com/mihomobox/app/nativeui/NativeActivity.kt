@@ -461,7 +461,7 @@ fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui
 }
 
 
-/** 灰色框分段行：左标签 + 右等宽胶囊按钮（选中白色高亮+主题色字，无蓝色）。 */
+/** 灰色框分段行：左标签 + 右等宽胶囊按钮（选中半透明蓝毛玻璃白字，未选深灰半透明白字）。 */
 @Composable
 private fun SegRow(label: String, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -480,19 +480,18 @@ private fun SegBtn(
     onEdit: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val dark = LiveTheme.palette.dark
     Row(
         modifier
             .height(38.dp)
             .clip(RoundedCornerShape(50))
             .background(
-                when {
-                    selected -> LiveTheme.palette.card.copy(alpha = 0.9f)
-                    dark -> Color.White.copy(alpha = 0.08f)
-                    else -> Color.White.copy(alpha = 0.35f)
-                },
+                if (selected) Color(0xFF0A84FF).copy(alpha = 0.55f) else Color(0xFF3A3A3C).copy(alpha = 0.55f),
             )
-            .border(1.dp, if (selected) GlassBorder else GlassBorder.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .border(
+                1.dp,
+                if (selected) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.15f),
+                RoundedCornerShape(50),
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -500,7 +499,7 @@ private fun SegBtn(
     ) {
         Text(
             label, fontSize = 15.sp, maxLines = 1,
-            color = if (selected) TealDark else TextMain,
+            color = Color.White,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         )
         if (onEdit != null) {
@@ -512,7 +511,7 @@ private fun SegBtn(
             ) {
                 Icon(
                     Icons.Filled.Edit, contentDescription = "编辑配置",
-                    tint = if (selected) TealDark else TextSub,
+                    tint = if (selected) Color.White else Color.White.copy(alpha = 0.75f),
                     modifier = Modifier.size(13.dp),
                 )
             }
