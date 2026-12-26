@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
-import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -321,10 +320,9 @@ private fun S2Page(
                 bitmap = bgBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-                    .blur(28.dp),
+                modifier = Modifier.fillMaxSize(),
             )
-            Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.18f)))
+            Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.08f)))
         }
         Column(
             Modifier

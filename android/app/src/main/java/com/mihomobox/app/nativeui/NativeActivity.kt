@@ -9,7 +9,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
-import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -241,11 +240,10 @@ fun ThemedRoot(content: @Composable () -> Unit) {
                         bitmap = bgBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        // 毛玻璃垫底：背景图真模糊（API31+ RenderEffect，低版本自动无模糊回退）
-                        modifier = Modifier.fillMaxSize()
-                            .blur(28.dp),
+                        // 背景图原样显示不模糊，毛玻璃靠卡片半透明+边框
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.18f)))
+                    Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.08f)))
                 }
                 content()
             }
