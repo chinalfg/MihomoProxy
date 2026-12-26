@@ -514,6 +514,51 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         }
     }
 
+    // 启停共用：花瓣开关和左半胶囊都走这里
+    fun togglePower() {
+        if (busy) return
+        busy = true
+        val action = if (state.running) "stop" else "start"
+        AppScope.launch {
+            try {
+                Api.request("POST", "/api/core/$action", JSONObject())
+                val wantRunning = action != "stop"
+                var done = false
+                for (i in 0 until 80) {
+                    try {
+                        val ov = Api.request("GET", "/api/overview")
+                        state.overview = ov
+                        if (ov.optBoolean("running") == wantRunning) {
+                            done = true
+                            break
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 继续等下一轮
+                    }
+                    delay(500)
+                }
+                Toast.makeText(
+                    context,
+                    when {
+                        done && wantRunning -> "内核已启动"
+                        done -> "内核已停止"
+                        wantRunning -> "启动超时，请查看日志"
+                        else -> "停止超时，请查看日志"
+                    },
+                    if (done) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                ).show()
+            } catch (e: CancellationException) {
+                // 取消静默
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     // 固定间距排布：各区块间距统一 14dp，不再 SpaceBetween 拉出一高一低
     Column(
         Modifier
@@ -778,52 +823,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Box(
                 Modifier
                     .size(110.dp)
-                    .clickable(enabled = !busy) {
-                        busy = true
-                        val action = if (state.running) "stop" else "start"
-                        // 启停轮询最长 40s（内核拉 provider 慢），用 AppScope：切页/重组不取消，
-                        // 否则 rememberCoroutineScope 离开组合会抛错 toast
-                        AppScope.launch {
-                            try {
-                                Api.request("POST", "/api/core/$action", JSONObject())
-                                // 后端异步启停（pending），等 overview 真变了再报
-                                // 结果；旧版立刻 toast「已启动」但状态没变，像卡屏。
-                                val wantRunning = action != "stop"
-                                var done = false
-                                for (i in 0 until 80) {
-                                    try {
-                                        val ov = Api.request("GET", "/api/overview")
-                                        state.overview = ov
-                                        if (ov.optBoolean("running") == wantRunning) {
-                                            done = true
-                                            break
-                                        }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        // 继续等下一轮
-                                    }
-                                    delay(500)
-                                }
-                                Toast.makeText(
-                                    context,
-                                    when {
-                                        done && wantRunning -> "内核已启动"
-                                        done -> "内核已停止"
-                                        wantRunning -> "启动超时，请查看日志"
-                                        else -> "停止超时，请查看日志"
-                                    },
-                                    if (done) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
-                                ).show()
-                            } catch (e: CancellationException) {
-                                // 取消静默，不 toast 原始异常
-                            } catch (e: Exception) {
-                                showErrorToast(context, e)
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
+                    .clickable(enabled = !busy) { togglePower() },
                 contentAlignment = Alignment.Center,
             ) {
                 // 96dp 基准：停止圆 0.92 倍，运行花边 1.10 倍、白盘 0.66 倍
@@ -900,7 +900,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 状态卡下胶囊行：启动·不免流入口（可点）+ 内存/CPU
+        // 状态卡下胶囊行拆两半：左启动/停止（带内存/CPU），右当前配置
         val mem = state.overview?.optLong("mem_mib", 0) ?: 0
         val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
         Row(
@@ -908,10 +908,15 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OverridePill(
+            StartPill(
+                running = state.running,
+                busy = busy,
+                modifier = Modifier.weight(1f),
+                memLabel = if (state.running) "$mem MB · ${cpu.toInt()}%" else "",
+            ) { togglePower() }
+            ConfigPill(
                 overrideData?.optJSONObject("override"),
                 modifier = Modifier.weight(1f),
-                memLabel = if (state.running) "内存 $mem MB · CPU ${cpu.toInt()}%" else "",
             ) {
                 scope.launch {
                     try {

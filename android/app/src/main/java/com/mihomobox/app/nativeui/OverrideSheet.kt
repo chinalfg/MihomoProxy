@@ -103,17 +103,52 @@ fun rememberConfigFilePicker(onUploaded: (JSONObject?) -> Unit): () -> Unit {
     }
 }
 
-/**
- * 首页状态卡下胶囊行：「配置覆写」入口 + 内存/CPU（memLabel 非空时显示）。
- * 已选：绿点 + 「启动 · 免流」；未选：灰点 + 「不启动」。
- */
+/** 首页胶囊左半：启动/停止。运行中绿点+「停止」，停止灰点+「启动」，带内存/CPU。 */
 @Composable
-fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, memLabel: String = "", onClick: () -> Unit) {
+fun StartPill(running: Boolean, busy: Boolean, modifier: Modifier = Modifier, memLabel: String = "", onClick: () -> Unit) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(CardColor)
+            .border(1.dp, GlassBorder, RoundedCornerShape(50))
+            .clickable(enabled = !busy, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (running) Color(0xFF2ECC71) else Color(0xFFB0B7C3))
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            when {
+                busy -> "处理中…"
+                running -> "停止"
+                else -> "启动"
+            },
+            fontSize = 13.sp,
+            color = if (running) TealDark else TextSub,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        if (memLabel.isNotBlank()) {
+            Text("  |  ", color = TextSub, fontSize = 13.sp, maxLines = 1)
+            Text(memLabel, color = TextSub, fontSize = 13.sp, maxLines = 1)
+        }
+    }
+}
+
+/** 首页胶囊右半：当前配置（覆写名），点进覆写选择。 */
+@Composable
+fun ConfigPill(ov: JSONObject?, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val on = overrideActive(ov)
     val label = if (on) {
-        "启动 · " + ov?.optString("name").orEmpty().ifBlank { "已选覆写" }
+        ov?.optString("name").orEmpty().ifBlank { "已选覆写" }
     } else {
-        "无覆写 · 可直接启动"
+        "无覆写"
     }
     Row(
         modifier
@@ -125,13 +160,7 @@ fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, memLabel: Strin
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (on) Color(0xFF2ECC71) else Color(0xFFB0B7C3))
-        )
-        Spacer(Modifier.width(8.dp))
+        Text("配置 · ", color = TextSub, fontSize = 13.sp, maxLines = 1)
         Text(
             label,
             fontSize = 13.sp,
@@ -140,10 +169,6 @@ fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, memLabel: Strin
             maxLines = 1,
         )
         Text(" ›", color = TextSub, fontSize = 13.sp, maxLines = 1)
-        if (memLabel.isNotBlank()) {
-            Text("  |  ", color = TextSub, fontSize = 13.sp, maxLines = 1)
-            Text(memLabel, color = TextSub, fontSize = 13.sp, maxLines = 1)
-        }
     }
 }
 
