@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -237,11 +239,12 @@ object ThemeStore {
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
-        // 与旧版 applyBg 一致：有背景图时卡片 alpha = opacity/100 * 0.5。
+        // 毛玻璃：卡片恒半透明。有背景图时 alpha = opacity/100 * 0.55，
+        // 无背景图也保持 0.62 透出底色渐变；背景图层真模糊（API31+）垫底。
         val cardAlpha = if (p.bgPath != null) {
-            (p.bgOpacity / 100f * 0.5f).coerceIn(0.1f, 0.5f)
+            (p.bgOpacity / 100f * 0.55f).coerceIn(0.15f, 0.55f)
         } else {
-            1f
+            0.62f
         }
         return if (dark) {
             ThemePalette(
@@ -318,9 +321,10 @@ private fun S2Page(
                 bitmap = bgBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize()
+                    .blur(28.dp),
             )
-            Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.25f)))
+            Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.18f)))
         }
         Column(
             Modifier
@@ -362,7 +366,11 @@ private fun S2Card(p: ThemePalette, content: @Composable ColumnScope.() -> Unit)
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = p.card.copy(alpha = p.cardAlpha)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (p.dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.55f),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(Modifier.padding(18.dp)) { content() }
     }
@@ -564,7 +572,7 @@ private fun InputDialog(
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = p.card,
+        containerColor = p.card.copy(alpha = 0.92f),
         titleContentColor = p.text,
         textContentColor = p.text,
         title = { Text(title) },
@@ -1306,7 +1314,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     if (showResetParams) {
         AlertDialog(
             onDismissRequest = { showResetParams = false },
-            containerColor = p.card,
+            containerColor = p.card.copy(alpha = 0.92f),
             titleContentColor = p.text,
             textContentColor = p.text,
             title = { Text("恢复默认") },
@@ -1348,7 +1356,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     if (showLogLevel) {
         AlertDialog(
             onDismissRequest = { showLogLevel = false },
-            containerColor = p.card,
+            containerColor = p.card.copy(alpha = 0.92f),
             titleContentColor = p.text,
             textContentColor = p.text,
             title = { Text("日志等级") },
@@ -1475,7 +1483,7 @@ private fun QuotaDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = p.card,
+        containerColor = p.card.copy(alpha = 0.92f),
         titleContentColor = p.text,
         textContentColor = p.text,
         title = { Text("设置通用流量配额") },

@@ -1,6 +1,10 @@
 package com.mihomobox.app.nativeui
 
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,13 +46,62 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 全局覆写是否处于「已选并启用」状态。 */
 internal fun overrideActive(ov: JSONObject?): Boolean =
     ov != null && ov.optBoolean("enabled") && ov.optString("content").isNotBlank()
+
+/**
+ * 上传文件配置（yaml/js）：选本地文件 → 按扩展名/内容判类型 →
+ * PUT /api/override 启用。仅订阅页右上角使用。
+ * 返回启动选文件器的 lambda；成功回调带最新 GET /api/override 数据。
+ */
+@Composable
+fun rememberConfigFilePicker(onUploaded: (JSONObject?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        AppScope.launch {
+            try {
+                val (fileName, text) = withContext(Dispatchers.IO) {
+                    var name = "上传配置"
+                    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
+                    }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw Exception("读取文件失败")
+                    if (bytes.size > 2 * 1024 * 1024) throw Exception("文件太大（上限 2MB）")
+                    name to bytes.toString(Charsets.UTF_8)
+                }
+                if (text.isBlank()) throw Exception("文件是空的")
+                val lower = fileName.lowercase()
+                val kind = if (lower.endsWith(".js") || text.contains("function main")) "js" else "yaml"
+                val display = fileName.substringBeforeLast('.').ifBlank { "上传配置" }
+                val payload = JSONObject()
+                    .put("name", display).put("enabled", true)
+                    .put("kind", kind).put("content", text)
+                Api.request("PUT", "/api/override", JSONObject().put("override", payload))
+                val fresh = try { Api.request("GET", "/api/override") } catch (e: Exception) { null }
+                Toast.makeText(context, "已上传并启用「$display」", Toast.LENGTH_SHORT).show()
+                onUploaded(fresh)
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            }
+        }
+    }
+    return {
+        try { launcher.launch(arrayOf("*/*")) }
+        catch (e: Exception) { Toast.makeText(context, "打不开文件选择器", Toast.LENGTH_SHORT).show() }
+    }
+}
 
 /**
  * 首页状态卡下胶囊行：「配置覆写」入口 + 内存/CPU（memLabel 非空时显示）。
@@ -60,14 +113,15 @@ fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, memLabel: Strin
     val label = if (on) {
         "启动 · " + ov?.optString("name").orEmpty().ifBlank { "已选覆写" }
     } else {
-        "不启动"
+        "无覆写 · 可直接启动"
     }
     Row(
         modifier
             .clip(RoundedCornerShape(50))
             .background(CardColor)
+            .border(1.dp, GlassBorder, RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -113,7 +167,6 @@ fun OverrideDialog(
     var name by remember { mutableStateOf(ov?.optString("name").orEmpty()) }
     var kind by remember { mutableStateOf(if (ov?.optString("kind") == "yaml") "yaml" else "js") }
     var content by remember { mutableStateOf(ov?.optString("content").orEmpty()) }
-
     suspend fun submit(override: JSONObject?, toastText: String) {
         val body = JSONObject()
         if (override == null) body.put("override", JSONObject.NULL) else body.put("override", override)
@@ -139,7 +192,12 @@ fun OverrideDialog(
             Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Surface(shape = RoundedCornerShape(24.dp), color = CardColor, modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = LiveTheme.palette.card.copy(alpha = 0.92f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Column(
                     Modifier
                         .verticalScroll(rememberScrollState())
@@ -238,26 +296,32 @@ fun OverrideDialog(
                         shape = RoundedCornerShape(10.dp), colors = fieldColors(),
                     )
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             enabled = !busy, modifier = Modifier.weight(1f),
                             onClick = {
                                 AppScope.launch {
                                     busy = true
-                                    try { submit(null, "已取消，入口显示不启动"); onDismiss() }
+                                    try { submit(null, "已取消覆写，可直接启动"); onDismiss() }
                                     catch (e: Exception) { showErrorToast(context, e) }
                                     finally { busy = false }
                                 }
                             },
                         ) { Text("取消启用", color = TextSub) }
                         Button(
-                            enabled = !busy && content.isNotBlank(), modifier = Modifier.weight(1f),
+                            enabled = !busy, modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = Teal),
                             onClick = {
                                 AppScope.launch {
                                     busy = true
                                     try {
+                                        if (content.isBlank()) {
+                                            // 不选配置也能启动：清掉覆写，订阅原样生效
+                                            submit(null, "未选覆写，可直接启动")
+                                            onDismiss()
+                                            return@launch
+                                        }
                                         val payload = JSONObject()
                                             .put("name", name.trim().ifBlank { "未命名" })
                                             .put("enabled", true)
@@ -269,7 +333,7 @@ fun OverrideDialog(
                                     finally { busy = false }
                                 }
                             },
-                        ) { Text("保存并启用") }
+                        ) { Text(if (content.isBlank()) "无覆写直接启动" else "保存并启用") }
                     }
                 }
             }

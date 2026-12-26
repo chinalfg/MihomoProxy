@@ -1052,7 +1052,8 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
                 .weight(1f),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = CardColor),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
             when {
                 !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -209,6 +210,10 @@ private fun NodeCell(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(if (style == "card") 12.dp else 8.dp))
             .background(bg)
+            .then(
+                if (style == "card") Modifier.border(1.dp, GlassBorder, RoundedCornerShape(12.dp))
+                else Modifier
+            )
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = padV.dp)
     ) {
@@ -689,6 +694,7 @@ fun ProfilesPage(state: AppState) {
     var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
     var busyName by remember { mutableStateOf<String?>(null) }
+    val configPicker = rememberConfigFilePicker { scope.launch { load() } }
 
     suspend fun load() {
         try {
@@ -896,6 +902,9 @@ fun ProfilesPage(state: AppState) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("订阅", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
+            TextButton(onClick = { configPicker() }) {
+                Text("⬆ 上传配置", color = TealDark, maxLines = 1)
+            }
             IconButton(onClick = { showImport = true }) {
                 Icon(Icons.Filled.Add, contentDescription = "导入订阅", tint = TealDark)
             }

@@ -3,6 +3,7 @@ package com.mihomobox.app.nativeui
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -329,6 +330,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(50))
                 .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(50))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -833,6 +835,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                     .heightIn(max = 640.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(CardColor)
+                    .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
                     .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

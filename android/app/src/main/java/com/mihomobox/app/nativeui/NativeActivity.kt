@@ -8,6 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -101,6 +102,13 @@ val TealDark: Color
         androidx.compose.ui.graphics.lerp(LiveTheme.palette.primary, Color.Black, 0.18f)
     }
 val CardColor: Color get() = LiveTheme.palette.card.copy(alpha = LiveTheme.palette.cardAlpha)
+/** 毛玻璃高光边框：浅色白边、深色淡白边。 */
+val GlassBorder: Color
+    get() = if (LiveTheme.palette.dark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.White.copy(alpha = 0.55f)
+    }
 val SoftColor: Color get() = LiveTheme.palette.primarySoft
 val BorderColor: Color get() = LiveTheme.palette.border
 const val LOGO_B64 = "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"
@@ -210,7 +218,7 @@ fun ThemedRoot(content: @Composable () -> Unit) {
         darkColorScheme(
             primary = palette.primary,
             background = palette.bg,
-            surface = palette.card,
+            surface = palette.card.copy(alpha = 0.92f),
             onSurface = palette.text,
             onBackground = palette.text,
         )
@@ -218,7 +226,7 @@ fun ThemedRoot(content: @Composable () -> Unit) {
         lightColorScheme(
             primary = palette.primary,
             background = palette.bg,
-            surface = palette.card,
+            surface = palette.card.copy(alpha = 0.92f),
             onSurface = palette.text,
             onBackground = palette.text,
         )
@@ -233,9 +241,11 @@ fun ThemedRoot(content: @Composable () -> Unit) {
                         bitmap = bgBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        // 毛玻璃垫底：背景图真模糊（API31+ RenderEffect，低版本自动无模糊回退）
+                        modifier = Modifier.fillMaxSize()
+                            .blur(28.dp),
                     )
-                    Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.25f)))
+                    Box(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.18f)))
                 }
                 content()
             }
@@ -299,21 +309,27 @@ fun AppShell() {
         containerColor = Color.Transparent,
         bottomBar = {
             // 悬浮胶囊底栏（原版同款）：白底大圆角、左右/底部留边距
-            Row(
+            // 四项严格等宽：按可用宽均分算死每项宽度，选中胶囊与未选同宽居中
+            BoxWithConstraints(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(CardColor)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
+                    .padding(6.dp)
             ) {
+                val itemWidth = (maxWidth - 4.dp * (Tab.entries.size - 1)) / Tab.entries.size
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 Tab.entries.forEach { t ->
                     val selected = tab == t
                     Column(
                         Modifier
-                            .weight(1f)
+                            .width(itemWidth)
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (selected) SoftColor else Color.Transparent)
                             .clickable { tab = t; subPage = null }
@@ -333,6 +349,7 @@ fun AppShell() {
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         )
                     }
+                }
                 }
             }
         }
@@ -437,7 +454,8 @@ fun WhiteCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = CardColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(Modifier.padding(18.dp)) { content() }
     }
@@ -498,15 +516,13 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         }
     }
 
-    // 内容纵向撑满分散排布，快捷入口贴近底部导航；小屏可滚动防溢出
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // 固定间距排布：各区块间距统一 14dp，不再 SpaceBetween 拉出一高一低
     Column(
         Modifier
-            .fillMaxWidth()
-            .heightIn(min = maxHeight)
+            .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -546,7 +562,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         }
 
         // FlClash 仪表盘整张状态卡：状态胶囊 + 国旗/IP/标签 +
-        // 运行时长/组织 + 右侧花瓣电源开关，粉色渐变底（深色主题转暗粉）
+        // 运行时长/组织 + 右侧花瓣电源开关，透明毛玻璃底（同其他卡）
         val egressInfo = egress?.optJSONObject(if (state.running) "proxied" else "direct")
         val exitIp = egressInfo?.optString("ip", "")?.ifBlank { "—" } ?: "—"
         val exitOrg = egressInfo?.optString("org", "")?.ifBlank { "—" } ?: "—"
@@ -561,21 +577,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
-                .background(
-                    if (LiveTheme.palette.dark) {
-                        Brush.linearGradient(
-                            listOf(Color(0xFF3B2A2E), Color(0xFF2B2126)),
-                        )
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                Color(0xFFFFF7F7),
-                                Color(0xFFFDECEC),
-                                Color(0xFFFBE0E0),
-                            ),
-                        )
-                    },
-                )
+                // 透明毛玻璃：同其他卡 CardColor，无粉底
+                .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
                 .padding(18.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -704,8 +708,10 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
+                            // 标签行恒占高，无标签时也不塌，卡高稳定
+                            Spacer(Modifier.height(6.dp))
+                            Box(Modifier.height(24.dp)) {
                             if (ipType.isNotBlank() || quality.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (ipType.isNotBlank()) {
                                         Box(
@@ -732,9 +738,10 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                                     }
                                 }
                             }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row {
                         Column {
                             Text("运行时长", fontSize = 13.sp, color = TextSub, maxLines = 1)
@@ -900,10 +907,12 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             OverridePill(
                 overrideData?.optJSONObject("override"),
+                modifier = Modifier.weight(1f),
                 memLabel = if (state.running) "内存 $mem MB · CPU ${cpu.toInt()}%" else "",
             ) {
                 scope.launch {
@@ -1025,8 +1034,10 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         )
                 )
             }
+            // 配额行恒占高，无数据时占位，节点卡高度稳定
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.height(16.dp)) {
             if (quotaAvailable) {
-                Spacer(Modifier.height(8.dp))
                 val expire = quota?.optLong("expire", 0L) ?: 0L
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1045,6 +1056,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         )
                     }
                 }
+            } else {
+                Text("配额 —", fontSize = 12.sp, color = TextSub, maxLines = 1)
+            }
             }
         }
 
@@ -1064,15 +1078,18 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
+                        .height(88.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = CardColor),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 ) {
                     Column(
                         Modifier
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
@@ -1090,7 +1107,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 }
             }
         }
-    }
     }
     }
     if (showOverride) {
