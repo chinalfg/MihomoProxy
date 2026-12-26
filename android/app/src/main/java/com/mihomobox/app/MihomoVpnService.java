@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import mobilebox.Mobilebox;
+import com.mihomobox.app.nativeui.NativeActivity;
 
 public class MihomoVpnService extends VpnService {
     public static final String ACTION_START = "com.mihomobox.app.START";
@@ -46,7 +47,7 @@ public class MihomoVpnService extends VpnService {
     }
 
     private Notification buildNotification() {
-        Intent open = new Intent(this, MainActivity.class);
+        Intent open = new Intent(this, NativeActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -106,12 +107,7 @@ public class MihomoVpnService extends VpnService {
         builder.setBlocking(false);
         builder.setSession("Mihomo Proxy");
         builder.setMetered(false);
-        try {
-            builder.addDisallowedApplication(getPackageName());
-        } catch (Exception e) {
-            Log.w(MihomoBoxApp.TAG, "addDisallowedApplication failed", e);
-            log("warning", "排除自身应用失败: " + e.getMessage());
-        }
+        applyPerAppProxy(builder);
         ParcelFileDescriptor pfd = builder.establish();
         if (pfd == null) {
             throw new IllegalStateException("系统拒绝建立 VPN（establish 返回 null）");
@@ -125,6 +121,54 @@ public class MihomoVpnService extends VpnService {
             throw new IllegalStateException("内核启动失败: " + t.getMessage());
         }
         log("info", "内核已启动");
+    }
+
+    /**
+     * 分应用代理：allowed 与 disallowed 只能二选一（系统限制，混用抛异常）。
+     * allow 模式且选中非空：只有选中应用进 TUN，自身不在名单内自动直连；
+     * deny 模式：选中应用 + 自身直连，其余进 TUN；
+     * all 模式或 allow 名单为空：只排除自身（原行为，防内核出站回环）。
+     */
+    private void applyPerAppProxy(Builder builder) {
+        String mode = PerAppProxyStore.getMode(this);
+        java.util.Set<String> packages = PerAppProxyStore.getPackages(this);
+        packages.remove(getPackageName());
+        if (PerAppProxyStore.MODE_ALLOW.equals(mode) && !packages.isEmpty()) {
+            int ok = 0;
+            for (String pkg : packages) {
+                try {
+                    builder.addAllowedApplication(pkg);
+                    ok++;
+                } catch (Exception e) {
+                    Log.w(MihomoBoxApp.TAG, "addAllowedApplication failed: " + pkg, e);
+                }
+            }
+            log("info", "分应用代理：仅 " + ok + " 个选中应用走代理");
+            if (ok > 0) {
+                return;
+            }
+            // 名单里的应用全被卸载等极端情况：allowed 一个都没加上时
+            // establish 会让所有应用直连（等于没开代理），回退排除自身。
+            log("warning", "分应用名单全部失效，回退全部代理");
+        }
+        try {
+            builder.addDisallowedApplication(getPackageName());
+        } catch (Exception e) {
+            Log.w(MihomoBoxApp.TAG, "addDisallowedApplication failed", e);
+            log("warning", "排除自身应用失败: " + e.getMessage());
+        }
+        if (PerAppProxyStore.MODE_DENY.equals(mode)) {
+            int ok = 0;
+            for (String pkg : packages) {
+                try {
+                    builder.addDisallowedApplication(pkg);
+                    ok++;
+                } catch (Exception e) {
+                    Log.w(MihomoBoxApp.TAG, "addDisallowedApplication failed: " + pkg, e);
+                }
+            }
+            log("info", "分应用代理：" + ok + " 个选中应用不走代理");
+        }
     }
 
     private void shutdown() {

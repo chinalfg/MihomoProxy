@@ -1360,6 +1360,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                     "运行参数" to "端口、局域网、IPv6、日志与 TUN 栈",
                     "DNS 设置" to "Fake-IP、上游 DNS、域名策略",
                     "域名嗅探" to "从连接中嗅探 TLS / HTTP / QUIC 域名",
+                    "分应用代理" to "选应用走 / 不走代理",
                     "主题" to "背景图、透明度、深浅色",
                     "关于" to "版本与免责声明",
                 ).forEach { (title, desc) ->

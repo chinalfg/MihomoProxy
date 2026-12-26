@@ -120,7 +120,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var ovInterval by remember { mutableStateOf("5") }
     var ovBg by remember { mutableStateOf("#0B1B3A") }
     var ovFg by remember { mutableStateOf("#35D07F") }
-    var ovTemplate by remember { mutableStateOf("时: t2\\n剩: g1\\n耗: c\\n免: f") }
+    var ovTemplate by remember { mutableStateOf("卡名\\n时: t2\\n剩: g1\\n耗: c\\n免: f") }
 
     fun toast(msg: String, long: Boolean = false) {
         if (msg.isBlank()) return // 协程取消的 friendlyError 为空串，静默
@@ -160,7 +160,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         ovFg = r.optString("fg_color", "#35D07F").ifBlank { "#35D07F" }
         // 后端存的是真实换行，输入框里反转成字面 \n 显示（与占位提示一致）
         ovTemplate = r.optString("template", "")
-            .ifBlank { "时: t2\\n剩: g1\\n耗: c\\n免: f" }
+            .ifBlank { "卡名\\n时: t2\\n剩: g1\\n耗: c\\n免: f" }
             .replace("\n", "\\n")
     }
 
@@ -228,6 +228,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     // 回填上次 GET 到的已存值提交，效果才是「留空保留原值」。显式填 0 照常提交。
     suspend fun saveOverlay() {
         val body = JSONObject()
+        body.put("carrier", carrier)
         ovFont.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { body.put("font_size", it) }
         val pad = ovPad.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
             ?: overlay?.takeIf { it.has("padding") && !it.isNull("padding") }
@@ -257,6 +258,12 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     }
     LaunchedEffect(carrier) {
         if (carrier == "telecom" && telecom == null) loadTelecom()
+        // 悬浮窗跟随当前选中的运营商：选联通显示联通，选电信显示电信
+        runCatching {
+            val r = Api.request("PUT", "/api/unicom/overlay", JSONObject().put("carrier", carrier))
+            overlay = r
+            overlayPreview = r.optString("text", "")
+        }
     }
     LaunchedEffect(overlayOpen) {
         if (overlayOpen) {
@@ -344,6 +351,11 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                         .clickable {
                             carrier = key
                             prefs.edit().putString("mihomo-carrier", key).apply()
+                            scope.launch {
+                                runCatching {
+                                    Api.request("PUT", "/api/unicom/overlay", JSONObject().put("carrier", key))
+                                }
+                            }
                         }
                         .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center,
@@ -923,17 +935,18 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             TrafficField(
-                label = "显示内容模板",
+                label = "自定义显示内容（可编辑）",
                 value = ovTemplate,
                 onValueChange = { ovTemplate = it },
-                placeholder = "时: t2\\n剩: g1\\n耗: c\\n免: f",
+                placeholder = "卡名\\n时: t2\\n剩: g1\\n耗: c\\n免: f",
                 minLines = 3,
             )
             Spacer(Modifier.height(8.dp))
             Note(
-                "占位符：t1 日期 t2 时间 g1 通用剩余 g2 通用总量 c 通用已用 f 定向已用 " +
-                    "f2 定向总量 m 余额 p 套餐名；电信：d1 通用剩余 d2 通用总量 dc 通用已用 " +
-                    "df 定向已用 df2 定向总量 dm 余额；\\n 换行。"
+                "自己改，保存后悬浮窗就按这个显示，不会自动加行。联通电信同一套占位符，" +
+                    "选联通显示联通、选电信显示电信：卡名 运营商 t1 日期 t2 时间 " +
+                    "g1 通用剩余 g2 通用总量 c 通用已用 f 定向已用 f2 定向总量 m 余额 p 套餐名；" +
+                    "\\n 换行。"
             )
             Spacer(Modifier.height(12.dp))
             Text("悬浮窗预览", fontSize = 13.sp, color = TextSub)

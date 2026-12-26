@@ -28,11 +28,19 @@ func TestRenderOverlayText(t *testing.T) {
 	if !strings.Contains(text, "500MB") { // consumed general
 		t.Errorf("expected consumed 500MB in text: %q", text)
 	}
-	if !strings.Contains(text, "电: 1.00GB") { // telecom remaining 1124-100=1024MB
-		t.Errorf("expected telecom remaining in text: %q", text)
+	if !strings.Contains(text, "联通") || strings.Contains(text, "电信") {
+		t.Errorf("expected only selected unicom block: %q", text)
+	}
+	if strings.Count(text, "剩:") != 1 {
+		t.Errorf("expected template rendered once: %q", text)
 	}
 	if !strings.Contains(text, "200MB") { // free used
 		t.Errorf("expected free 200MB in text: %q", text)
+	}
+	cfg.Carrier = "telecom"
+	text, _ = renderOverlayText(cfg, st, telecomStore{Current: &unicomUsage{GeneralUsed: 100, GeneralTotal: 1124}, Balance: "10.00"})
+	if !strings.Contains(text, "电信") || strings.Contains(text, "联通") || !strings.Contains(text, "1.00GB") {
+		t.Errorf("expected only telecom with same g1 placeholder: %q", text)
 	}
 }
 

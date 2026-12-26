@@ -17,7 +17,8 @@ import (
 type overlayConfig struct {
 	Enabled     bool    `json:"enabled"`
 	FontSize    float64 `json:"font_size"`    // sp
-	Template    string  `json:"template"`     // placeholders: t1 t2 g1 g2 c f f2 m p (unicom), d1 d2 dc df df2 dm (telecom)
+	Template    string  `json:"template"`     // unified placeholders for the selected carrier: 卡名 t1 t2 g1 g2 c f f2 m p
+	Carrier     string  `json:"carrier"`      // selected carrier shown: "unicom" or "telecom"
 	Padding     float64 `json:"padding"`      // dp
 	Radius      float64 `json:"radius"`       // dp
 	BgColor     string  `json:"bg_color"`     // #RRGGBB
@@ -29,7 +30,8 @@ func defaultOverlay() overlayConfig {
 	return overlayConfig{
 		Enabled:     false,
 		FontSize:    8,
-		Template:    "时: t2\n剩: g1\n耗: c\n免: f\n电: d1",
+		Template:    "卡名\n时: t2\n剩: g1\n耗: c\n免: f",
+		Carrier:     "unicom",
 		Padding:     5,
 		Radius:      5,
 		BgColor:     "#0B1B3A",
@@ -69,8 +71,11 @@ func (s *appState) loadOverlay() overlayConfig {
 	if cfg.FgColor == "" {
 		cfg.FgColor = "#35D07F"
 	}
+	if cfg.Carrier != "telecom" {
+		cfg.Carrier = "unicom"
+	}
 	if strings.TrimSpace(cfg.Template) == "" {
-		cfg.Template = "时: t2\n剩: g1\n耗: c\n免: f\n电: d1"
+		cfg.Template = "卡名\n时: t2\n剩: g1\n耗: c\n免: f"
 	}
 	return cfg
 }
@@ -97,65 +102,53 @@ func overlayFmt(mb float64) string {
 	return fmt.Sprintf("%.0fMB", mb)
 }
 
-// renderOverlayText expands the template placeholders against the latest
-// unicom data. hasData is false when no query has ever succeeded.
+// renderOverlayText expands the template with one unified placeholder set
+// for the selected carrier only (cfg.Carrier): 选联通显示联通，选电信显示电信。
+// 卡名 = carrier name; t1/t2 date/time; g1/g2/c general left/total/used;
+// f/f2 free used/total; m balance; p package. Legacy telecom-only
+// placeholders (d1 d2 dc df df2 dm) still resolve to telecom values.
 func renderOverlayText(cfg overlayConfig, st unicomStore, tc telecomStore) (string, bool) {
 	now := time.Now()
-	cur := st.Current
+	name, cur, balance, pkg := "联通", st.Current, st.Balance, st.Package
+	if cfg.Carrier == "telecom" {
+		name, cur, balance, pkg = "电信", tc.Current, tc.Balance, ""
+	}
 	hasData := cur != nil
-
-	generalUsed := 0.0
-	generalTotal := 0.0
-	freeUsed := 0.0
-	freeTotal := 0.0
+	var used, total, freeUsed, freeTotal float64
 	if cur != nil {
-		generalUsed = cur.GeneralUsed
-		generalTotal = cur.GeneralTotal
-		freeUsed = cur.FreeUsed
-		freeTotal = cur.FreeTotal
+		used, total, freeUsed, freeTotal = cur.GeneralUsed, cur.GeneralTotal, cur.FreeUsed, cur.FreeTotal
 	}
-	generalLeft := generalTotal - generalUsed
-	if generalLeft < 0 {
-		generalLeft = 0
-	}
-
-	tcUsed, tcTotal, tcFreeUsed, tcFreeTotal := 0.0, 0.0, 0.0, 0.0
-	if tc.Current != nil {
-		tcUsed = tc.Current.GeneralUsed
-		tcTotal = tc.Current.GeneralTotal
-		tcFreeUsed = tc.Current.FreeUsed
-		tcFreeTotal = tc.Current.FreeTotal
-		if !hasData {
-			hasData = true
-		}
-	}
-	tcLeft := tcTotal - tcUsed
-	if tcLeft < 0 {
-		tcLeft = 0
+	left := total - used
+	if left < 0 {
+		left = 0
 	}
 	vals := map[string]string{
-		"t1":  now.Format("01-02"),
-		"t2":  now.Format("15:04"),
-		"g1":  overlayFmt(generalLeft),
-		"g2":  overlayFmt(generalTotal),
-		"c":   overlayFmt(generalUsed),
-		"f":   overlayFmt(freeUsed),
-		"f2":  overlayFmt(freeTotal),
-		"m":   strings.TrimSpace(st.Balance),
-		"p":   strings.TrimSpace(st.Package),
-		"d1":  overlayFmt(tcLeft),
-		"d2":  overlayFmt(tcTotal),
-		"dc":  overlayFmt(tcUsed),
-		"df":  overlayFmt(tcFreeUsed),
-		"df2": overlayFmt(tcFreeTotal),
-		"dm":  strings.TrimSpace(tc.Balance),
+		"卡名": name,
+		"t1": now.Format("01-02"),
+		"t2": now.Format("15:04"),
+		"g1": overlayFmt(left),
+		"g2": overlayFmt(total),
+		"c":  overlayFmt(used),
+		"f":  overlayFmt(freeUsed),
+		"f2": overlayFmt(freeTotal),
+		"m":  strings.TrimSpace(balance),
+		"p":  strings.TrimSpace(pkg),
+	}
+	// Legacy d* placeholders always mean telecom.
+	{
+		var u, t, fu, ft float64
+		if tc.Current != nil {
+			u, t, fu, ft = tc.Current.GeneralUsed, tc.Current.GeneralTotal, tc.Current.FreeUsed, tc.Current.FreeTotal
+		}
+		l := t - u
+		if l < 0 {
+			l = 0
+		}
+		vals["d1"], vals["d2"], vals["dc"] = overlayFmt(l), overlayFmt(t), overlayFmt(u)
+		vals["df"], vals["df2"] = overlayFmt(fu), overlayFmt(ft)
+		vals["dm"] = strings.TrimSpace(tc.Balance)
 	}
 	text := cfg.Template
-	// Old templates predate telecom: append its remaining-flow line once
-	// telecom data exists, unless the user already placed a telecom field.
-	if tc.Current != nil && !strings.Contains(text, "d1") && !strings.Contains(text, "dc") && !strings.Contains(text, "dm") {
-		text += "\n电: d1"
-	}
 	keys := make([]string, 0, len(vals))
 	for k := range vals {
 		keys = append(keys, k)
@@ -173,6 +166,7 @@ func (s *appState) overlayPayload(cfg overlayConfig, st unicomStore) map[string]
 		"enabled":      cfg.Enabled,
 		"font_size":    cfg.FontSize,
 		"template":     cfg.Template,
+		"carrier":      cfg.Carrier,
 		"padding":      cfg.Padding,
 		"radius":       cfg.Radius,
 		"bg_color":     cfg.BgColor,
@@ -206,6 +200,9 @@ func (s *appState) handleOverlay(w http.ResponseWriter, r *http.Request) {
 		cfg := s.loadOverlay()
 		if body.FontSize > 0 {
 			cfg.FontSize = body.FontSize
+		}
+		if body.Carrier == "unicom" || body.Carrier == "telecom" {
+			cfg.Carrier = body.Carrier
 		}
 		if v := strings.TrimSpace(body.Template); v != "" {
 			cfg.Template = v

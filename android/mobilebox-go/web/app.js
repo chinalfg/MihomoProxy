@@ -2717,7 +2717,7 @@
       '</div>' +
       '<div class="field"><label class="field-label">显示内容模板</label>' +
       '<textarea class="input uc-ov-tpl" id="ovTpl" rows="3" spellcheck="false">' + esc(ov.template) + '</textarea>' +
-      '<div class="card-note">占位符：<code>t1</code>日期 <code>t2</code>时间 <code>g1</code>通用剩余 <code>g2</code>通用总量 <code>c</code>通用已用 <code>f</code>定向已用 <code>f2</code>定向总量 <code>m</code>余额 <code>p</code>套餐名；电信：<code>d1</code>通用剩余 <code>d2</code>通用总量 <code>dc</code>通用已用 <code>df</code>定向已用 <code>df2</code>定向总量 <code>dm</code>余额；<code>\\n</code> 换行。</div></div>';
+      '<div class="card-note">联通电信同一套占位符，选联通显示联通、选电信显示电信：<code>卡名</code>运营商 <code>t1</code>日期 <code>t2</code>时间 <code>g1</code>通用剩余 <code>g2</code>通用总量 <code>c</code>通用已用 <code>f</code>定向已用 <code>f2</code>定向总量 <code>m</code>余额 <code>p</code>套餐名；<code>\\n</code> 换行。</div></div>';
     html += '<div class="row gap-10">' +
       '<button class="btn sm" id="ovSave">保存</button>' +
       '<button class="btn sm primary" id="ovToggle">' + (show ? '停止' : '启动') + '</button>' +

@@ -138,7 +138,7 @@ class NativeActivity : ComponentActivity() {
         ThemeStore.init(this)
         requestVpnPermission()
         setContent {
-            ThemedRoot { AppShell() }
+            ThemedRoot { AppShell(intent?.getStringExtra("open_page")) }
         }
     }
 
@@ -253,11 +253,20 @@ fun ThemedRoot(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun AppShell() {
+fun AppShell(openPage: String? = null) {
     val state = remember { AppState() }
     var tab by remember { mutableStateOf(Tab.HOME) }
     // 子页面：traffic/host/conns/logs/kernel:params|dns|sniffer/theme/about，null 为主 tab 页
-    var subPage by remember { mutableStateOf<String?>(null) }
+    var subPage by remember { mutableStateOf<String?>(openPage) }
+    // 使用声明：每次冷启动进 App 就弹，同意后本次运行不再弹
+    var showCompliance by remember { mutableStateOf(true) }
+    if (showCompliance) {
+        val activity = LocalContext.current as? ComponentActivity
+        ComplianceDialog(
+            onAgree = { showCompliance = false },
+            onDisagree = { activity?.finish() },
+        )
+    }
 
     // 前后台感知：进后台暂停全部轮询（别在后台打内核控制接口），
     // 回前台 LaunchedEffect 重启立即拉一次。
@@ -369,6 +378,7 @@ fun AppShell() {
                     sub.startsWith("kernel:") -> KernelSettingsPage(
                         state, back, initialTab = sub.removePrefix("kernel:")
                     )
+                    sub == "perapp" -> PerAppProxyPage(state, back)
                     sub == "theme" -> ThemePage(state, back)
                     sub == "about" -> AboutPage(state, back)
                     else -> { subPage = null }
@@ -393,6 +403,7 @@ fun AppShell() {
                         "运行参数" -> "kernel:params"
                         "DNS 设置" -> "kernel:dns"
                         "域名嗅探" -> "kernel:sniffer"
+                        "分应用代理" -> "perapp"
                         "主题" -> "theme"
                         else -> "about"
                     }
