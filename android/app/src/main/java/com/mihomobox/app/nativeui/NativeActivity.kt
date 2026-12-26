@@ -526,7 +526,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var overrideData by remember { mutableStateOf<JSONObject?>(null) }
-    var tunStack by remember { mutableStateOf("gvisor") }
+    var tunStack by remember { mutableStateOf<String?>(null) } // null=未拉到，先不亮栈
     var egress by remember { mutableStateOf<JSONObject?>(null) }
     var quota by remember { mutableStateOf<JSONObject?>(null) }
     // 配额随当前配置走：active 变化（切订阅后回首页）重新拉 GET /api/quota；
@@ -545,7 +545,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             val stack = Api.request("GET", "/api/tun-stack").optString("stack", "gvisor")
             tunStack = if (stack == "mips") "mips" else "gvisor"
         } catch (e: Exception) {
-            // 保持默认显示
+            tunStack = "gvisor" // 拉不到按后端默认
         }
     }
     // 出口随启停刷新：运行中看代理出口，停止看直连出口。
