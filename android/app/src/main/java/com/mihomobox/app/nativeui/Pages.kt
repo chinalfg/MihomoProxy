@@ -694,7 +694,6 @@ fun ProfilesPage(state: AppState) {
     var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
     var busyName by remember { mutableStateOf<String?>(null) }
-    val configPicker = rememberConfigFilePicker { scope.launch { load() } }
 
     suspend fun load() {
         try {
@@ -720,6 +719,8 @@ fun ProfilesPage(state: AppState) {
             if (profiles == null) profiles = emptyList()
         }
     }
+
+    val configPicker = rememberConfigFilePicker { scope.launch { load() } }
 
     /**
      * 逐条导入（链接对话框与剪贴板共用）：http(s) 链接走 url 并按文件名
