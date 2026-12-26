@@ -57,11 +57,15 @@ func (s *appState) rewriteDelayProbe(escapedPath, rawQuery string) string {
 		name = rawName
 	}
 	target := s.customDelayProbeURL()
+	orig := q.Get("url")
 	if target == "" {
 		if !isCnDelayNode(name) {
 			return rawQuery
 		}
 		target = cnDelayProbeURL
+	}
+	if target != orig {
+		s.appendLog("info", "[app] delay probe: "+name+" -> "+target)
 	}
 	q.Set("url", target)
 	return q.Encode()
