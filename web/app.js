@@ -1910,8 +1910,7 @@
     const on = !!(h.enabled && cur);
     const sync = h.sync_sni !== false;
     openModal('自定义 Host',
-      '<div class="card-note">开启后同时替换订阅中 VMess WS 与 HTTP 伪装（http-opts）节点的 Host；勾选「同步 TLS SNI」会同时替换 TLS 握手中的 SNI。保存后内核自动重启。</div>' +
-      '<div class="field" style="margin-top:12px"><label class="field-label">Host</label>' +
+      '<div class="field"><label class="field-label">Host</label>' +
       '<input class="input" id="hmHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
       '<label class="check-line"><input type="checkbox" id="hmHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
       '<div class="modal-actions">' +

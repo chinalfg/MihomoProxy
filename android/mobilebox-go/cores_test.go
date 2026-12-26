@@ -415,6 +415,11 @@ proxies:
   - {name: vmess-http, type: vmess, server: 203.0.113.10, port: 80, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, network: tcp, http-opts: {method: GET, path: [/a], headers: {host: [old.example.com]}}}
   - {name: vmess-http2, type: vmess, server: 203.0.113.11, port: 80, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, network: http}
   - {name: ss-plain, type: ss, server: 203.0.113.12, port: 8388, cipher: aes-256-gcm, password: pw}
+  - {name: vmess-ws-nohost, type: vmess, server: 203.0.113.13, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws}
+  - {name: http-plain, type: http, server: 203.0.113.14, port: 8080}
+proxy-providers:
+  airport: {type: http, url: "https://example.com/sub", override: {override-expr: [".udp = true"]}}
+  plain: {type: http, url: "https://example.com/sub2"}
 `)
 	out, err := patchConfigWith(raw, 7, "gvisor", patchOptions{host: "front.example", syncSNI: true})
 	if err != nil {
@@ -425,8 +430,8 @@ proxies:
 		t.Fatal(err)
 	}
 	proxies, _ := doc["proxies"].([]any)
-	if len(proxies) != 6 {
-		t.Fatalf("proxies = %d, want 6", len(proxies))
+	if len(proxies) != 8 {
+		t.Fatalf("proxies = %d, want 8", len(proxies))
 	}
 	byName := map[string]map[string]any{}
 	for _, item := range proxies {
@@ -483,6 +488,36 @@ proxies:
 	}
 	if _, ok := byName["ss-plain"]["servername"]; ok {
 		t.Fatalf("ss node should not get servername: %v", byName["ss-plain"])
+	}
+
+	// 机场不带 Host 的 vmess+ws：自动补 ws-opts.headers.Host
+	noHost := byName["vmess-ws-nohost"]["ws-opts"].(map[string]any)["headers"].(map[string]any)
+	if noHost["Host"] != "front.example" {
+		t.Fatalf("vmess-ws-nohost Host not added: %v", noHost)
+	}
+	// 纯 HTTP 协议节点：顶层 headers.Host 自动补上
+	httpPlain := byName["http-plain"]["headers"].(map[string]any)
+	if httpPlain["Host"] != "front.example" {
+		t.Fatalf("http-plain Host not added: %v", httpPlain)
+	}
+	// proxy-providers 节点：注入 override-expr，原有规则保留且排在前面
+	providers := doc["proxy-providers"].(map[string]any)
+	airport := providers["airport"].(map[string]any)["override"].(map[string]any)
+	exprs, _ := airport["override-expr"].([]any)
+	if len(exprs) < 3 || exprs[0] != ".udp = true" {
+		t.Fatalf("provider override-expr = %v", exprs)
+	}
+	joined := ""
+	for _, e := range exprs {
+		joined += e.(string) + "\n"
+	}
+	for _, want := range []string{`select(.network == "ws")`, `select(.network == "http")`, `select(.type == "http")`, `"front.example"`} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("provider exprs missing %q: %s", want, joined)
+		}
+	}
+	if _, ok := providers["plain"].(map[string]any)["override"]; !ok {
+		t.Fatalf("plain provider override not created: %v", providers["plain"])
 	}
 
 	// 不开启同步 SNI 时只写 Host 头，不改 SNI。

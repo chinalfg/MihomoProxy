@@ -339,13 +339,6 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                 }
 
                 WhiteCard {
-                    Text(
-                        "开启后同时替换订阅中 VMess WS 与 HTTP 伪装（http-opts）节点的 Host；" +
-                            "勾选「同步 TLS SNI」会同时替换 TLS 握手中的 SNI。保存后内核自动重启。",
-                        fontSize = 13.sp,
-                        color = TextSub,
-                    )
-                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },

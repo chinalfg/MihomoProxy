@@ -586,6 +586,7 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 	}
 
 	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
+	applyCustomHostProviders(doc["proxy-providers"], opts.host, opts.syncSNI)
 	tun, _ := doc["tun"].(map[string]any)
 	if tun == nil {
 		tun = map[string]any{}
@@ -607,9 +608,12 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 	return yaml.Marshal(doc)
 }
 
-// applyCustomHost applies the custom Host to WebSocket and TCP HTTP masquerade
-// (http-opts) nodes simultaneously, plus TLS SNI when enabled. Existing Host
-// keys are removed case-insensitively so lowercase `host` cannot shadow the
+// applyCustomHost applies the custom Host to WebSocket, TCP HTTP masquerade
+// (http-opts) and plain HTTP proxy nodes simultaneously, plus TLS SNI when
+// enabled. Nodes the subscription ships without any Host (no ws-opts /
+// http-opts / headers at all) get the missing structure created, so a
+// vmess+ws or http node always carries the custom Host. Existing Host keys
+// are removed case-insensitively so lowercase `host` cannot shadow the
 // override or produce duplicate Host headers on the wire.
 func applyCustomHost(proxiesRaw any, host string, syncSNI bool) {
 	host = strings.TrimSpace(host)
@@ -665,10 +669,95 @@ func applyCustomHost(proxiesRaw any, host string, syncSNI bool) {
 			}
 			setHeaderHostCI(headers, []any{host})
 		}
-		if syncSNI && (isWS || isHTTP || proxyType == "trojan" || proxy["tls"] == true) {
+		if proxyType == "http" && !isWS && !isHTTP {
+			// 纯 HTTP 代理节点：Host 写在顶层 headers，机场不带也补上。
+			headers, _ := proxy["headers"].(map[string]any)
+			if headers == nil {
+				headers = map[string]any{}
+				proxy["headers"] = headers
+			}
+			setHeaderHostCI(headers, host)
+		}
+		if syncSNI && (isWS || isHTTP || proxyType == "http" || proxyType == "trojan" || proxy["tls"] == true) {
 			proxy["servername"] = host
 			proxy["sni"] = host
 		}
+	}
+}
+
+// applyCustomHostProviders covers nodes that only exist inside
+// proxy-providers (the usual airport subscription shape): they never appear
+// in doc["proxies"], so the inline pass above cannot reach them. Instead
+// each provider gets override-expr rules appended (existing user rules are
+// kept, ours run last) that add the custom Host to vmess+ws / http nodes
+// even when the subscription ships them without any Host. Lowercase `host`
+// is written with the same value because override-expr cannot delete keys
+// and the kernel picks a Host header case-insensitively.
+func applyCustomHostProviders(providersRaw any, host string, syncSNI bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return
+	}
+	providers, ok := providersRaw.(map[string]any)
+	if !ok {
+		return
+	}
+	q := strconv.Quote(host)
+	exprs := []string{
+		`(select(.network == "ws") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "ws") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.["ws-opts"]) | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.["ws-opts"]) | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "http") | .["http-opts"].headers.Host) = [` + q + `]`,
+		`(select(.network == "http") | .["http-opts"].headers.host) = [` + q + `]`,
+		`(select(.["http-opts"]) | .["http-opts"].headers.Host) = [` + q + `]`,
+		`(select(.["http-opts"]) | .["http-opts"].headers.host) = [` + q + `]`,
+		`(select(.type == "http") | .headers.Host) = ` + q,
+		`(select(.type == "http") | .headers.host) = ` + q,
+	}
+	if syncSNI {
+		cond := `.network == "ws" or .network == "http" or .type == "http" or .type == "trojan" or .tls == true`
+		exprs = append(exprs,
+			`(select(`+cond+`) | .servername) = `+q,
+			`(select(`+cond+`) | .sni) = `+q,
+			`(select(.["ws-opts"]) | .servername) = `+q,
+			`(select(.["ws-opts"]) | .sni) = `+q,
+			`(select(.["http-opts"]) | .servername) = `+q,
+			`(select(.["http-opts"]) | .sni) = `+q,
+		)
+	}
+	for _, item := range providers {
+		provider, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		override, _ := provider["override"].(map[string]any)
+		if override == nil {
+			override = map[string]any{}
+			provider["override"] = override
+		}
+		var merged []any
+		seen := map[string]bool{}
+		switch existing := override["override-expr"].(type) {
+		case string:
+			if strings.TrimSpace(existing) != "" {
+				merged = append(merged, existing)
+				seen[existing] = true
+			}
+		case []any:
+			for _, e := range existing {
+				merged = append(merged, e)
+				if s, ok := e.(string); ok {
+					seen[s] = true
+				}
+			}
+		}
+		for _, e := range exprs {
+			if !seen[e] {
+				merged = append(merged, e)
+			}
+		}
+		override["override-expr"] = merged
 	}
 }
 
