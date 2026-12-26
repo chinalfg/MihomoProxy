@@ -31,6 +31,7 @@ type AddedRule struct {
 type ScriptItem struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
+	Kind    string `json:"kind,omitempty"` // js | yaml | full（完整配置）
 	Content string `json:"content"`
 	URL     string `json:"url,omitempty"`
 }
@@ -114,7 +115,7 @@ func (r ProfileResources) normalized() ProfileResources {
 type GlobalOverride struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
-	Kind    string `json:"kind"` // js | yaml
+	Kind    string `json:"kind"` // js | yaml | full（完整配置，直接启动）
 	Content string `json:"content"`
 	Source  string `json:"source,omitempty"`
 }
@@ -154,6 +155,15 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
+	// 旧版免流是 JS 覆写，现改为完整配置：已选中的直接换成内置 YAML
+	if ov := resData.GlobalOverride; ov != nil && ov.Name == "免流" && !strings.EqualFold(ov.Kind, "full") {
+		for _, b := range builtinOverrides() {
+			if b.Name == "免流" {
+				resData.GlobalOverride = &GlobalOverride{Name: "免流", Enabled: ov.Enabled, Kind: "full", Content: b.Content}
+				break
+			}
+		}
+	}
 }
 
 func loadGlobalRules() []AddedRule {
@@ -210,15 +220,16 @@ func saveGlobalOverride(ov *GlobalOverride) error {
 // builtinOverrides ships the two ready-to-use full overrides with the app.
 func builtinOverrides() []ScriptItem {
 	out := []ScriptItem{}
-	for _, item := range []struct{ name, file string }{
-		{"免流", "preset/override_mianliu.js"},
-		{"不免流", "preset/override_bumianliu.js"},
+	for _, item := range []struct{ name, file, kind string }{
+		// 免流是完整配置：YAML 原文直接启动，不走覆写合成
+		{"免流", "preset/config_mianliu.yaml", "full"},
+		{"不免流", "preset/override_bumianliu.js", "js"},
 	} {
 		raw, err := embedded.ReadFile(item.file)
 		if err != nil || strings.TrimSpace(string(raw)) == "" {
 			continue
 		}
-		out = append(out, ScriptItem{Name: item.name, Enabled: true, Content: string(raw)})
+		out = append(out, ScriptItem{Name: item.name, Enabled: true, Kind: item.kind, Content: string(raw)})
 	}
 	return out
 }
@@ -601,6 +612,10 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 	globalActive := enabledGlobalRules(res.DisabledGlobalRules)
 	override := loadGlobalOverride()
 	hasOverride := override != nil && override.Enabled && strings.TrimSpace(override.Content) != ""
+	if hasOverride && strings.EqualFold(override.Kind, "full") {
+		// 完整配置：原文直接生效，不与订阅/资源合成
+		return []byte(override.Content), nil
+	}
 	if res.isEmpty() && len(globalActive) == 0 && !hasOverride {
 		return raw, nil
 	}
@@ -969,11 +984,11 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 		if ov != nil {
 			ov.Name = strings.TrimSpace(ov.Name)
 			ov.Kind = strings.ToLower(strings.TrimSpace(ov.Kind))
-			if ov.Kind != "yaml" {
+			if ov.Kind != "yaml" && ov.Kind != "full" {
 				ov.Kind = "js"
 			}
 			if ov.Enabled && strings.TrimSpace(ov.Content) != "" {
-				if ov.Kind == "yaml" {
+				if ov.Kind == "yaml" || ov.Kind == "full" {
 					var patch map[string]any
 					if err := yaml.Unmarshal([]byte(ov.Content), &patch); err != nil {
 						writeErr(w, 400, "YAML 覆写格式错误: "+err.Error())

@@ -930,7 +930,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     val payload = JSONObject()
                         .put("name", label)
                         .put("enabled", true)
-                        .put("kind", "js")
+                        .put("kind", target.optString("kind").ifBlank { "js" })
                         .put("content", target.optString("content"))
                     Api.request("PUT", "/api/override", JSONObject().put("override", payload))
                     overrideData = try { Api.request("GET", "/api/override") } catch (e: Exception) { data }

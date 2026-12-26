@@ -167,7 +167,7 @@ fun OverrideDialog(
     val prefillBuiltin = remember { builtinItems.firstOrNull { it.optString("name") == prefillName } }
     val useCurrent = prefillName == null || ov?.optString("name") == prefillName
     var name by remember { mutableStateOf(if (useCurrent) ov?.optString("name").orEmpty() else prefillName.orEmpty()) }
-    var kind by remember { mutableStateOf(if (useCurrent && ov?.optString("kind") == "yaml") "yaml" else "js") }
+    var kind by remember { mutableStateOf((if (useCurrent) ov?.optString("kind") else prefillBuiltin?.optString("kind")).let { if (it == "yaml" || it == "full") it else "js" }) }
     var content by remember { mutableStateOf(if (useCurrent) ov?.optString("content").orEmpty() else prefillBuiltin?.optString("content").orEmpty()) }
     suspend fun submit(override: JSONObject?, toastText: String) {
         val body = JSONObject()
@@ -224,14 +224,14 @@ fun OverrideDialog(
                                     .background(if (isActive) SoftColor else Color.Transparent)
                                     .border(1.dp, if (isActive) Teal else BorderColor, RoundedCornerShape(14.dp))
                                     .clickable(enabled = !busy) {
-                                        name = scName; kind = "js"; content = sc.optString("content")
+                                        name = scName; kind = sc.optString("kind").ifBlank { "js" }; content = sc.optString("content")
                                     }
                                     .padding(12.dp),
                             ) {
                                 Text(scName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                                     color = if (isActive) TealDark else TextMain, maxLines = 1)
                                 Spacer(Modifier.height(2.dp))
-                                Text("${sc.optString("content").length} 字符 · 全量覆写",
+                                Text("${sc.optString("content").length} 字符 · " + if (sc.optString("kind") == "full") "完整配置" else "全量覆写",
                                     fontSize = 11.sp, color = TextSub, maxLines = 1)
                             }
                         }
@@ -275,7 +275,7 @@ fun OverrideDialog(
                     Text("覆写类型", fontSize = 13.sp, color = TextSub)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((k, label) in listOf("js" to "JS 脚本 · main(config)", "yaml" to "YAML 片段 · 顶层键合并")) {
+                        for ((k, label) in listOf("js" to "JS 脚本", "yaml" to "YAML 片段", "full" to "完整配置 · 直接启动")) {
                             val on = kind == k
                             Box(
                                 Modifier.clip(RoundedCornerShape(50))
@@ -290,7 +290,7 @@ fun OverrideDialog(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Text("覆写内容", fontSize = 13.sp, color = TextSub)
+                    Text(if (kind == "full") "完整配置内容" else "覆写内容", fontSize = 13.sp, color = TextSub)
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = content, onValueChange = { content = it },
