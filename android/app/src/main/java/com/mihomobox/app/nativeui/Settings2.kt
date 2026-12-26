@@ -396,7 +396,7 @@ private fun Segmented(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(50))
-            .background(p.border.copy(alpha = 0.55f))
+            .background(SegBoxBg)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -407,7 +407,7 @@ private fun Segmented(
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
-                    .background(if (on) p.primary else Color.Transparent)
+                    .background(if (on) SegSelBg else SegUnselBg)
                     .clickable(enabled = enabled && !on) { onSelect(value) }
                     .padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -415,7 +415,7 @@ private fun Segmented(
                 Text(
                     label,
                     fontSize = 14.sp,
-                    color = if (on) Color.White else p.sub,
+                    color = if (on) Color.White else p.text,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1685,7 +1685,7 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                             Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (on) p.primarySoft else Color.Transparent)
+                                .background(if (on) SegSelBg else SegUnselBg)
                                 .clickable { ThemeStore.setAccent(hex) }
                                 .padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1702,7 +1702,7 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
-                            Text(name, fontSize = 12.sp, color = p.text, maxLines = 1)
+                            Text(name, fontSize = 12.sp, color = if (on) Color.White else p.text, maxLines = 1)
                         }
                     }
                 }

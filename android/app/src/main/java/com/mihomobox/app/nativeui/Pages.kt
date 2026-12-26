@@ -511,7 +511,7 @@ fun ProxiesPage(state: AppState) {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) Teal else CardColor)
+                            .background(if (selected) SegSelBg else SegUnselBg)
                             .clickable { filterIdx = i - 1 }
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {

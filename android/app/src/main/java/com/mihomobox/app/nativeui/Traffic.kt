@@ -329,7 +329,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(50))
-                .background(CardColor)
+                .background(SegBoxBg)
                 .border(1.dp, GlassBorder, RoundedCornerShape(50))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -340,7 +340,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(50))
-                        .background(if (selected) Teal else Color.Transparent)
+                        .background(if (selected) SegSelBg else SegUnselBg)
                         .clickable {
                             carrier = key
                             prefs.edit().putString("mihomo-carrier", key).apply()
@@ -352,7 +352,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                         label,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Color.White else TextSub,
+                        color = if (selected) Color.White else TextMain,
                         maxLines = 1,
                     )
                 }
