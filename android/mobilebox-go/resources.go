@@ -155,11 +155,11 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
-	// 旧版免流是 JS 覆写，现改为完整配置：已选中的直接换成内置 YAML
-	if ov := resData.GlobalOverride; ov != nil && ov.Name == "免流" && !strings.EqualFold(ov.Kind, "full") {
+	// 旧版免流/不免流是 JS 覆写，现改为完整配置：已选中的直接换成内置 YAML
+	if ov := resData.GlobalOverride; ov != nil && (ov.Name == "免流" || ov.Name == "不免流") && !strings.EqualFold(ov.Kind, "full") {
 		for _, b := range builtinOverrides() {
-			if b.Name == "免流" {
-				resData.GlobalOverride = &GlobalOverride{Name: "免流", Enabled: ov.Enabled, Kind: "full", Content: b.Content}
+			if b.Name == ov.Name {
+				resData.GlobalOverride = &GlobalOverride{Name: ov.Name, Enabled: ov.Enabled, Kind: "full", Content: b.Content}
 				break
 			}
 		}
@@ -221,9 +221,9 @@ func saveGlobalOverride(ov *GlobalOverride) error {
 func builtinOverrides() []ScriptItem {
 	out := []ScriptItem{}
 	for _, item := range []struct{ name, file, kind string }{
-		// 免流是完整配置：YAML 原文直接启动，不走覆写合成
+		// 免流/不免流都是完整配置：YAML 原文直接启动，不走覆写合成
 		{"免流", "preset/config_mianliu.yaml", "full"},
-		{"不免流", "preset/override_bumianliu.js", "js"},
+		{"不免流", "preset/config_bumianliu.yaml", "full"},
 	} {
 		raw, err := embedded.ReadFile(item.file)
 		if err != nil || strings.TrimSpace(string(raw)) == "" {
