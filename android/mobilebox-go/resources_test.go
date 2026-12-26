@@ -433,3 +433,36 @@ func TestResourcesScriptFetchAPI(t *testing.T) {
 		t.Fatalf("expected 400 for file:// url, got %d", resp2.StatusCode)
 	}
 }
+
+func TestMergeSubscriptionNodesIntoFullConfig(t *testing.T) {
+	full := "mixed-port: 7890\nproxies:\n  - {name: DNS_Hijack, type: dns}\nproxy-providers:\n  免流订阅: {type: http, url: \"https://example.com/ml\"}\nproxy-groups:\n  - {name: 国外代理, type: select, include-all: true}\nrules: [MATCH,国外代理]\n"
+	sub := []byte("proxies:\n  - {name: DNS_Hijack, type: direct}\n  - {name: 香港01, type: ss, server: hk.example.com, port: 443}\nproxy-providers:\n  免流订阅: {type: http, url: \"https://example.com/other\"}\n  订阅集: {type: http, url: \"https://example.com/sub\"}\n")
+	out, warnings := mergeSubscriptionNodes(full, sub)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings: %v", warnings)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	proxies, _ := doc["proxies"].([]any)
+	if len(proxies) != 2 {
+		t.Fatalf("proxies = %v, want DNS_Hijack + 香港01", proxies)
+	}
+	if itemName(proxies[0]) != "DNS_Hijack" || itemName(proxies[1]) != "香港01" {
+		t.Fatalf("proxy names = %v", proxies)
+	}
+	providers, _ := doc["proxy-providers"].(map[string]any)
+	if len(providers) != 2 {
+		t.Fatalf("providers = %v", providers)
+	}
+	ml, _ := providers["免流订阅"].(map[string]any)
+	if ml["url"] != "https://example.com/ml" {
+		t.Fatalf("existing provider overwritten: %v", ml)
+	}
+	// no subscription nodes -> verbatim
+	out2, _ := mergeSubscriptionNodes(full, []byte("mixed-port: 7891\n"))
+	if string(out2) != full {
+		t.Fatalf("expected verbatim, got %s", out2)
+	}
+}

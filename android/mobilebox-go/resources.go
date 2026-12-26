@@ -607,14 +607,77 @@ func enabledGlobalRules(disabled []int) []AddedRule {
 	return out
 }
 
+// mergeSubscriptionNodes merges the current subscription's proxies and
+// proxy-providers into a full config. Entries already present in the full
+// config (by name / key) win. When nothing is merged the full config is
+// returned verbatim so anchors and comments survive.
+func mergeSubscriptionNodes(full string, raw []byte) ([]byte, []string) {
+	if len(raw) == 0 {
+		return []byte(full), nil
+	}
+	var sub map[string]any
+	if err := yaml.Unmarshal(raw, &sub); err != nil || sub == nil {
+		return []byte(full), nil
+	}
+	subProxies, _ := sub["proxies"].([]any)
+	subProviders, _ := sub["proxy-providers"].(map[string]any)
+	if len(subProxies) == 0 && len(subProviders) == 0 {
+		return []byte(full), nil
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(full), &doc); err != nil || doc == nil {
+		return []byte(full), []string{"完整配置不是有效的 YAML，订阅节点未合并"}
+	}
+	changed := false
+	if len(subProxies) > 0 {
+		existing, _ := doc["proxies"].([]any)
+		names := map[string]bool{}
+		for _, p := range existing {
+			names[itemName(p)] = true
+		}
+		for _, p := range subProxies {
+			if name := itemName(p); name != "" && !names[name] {
+				existing = append(existing, p)
+				names[name] = true
+				changed = true
+			}
+		}
+		if changed {
+			doc["proxies"] = existing
+		}
+	}
+	if len(subProviders) > 0 {
+		providers, _ := doc["proxy-providers"].(map[string]any)
+		if providers == nil {
+			providers = map[string]any{}
+		}
+		for name, def := range subProviders {
+			if _, ok := providers[name]; !ok {
+				providers[name] = def
+				changed = true
+			}
+		}
+		doc["proxy-providers"] = providers
+	}
+	if !changed {
+		return []byte(full), nil
+	}
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return []byte(full), []string{"合并订阅节点后配置无法序列化: " + err.Error()}
+	}
+	return out, nil
+}
+
 func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 	res := loadProfileResources(profileName)
 	globalActive := enabledGlobalRules(res.DisabledGlobalRules)
 	override := loadGlobalOverride()
 	hasOverride := override != nil && override.Enabled && strings.TrimSpace(override.Content) != ""
 	if hasOverride && strings.EqualFold(override.Kind, "full") {
-		// 完整配置：原文直接生效，不与订阅/资源合成
-		return []byte(override.Content), nil
+		// 完整配置：配置本身直接生效，但把当前订阅的节点合并进来，
+		// 否则 include-all 组选不到订阅节点。配置已有同名不覆盖。
+		return mergeSubscriptionNodes(override.Content, raw)
 	}
 	if res.isEmpty() && len(globalActive) == 0 && !hasOverride {
 		return raw, nil
