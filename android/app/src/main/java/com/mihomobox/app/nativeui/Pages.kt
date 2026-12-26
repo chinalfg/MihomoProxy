@@ -303,7 +303,9 @@ fun ProxiesPage(state: AppState) {
                     if (d > 0) delayMap[name] = d
                 }
                 val all = p.optJSONArray("all") ?: continue
-                if (all.length() == 0) continue
+                // 空组也显示（provider 后台加载中/未拉到时地区组暂时 0 节点，
+                // 跳过会让中国/香港等组整组消失）；hidden 的组才藏。
+                if (p.optBoolean("hidden", false)) continue
                 val type = p.optString("type")
                 if (type !in GROUP_TYPES) continue
                 list.add(
