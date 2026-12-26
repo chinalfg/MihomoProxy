@@ -41,6 +41,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -164,6 +167,93 @@ private fun sortNodes(nodes: List<String>, sort: String, delays: Map<String, Int
     }
 }
 
+
+/** 节点/组图标：首字头像，样式 default 圆角 / circle 圆形 / square 方形 / none 无。 */
+@Composable
+private fun NodeIcon(name: String, iconStyle: String, sizeDp: Int, selected: Boolean) {
+    if (iconStyle == "none") return
+    val shape = when (iconStyle) {
+        "circle" -> RoundedCornerShape(999.dp)
+        "square" -> RoundedCornerShape(2.dp)
+        else -> RoundedCornerShape((sizeDp / 3).dp)
+    }
+    Box(
+        Modifier.size(sizeDp.dp).clip(shape)
+            .background(if (selected) Teal else SoftColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            name.trim().firstOrNull()?.uppercase() ?: "?",
+            fontSize = (sizeDp * 0.45f).sp, fontWeight = FontWeight.Bold,
+            color = if (selected) Color.White else TealDark, maxLines = 1,
+        )
+    }
+}
+
+/** 单个节点格：风格 card 卡片 / list 列表 / simple 简洁；尺寸 sm/md/lg。 */
+@Composable
+private fun NodeCell(
+    node: String, isNow: Boolean, delay: Int?, testing: Boolean,
+    style: String, size: String, iconStyle: String,
+    onClick: () -> Unit, onTest: () -> Unit,
+) {
+    val fontSp = when (size) { "sm" -> 12f; "lg" -> 16f; else -> 14f }
+    val iconDp = when (size) { "sm" -> 24; "lg" -> 40; else -> 32 }
+    val padV = when (size) { "sm" -> 5; "lg" -> 12; else -> 8 }
+    val bg = when {
+        isNow -> SoftColor
+        style == "card" -> CardColor
+        else -> Color.Transparent
+    }
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(if (style == "card") 12.dp else 8.dp))
+            .background(bg)
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = padV.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NodeIcon(node, iconStyle, iconDp, isNow)
+            if (iconStyle != "none") Spacer(Modifier.width(8.dp))
+            Text(
+                node, color = TextMain, fontSize = fontSp.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            if (isNow) {
+                Icon(
+                    Icons.Filled.Check, contentDescription = "当前",
+                    tint = Teal, modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        if (style != "simple") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                DelayLabel(delay)
+                Spacer(Modifier.weight(1f))
+                if (node !in setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")) {
+                    Text(
+                        if (testing || delay == -1) "测速中" else "⚡测速",
+                        fontSize = 12.sp, color = TealDark,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !testing && delay != -1) { onTest() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        } else {
+            DelayLabel(delay)
+        }
+        if (style == "list") {
+            Spacer(Modifier.height(4.dp))
+            HorizontalDivider(color = BorderColor)
+        }
+    }
+}
+
 @Composable
 fun ProxiesPage(state: AppState) {
     val context = LocalContext.current
@@ -180,6 +270,14 @@ fun ProxiesPage(state: AppState) {
     var filterIdx by remember { mutableStateOf(-1) }
     // 排序（旧版 proxyView.sort，存 SharedPreferences）
     var sortMode by remember { mutableStateOf(ThemeStore.proxySort()) }
+    // 右上角菜单视图设置（持久化）
+    var viewStyle by remember { mutableStateOf(ThemeStore.proxyView("style", "card")) }
+    var viewLayout by remember { mutableStateOf(ThemeStore.proxyView("layout", "1")) }
+    var viewSize by remember { mutableStateOf(ThemeStore.proxyView("size", "md")) }
+    var viewIcon by remember { mutableStateOf(ThemeStore.proxyView("icon", "default")) }
+    var hideTimeout by remember { mutableStateOf(ThemeStore.proxyHideTimeout()) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuPage by remember { mutableStateOf<String?>(null) }
     // 测速完成后按延迟排序重排一次的触发计数
     var sortTick by remember { mutableStateOf(0) }
 
@@ -301,6 +399,95 @@ fun ProxiesPage(state: AppState) {
             Text("代理", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { scope.launch { load() } }) { Text("刷新", color = TealDark) }
+            Box {
+                Text(
+                    "⋮", fontSize = 22.sp, color = TextMain,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { menuPage = null; menuOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                )
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false; menuPage = null },
+                ) {
+                    val pages = listOf(
+                        Triple("style", "≡  风格", listOf("card" to "卡片", "list" to "列表", "simple" to "简洁")),
+                        Triple("sort", "↕  排序", listOf(
+                            "default" to "默认", "lat-asc" to "延迟从低到高",
+                            "lat-desc" to "延迟从高到低", "name" to "按名称",
+                        )),
+                        Triple("layout", "▦  布局", listOf("1" to "单列", "2" to "双列", "3" to "三列")),
+                        Triple("size", "Tt  尺寸", listOf("sm" to "小", "md" to "中", "lg" to "大")),
+                        Triple("icon", "◧  图标样式", listOf(
+                            "default" to "圆角", "circle" to "圆形",
+                            "square" to "方形", "none" to "无图标",
+                        )),
+                    )
+                    fun current(key: String): String = when (key) {
+                        "style" -> viewStyle; "sort" -> sortMode
+                        "layout" -> viewLayout; "size" -> viewSize; else -> viewIcon
+                    }
+                    fun apply(key: String, value: String) {
+                        when (key) {
+                            "style" -> { viewStyle = value; ThemeStore.setProxyView("style", value) }
+                            "sort" -> { sortMode = value; ThemeStore.setProxySort(value); sortTick++ }
+                            "layout" -> { viewLayout = value; ThemeStore.setProxyView("layout", value) }
+                            "size" -> { viewSize = value; ThemeStore.setProxyView("size", value) }
+                            "icon" -> { viewIcon = value; ThemeStore.setProxyView("icon", value) }
+                        }
+                    }
+                    val page = pages.firstOrNull { it.first == menuPage }
+                    if (page == null) {
+                        pages.forEach { (key, label, _) ->
+                            DropdownMenuItem(
+                                text = { Text(label, color = TextMain) },
+                                trailingIcon = { Text("›", color = TextSub) },
+                                onClick = { menuPage = key },
+                            )
+                        }
+                        HorizontalDivider(color = BorderColor)
+                        DropdownMenuItem(
+                            text = { Text("⊘  隐藏超时代理", color = TextMain) },
+                            trailingIcon = {
+                                if (hideTimeout) {
+                                    Icon(
+                                        Icons.Filled.Check, contentDescription = "已开启",
+                                        tint = Teal, modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                hideTimeout = !hideTimeout
+                                ThemeStore.setProxyHideTimeout(hideTimeout)
+                            },
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("‹  返回", color = TextSub) },
+                            onClick = { menuPage = null },
+                        )
+                        HorizontalDivider(color = BorderColor)
+                        page.third.forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label, color = TextMain) },
+                                trailingIcon = {
+                                    if (current(page.first) == value) {
+                                        Icon(
+                                            Icons.Filled.Check, contentDescription = "当前",
+                                            tint = Teal, modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    apply(page.first, value)
+                                    menuOpen = false; menuPage = null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         // 筛选 chips（旧版 bb-filter-bar：全部 + filters 标签）
@@ -330,40 +517,6 @@ fun ProxiesPage(state: AppState) {
             }
             Spacer(Modifier.height(10.dp))
         }
-        // 排序选择（旧版运行参数 sort 选项）
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("排序", fontSize = 13.sp, color = TextSub)
-            listOf(
-                "default" to "默认",
-                "lat-asc" to "延迟从低到高",
-                "lat-desc" to "延迟从高到低",
-                "name" to "按名称",
-            ).forEach { (value, label) ->
-                val selected = sortMode == value
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) SoftColor else CardColor)
-                        .clickable {
-                            sortMode = value
-                            ThemeStore.setProxySort(value)
-                            sortTick++
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        label, fontSize = 12.sp, maxLines = 1,
-                        color = if (selected) TealDark else TextSub,
-                    )
-                }
-            }
-        }
         Spacer(Modifier.height(10.dp))
         when {
             groups == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -390,6 +543,8 @@ fun ProxiesPage(state: AppState) {
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            NodeIcon(g.name, viewIcon, 40, false)
+                            if (viewIcon != "none") Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     g.name, fontWeight = FontWeight.SemiBold, color = TextMain,
@@ -448,73 +603,62 @@ fun ProxiesPage(state: AppState) {
                             } else {
                                 null
                             }
-                            val visibleNodes = remember(g.name, sortMode, sortTick, filterIdx, g.all) {
+                            val visibleNodes = remember(g.name, sortMode, sortTick, filterIdx, g.all, hideTimeout, delays) {
                                 val filtered = if (activeRegex != null) {
                                     g.all.filter { activeRegex.containsMatchIn(it) }
                                 } else {
                                     g.all
                                 }
-                                sortNodes(filtered, sortMode, delays)
+                                val shown = if (hideTimeout) {
+                                    filtered.filter { it == g.now || delays[it] != 0 }
+                                } else {
+                                    filtered
+                                }
+                                sortNodes(shown, sortMode, delays)
                             }
                             if (visibleNodes.isEmpty()) {
                                 Text("没有匹配的节点", color = TextSub, fontSize = 13.sp)
                             }
-                            visibleNodes.forEach { node ->
+                            val cols = viewLayout.toIntOrNull()?.coerceIn(1, 3) ?: 1
+                            visibleNodes.chunked(cols).forEach { rowNodes ->
                                 Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (node == g.now) SoftColor else Color.Transparent
-                                        )
-                                        .clickable {
-                                            scope.launch {
-                                                try {
-                                                    Api.request(
-                                                        "PUT",
-                                                        "/api/mihomo/proxies/" + Api.enc(g.name),
-                                                        JSONObject().put("name", node),
-                                                    )
-                                                    Toast.makeText(
-                                                        context, "已切换到 $node", Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                    load()
-                                                } catch (e: Exception) {
-                                                    showErrorToast(context, e)
-                                                }
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(
-                                        node, color = TextMain, maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    DelayLabel(delays[node])
-                                    if (node !in setOf(
-                                            "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE",
-                                        )
-                                    ) {
-                                        TextButton(
-                                            enabled = node !in testingNodes &&
-                                                delays[node] != -1,
-                                            onClick = { testSingle(node) },
-                                        ) {
-                                            Text(
-                                                if (delays[node] == -1) "测速中" else "⚡",
-                                                fontSize = 13.sp, color = TealDark,
+                                    rowNodes.forEach { node ->
+                                        Box(Modifier.weight(1f)) {
+                                            NodeCell(
+                                                node = node,
+                                                isNow = node == g.now,
+                                                delay = delays[node],
+                                                testing = node in testingNodes,
+                                                style = viewStyle,
+                                                size = viewSize,
+                                                iconStyle = viewIcon,
+                                                onClick = {
+                                                    scope.launch {
+                                                        try {
+                                                            Api.request(
+                                                                "PUT",
+                                                                "/api/mihomo/proxies/" + Api.enc(g.name),
+                                                                JSONObject().put("name", node),
+                                                            )
+                                                            Toast.makeText(
+                                                                context, "已切换到 $node",
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                            load()
+                                                        } catch (e: Exception) {
+                                                            showErrorToast(context, e)
+                                                        }
+                                                    }
+                                                },
+                                                onTest = { testSingle(node) },
                                             )
                                         }
                                     }
-                                    if (node == g.now) {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = "当前",
-                                            tint = Teal,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                    repeat(cols - rowNodes.size) {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -894,6 +1038,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     var cores by remember { mutableStateOf<List<CoreEntry>?>(null) }
     var currentCore by remember { mutableStateOf("") }
     var importingCore by remember { mutableStateOf(false) }
+    var importedCore by remember { mutableStateOf<CoreEntry?>(null) }
     var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
     var coreDeleteBusy by remember { mutableStateOf(false) }
 
@@ -932,18 +1077,38 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         importingCore = true
-        scope.launch {
+        // AppScope：切页/组合离开不取消导入；旧版 rememberCoroutineScope
+        // 一离开设置页就静默取消，看着像导入没反应。流式上传不全量读内存，
+        // 旧版主线程 readBytes 几十 MB 会卡死/OOM。
+        AppScope.launch {
             try {
                 val name = queryFileName(context, uri) ?: "core"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw Api.ApiException("读取文件失败")
-                if (bytes.size > 160 * 1024 * 1024) {
+                val size = queryFileSize(context, uri)
+                if (size > 160L * 1024 * 1024) {
                     throw Api.ApiException("文件过大（上限 160 MB）")
                 }
-                val res = Api.upload("/api/cores/import?name=" + Api.enc(name), bytes)
-                val coreName = res.optJSONObject("core")?.optString("name", name) ?: name
-                Toast.makeText(context, "内核已导入：$coreName", Toast.LENGTH_SHORT).show()
+                val res = Api.uploadStream(
+                    "/api/cores/import?name=" + Api.enc(name),
+                    open = { context.contentResolver.openInputStream(uri) },
+                    size = size,
+                )
+                val c = res.optJSONObject("core")
+                val entry = CoreEntry(
+                    id = c?.optString("id") ?: "",
+                    name = c?.optString("name", name) ?: name,
+                    version = c?.optString("version", "") ?: "",
+                    arch = c?.optString("arch", "") ?: "",
+                    size = c?.optLong("size", 0) ?: 0,
+                    preset = false,
+                )
                 loadCores()
+                // 导入只进列表、不自动切换，旧版无提示，用户以为没生效；
+                // 现在弹确认，点「立即切换」才换内核并重启。
+                if (entry.id.isNotBlank() && entry.id != currentCore) {
+                    importedCore = entry
+                } else {
+                    Toast.makeText(context, "内核已导入：${entry.name}", Toast.LENGTH_SHORT).show()
+                }
             } catch (e: Exception) {
                 showErrorToast(context, e)
             } finally {
@@ -1008,6 +1173,52 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                     enabled = !coreDeleteBusy,
                     onClick = { deletingCore = null },
                 ) { Text("取消", color = TextSub) }
+            },
+        )
+    }
+
+    importedCore?.let { c ->
+        AlertDialog(
+            onDismissRequest = { importedCore = null },
+            title = { Text("内核已导入") },
+            text = {
+                Text(
+                    "「${c.name}」${if (c.version.isNotBlank()) "（${c.version}）" else ""}已导入，立即切换到这个内核吗？切换后将重启。",
+                    color = TextSub,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        importedCore = null
+                        AppScope.launch {
+                            try {
+                                val res = Api.request(
+                                    "PUT", "/api/cores/current",
+                                    JSONObject().put("id", c.id),
+                                )
+                                currentCore = c.id
+                                Toast.makeText(
+                                    context,
+                                    if (res.optBoolean("restarting")) {
+                                        "已切换内核，正在重启…"
+                                    } else {
+                                        "已切换内核"
+                                    },
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                loadCores()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            }
+                        }
+                    },
+                ) { Text("立即切换", color = TealDark) }
+            },
+            dismissButton = {
+                TextButton(onClick = { importedCore = null }) {
+                    Text("稍后", color = TextSub)
+                }
             },
         )
     }
@@ -1101,16 +1312,30 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                                 }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Button(
-                            enabled = !importingCore,
-                            onClick = { corePicker.launch(arrayOf("*/*")) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Teal),
-                        ) {
-                            Text(if (importingCore) "导入中…" else "导入内核文件")
-                        }
                     }
                 }
+                // 导入入口常显：旧版只在列表非空时显示，列表读取失败/为空
+                // 时整个入口消失，看着像导入功能没了。
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    enabled = !importingCore,
+                    onClick = {
+                        try {
+                            corePicker.launch(arrayOf("*/*"))
+                        } catch (e: Exception) {
+                            showErrorToast(context, e)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Teal),
+                ) {
+                    Text(if (importingCore) "导入中…" else "导入内核文件")
+                }
+                Text(
+                    "支持裸内核、.gz、.tar.gz、.zip（arm64）",
+                    fontSize = 12.sp,
+                    color = TextSub,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         }
         item {
@@ -1156,6 +1381,21 @@ private fun fmtBytes(n: Long): String {
         i++
     }
     return if (i == 0) "$n B" else String.format("%.1f %s", v, units[i])
+}
+
+private fun queryFileSize(context: android.content.Context, uri: Uri): Long {
+    return try {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+            if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                cursor.getLong(idx)
+            } else {
+                0L
+            }
+        } ?: 0L
+    } catch (e: Exception) {
+        0L
+    }
 }
 
 private fun queryFileName(context: android.content.Context, uri: Uri): String? {

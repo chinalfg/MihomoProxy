@@ -1,6 +1,7 @@
 package mobilebox
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
@@ -26,8 +27,8 @@ import (
 )
 
 const (
-	coreBuiltin   = "builtin"
-	maxCoreSize   = 160 << 20
+	coreBuiltin = "builtin"
+	maxCoreSize = 160 << 20
 	// 内核启动要同步拉 proxy-providers/rule-providers（无缓存时每个 http
 	// provider 超时 10s），controller 在其后才监听；6s 会误杀正在启动的
 	// 内核（选免流覆写实测 6s 超时失败、第二次缓存后才起）。放宽到 30s，
@@ -273,6 +274,9 @@ func (s *appState) handleCoreImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "设置执行权限失败: "+err.Error())
 		return
 	}
+	// Rust 内核 -v 探测需要 libc++_shared.so 在同目录；导入时就备好，
+	// 否则探测必失败、版本显示未知（启动时还会再补一次）。
+	_ = s.materializeRuntimeLibs(id)
 	entry := coreEntry{
 		ID:         id,
 		Name:       name,
@@ -282,9 +286,24 @@ func (s *appState) handleCoreImport(w http.ResponseWriter, r *http.Request) {
 		ImportedAt: time.Now().Format(timeFmt),
 	}
 	s.mu.Lock()
-	s.cores = append(s.cores, entry)
+	// 同名重复导入（升级内核常见）清掉旧的非当前条目，避免列表里
+	// 一堆同名内核、点到旧版还以为导入没生效。
+	curID, _ := s.profileState["core_id"].(string)
+	kept := s.cores[:0]
+	var staleDirs []string
+	for _, e := range s.cores {
+		if !e.Preset && e.Name == entry.Name && e.ID != curID {
+			staleDirs = append(staleDirs, filepath.Join(s.coresDir, e.ID))
+			continue
+		}
+		kept = append(kept, e)
+	}
+	s.cores = append(kept, entry)
 	s.saveCoresLocked()
 	s.mu.Unlock()
+	for _, d := range staleDirs {
+		_ = os.RemoveAll(d)
+	}
 	s.appendLog("info", "[app] imported core: "+name+" ("+arch+", "+entry.Version+")")
 	writeJSON(w, 200, map[string]any{"ok": true, "core": entry})
 }
@@ -384,20 +403,135 @@ func expandCoreUpload(path, dir string) (string, int64, error) {
 	if err != nil {
 		return path, 0, err
 	}
-	head := make([]byte, 4)
+	head := make([]byte, 512)
 	n, _ := io.ReadFull(f, head)
 	_ = f.Close()
+	if n >= 6 && bytes.Equal(head[:6], []byte{0xfd, '7', 'z', 'X', 'Z', 0}) {
+		return path, 0, errors.New("不支持 xz 压缩包，请换 gz / zip / tar.gz 或裸内核文件")
+	}
+	if n >= 4 && bytes.Equal(head[:4], []byte{0x28, 0xb5, 0x2f, 0xfd}) {
+		return path, 0, errors.New("不支持 zst 压缩包，请换 gz / zip / tar.gz 或裸内核文件")
+	}
 	if n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
-		return gunzipCore(path, dir)
+		out, size, err := gunzipCore(path, dir)
+		if err != nil {
+			return path, 0, err
+		}
+		// sing-box 等发行包是 .tar.gz：gunzip 后还是 tar，要再抽 ELF，
+		// 旧版直接拿 tar 去验 ELF，报「不是有效的 ELF 文件」导入失败。
+		if isTarFile(out) {
+			tarOut, tarSize, tarErr := untarCore(out, dir)
+			_ = os.Remove(out)
+			if tarErr != nil {
+				return path, 0, tarErr
+			}
+			return tarOut, tarSize, nil
+		}
+		return out, size, nil
 	}
 	if n >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4 {
 		return unzipCore(path, dir)
+	}
+	if isTarHead(head[:n]) {
+		return untarCore(path, dir)
 	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return path, 0, err
 	}
 	return path, st.Size(), nil
+}
+
+// isTarHead reports whether the first 512 bytes look like a tar header
+// (ustar magic at offset 257, or a plausible old-v7 header checksum).
+func isTarHead(head []byte) bool {
+	if len(head) >= 262 && string(head[257:262]) == "ustar" {
+		return true
+	}
+	return false
+}
+
+func isTarFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	return isTarHead(head[:n])
+}
+
+// untarCore extracts the core ELF from a tar archive: the largest regular
+// ELF member that is not a shared library.
+func untarCore(path, dir string) (string, int64, error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return path, 0, err
+	}
+	defer src.Close()
+	tr := tar.NewReader(src)
+	var bestPath string
+	var bestSize int64
+	cleanup := func() {
+		if bestPath != "" {
+			_ = os.Remove(bestPath)
+		}
+	}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			cleanup()
+			return path, 0, errors.New("tar 压缩包损坏")
+		}
+		if hdr.Typeflag != tar.TypeReg || hdr.Size <= 0 || hdr.Size > maxCoreSize {
+			continue
+		}
+		if strings.HasSuffix(strings.ToLower(hdr.Name), ".so") {
+			continue
+		}
+		out, err := os.CreateTemp(dir, "core-tar-*.tmp")
+		if err != nil {
+			cleanup()
+			return path, 0, err
+		}
+		n, copyErr := io.Copy(out, io.LimitReader(tr, maxCoreSize+1))
+		closeErr := out.Close()
+		if copyErr != nil || closeErr != nil || n > maxCoreSize {
+			_ = os.Remove(out.Name())
+			continue
+		}
+		if !isELFFile(out.Name()) {
+			_ = os.Remove(out.Name())
+			continue
+		}
+		if n > bestSize {
+			cleanup()
+			bestPath, bestSize = out.Name(), n
+		} else {
+			_ = os.Remove(out.Name())
+		}
+	}
+	if bestPath == "" {
+		return path, 0, errors.New("压缩包内没有找到可执行内核（ELF 文件）")
+	}
+	return bestPath, bestSize, nil
+}
+
+func isELFFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F'
 }
 
 func gunzipCore(path, dir string) (string, int64, error) {
@@ -438,14 +572,18 @@ func unzipCore(path, dir string) (string, int64, error) {
 		return path, 0, errors.New("zip 压缩包损坏")
 	}
 	defer zr.Close()
+	// 选最大的非 .so ELF：旧版取第一个 ELF，包里 .so 排前面时会把
+	// 共享库当内核导入，切换后根本起不来。
 	var pick *zip.File
 	for _, zf := range zr.File {
 		if zf.FileInfo().IsDir() || zf.UncompressedSize64 == 0 || zf.UncompressedSize64 > maxCoreSize {
 			continue
 		}
-		if isELFMember(zf) {
+		if strings.HasSuffix(strings.ToLower(zf.Name), ".so") {
+			continue
+		}
+		if isELFMember(zf) && (pick == nil || zf.UncompressedSize64 > pick.UncompressedSize64) {
 			pick = zf
-			break
 		}
 	}
 	if pick == nil {
@@ -619,7 +757,7 @@ func cleanCoreName(raw string) string {
 	for {
 		lower := strings.ToLower(name)
 		trimmed := false
-		for _, suf := range []string{".gz", ".gzip", ".zip", ".xz", ".tgz"} {
+		for _, suf := range []string{".gz", ".gzip", ".zip", ".xz", ".tgz", ".tar", ".zst"} {
 			if strings.HasSuffix(lower, suf) && len(name) > len(suf) {
 				name = strings.TrimSpace(name[:len(name)-len(suf)])
 				trimmed = true

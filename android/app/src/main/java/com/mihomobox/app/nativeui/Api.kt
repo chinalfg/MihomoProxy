@@ -56,6 +56,58 @@ object Api {
             if (text.isBlank()) JSONObject() else JSONObject(text)
         }
 
+    /**
+     * 流式上传（导入内核用）：边读边发，不把几十 MB 内核整个读进内存。
+     * 旧版 readBytes 全量进 RAM 再上传，大内核容易 OOM/卡死，看着像导入没反应。
+     * size<=0 时用 chunked 传输，后端按上限截断。
+     */
+    suspend fun uploadStream(
+        path: String,
+        open: () -> InputStream?,
+        size: Long,
+        timeoutMs: Int = 120_000,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(base() + path).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = timeoutMs
+                useCaches = false
+                doOutput = true
+                setRequestProperty("Content-Type", "application/octet-stream")
+                if (size > 0) setFixedLengthStreamingMode(size)
+                else setChunkedStreamingMode(64 * 1024)
+            }
+            val input = open() ?: throw ApiException("读取文件失败")
+            input.use { ins ->
+                conn.outputStream.use { out -> ins.copyTo(out, 64 * 1024) }
+            }
+            val code = conn.responseCode
+            val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { readAll(it) } ?: ""
+            if (code !in 200..299) {
+                val detail = try {
+                    JSONObject(text).optString("detail")
+                } catch (e: Exception) {
+                    ""
+                }
+                throw ApiException(detail.ifBlank { "请求失败（$code）" })
+            }
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw ApiException("请求超时，请稍后重试")
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw ApiException("导入失败：${e.message ?: "未知错误"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun rawRequest(
         method: String,
         path: String,

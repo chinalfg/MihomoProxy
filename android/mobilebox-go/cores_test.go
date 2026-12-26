@@ -1,6 +1,7 @@
 package mobilebox
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
@@ -496,5 +497,94 @@ proxies:
 	first := doc2["proxies"].([]any)[0].(map[string]any)
 	if first["servername"] != nil || first["sni"] != nil {
 		t.Fatalf("sni should stay untouched: %v", first)
+	}
+}
+
+func TestHandleCoreImportTarGzAndZipSkipsSharedLib(t *testing.T) {
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{},
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+	}
+	if err := os.MkdirAll(s.coresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.initCores()
+	body := append(fakeELF(183), make([]byte, 4096)...)
+	copy(body[128:], []byte("Mihomo Meta v1.19.14"))
+
+	// .tar.gz（sing-box 式发行包）：tar 里混着 .so 和说明文件
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	so := append(fakeELF(183), make([]byte, 8192)...)
+	for name, data := range map[string][]byte{
+		"sing-box-1.0/libcronet.so": so,
+		"sing-box-1.0/LICENSE":      []byte("text"),
+		"sing-box-1.0/sing-box":     body,
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	if _, err := gw.Write(tarBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/cores/import?name=sing-box-android-arm64.tar.gz", bytes.NewReader(gz.Bytes()))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("tar.gz import: %d %s", rec.Code, rec.Body.String())
+	}
+	var imported struct {
+		Core coreEntry `json:"core"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if imported.Core.Name != "sing-box-android-arm64" || imported.Core.Size != int64(len(body)) {
+		t.Fatalf("tar.gz core = %+v, want size %d", imported.Core, len(body))
+	}
+
+	// zip 里 .so 排在内核前面也不能选错
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	fw, _ := zw.Create("libfoo.so")
+	_, _ = fw.Write(so)
+	fw, _ = zw.Create("mihomo")
+	_, _ = fw.Write(body)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/cores/import?name=mihomo.zip", bytes.NewReader(zbuf.Bytes()))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("zip import: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if imported.Core.Size != int64(len(body)) {
+		t.Fatalf("zip picked wrong member: %+v, want size %d", imported.Core, len(body))
+	}
+
+	// xz 明确报错，不再是「不是有效的 ELF」
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/cores/import?name=mihomo.xz", bytes.NewReader(append([]byte{0xfd, '7', 'z', 'X', 'Z', 0}, make([]byte, 1024)...)))
+	s.handleCoreImport(rec, req)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "xz") {
+		t.Fatalf("xz: %d %s", rec.Code, rec.Body.String())
 	}
 }

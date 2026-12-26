@@ -455,7 +455,11 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 		}
 		return data, nil
 	}
-	if data, err := get("http://ip-api.com/json/?fields=status,country,regionName,city,isp,query&lang=zh-CN"); err == nil {
+	// 结构化字段供首页状态卡用：country_code 画国旗、org 显示组织、
+	// ip_type 按 hosting/proxy 判定（住宅/机房，拿不到留空前端隐藏）、
+	// latency_ms 是本次查询耗时，前端据此给优/良标签。
+	started := time.Now()
+	if data, err := get("http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,proxy,hosting,mobile,query&lang=zh-CN"); err == nil {
 		if strOr(data["status"], "") == "success" {
 			parts := make([]string, 0, 4)
 			for _, v := range []any{data["country"], data["regionName"], data["city"], data["isp"]} {
@@ -463,8 +467,27 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 					parts = append(parts, part)
 				}
 			}
-			ip := map[string]any{"ip": strOr(data["query"], ""), "label": strings.Join(parts, " ")}
-			return ip
+			ipType := "住宅"
+			if hosting, _ := data["hosting"].(bool); hosting {
+				ipType = "机房"
+			} else if proxyFlag, _ := data["proxy"].(bool); proxyFlag {
+				ipType = "代理"
+			} else if mobile, _ := data["mobile"].(bool); mobile {
+				ipType = "移动"
+			}
+			org := strOr(data["org"], "")
+			if org == "" {
+				org = strOr(data["isp"], "")
+			}
+			return map[string]any{
+				"ip":           strOr(data["query"], ""),
+				"label":        strings.Join(parts, " "),
+				"country_code": strOr(data["countryCode"], ""),
+				"org":          org,
+				"isp":          strOr(data["isp"], ""),
+				"ip_type":      ipType,
+				"latency_ms":   time.Since(started).Milliseconds(),
+			}
 		}
 	}
 	if data, err := get("https://ipwho.is/"); err == nil {
@@ -476,7 +499,29 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 					parts = append(parts, part)
 				}
 			}
-			return map[string]any{"ip": strOr(data["ip"], ""), "label": strings.Join(parts, " ")}
+			ipType := ""
+			if sec, ok := data["security"].(map[string]any); ok {
+				if hosting, _ := sec["hosting"].(bool); hosting {
+					ipType = "机房"
+				} else if proxyFlag, _ := sec["proxy"].(bool); proxyFlag {
+					ipType = "代理"
+				} else {
+					ipType = "住宅"
+				}
+			}
+			org := strOr(conn["org"], "")
+			if org == "" {
+				org = strOr(conn["isp"], "")
+			}
+			return map[string]any{
+				"ip":           strOr(data["ip"], ""),
+				"label":        strings.Join(parts, " "),
+				"country_code": strOr(data["country_code"], ""),
+				"org":          org,
+				"isp":          strOr(conn["isp"], ""),
+				"ip_type":      ipType,
+				"latency_ms":   time.Since(started).Milliseconds(),
+			}
 		}
 	}
 	return nil

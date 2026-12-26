@@ -15,6 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -44,11 +51,11 @@ internal fun overrideActive(ov: JSONObject?): Boolean =
     ov != null && ov.optBoolean("enabled") && ov.optString("content").isNotBlank()
 
 /**
- * 首页「配置覆写」胶囊入口（与网络检测胶囊上下排列、同宽对齐）。
+ * 首页状态卡下胶囊行：「配置覆写」入口 + 内存/CPU（memLabel 非空时显示）。
  * 已选：绿点 + 「启动 · 免流」；未选：灰点 + 「不启动」。
  */
 @Composable
-fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, memLabel: String = "", onClick: () -> Unit) {
     val on = overrideActive(ov)
     val label = if (on) {
         "启动 · " + ov?.optString("name").orEmpty().ifBlank { "已选覆写" }
@@ -79,11 +86,16 @@ fun OverridePill(ov: JSONObject?, modifier: Modifier = Modifier, onClick: () -> 
             maxLines = 1,
         )
         Text(" ›", color = TextSub, fontSize = 13.sp, maxLines = 1)
+        if (memLabel.isNotBlank()) {
+            Text("  |  ", color = TextSub, fontSize = 13.sp, maxLines = 1)
+            Text(memLabel, color = TextSub, fontSize = 13.sp, maxLines = 1)
+        }
     }
 }
 
 /**
- * 原生「配置覆写」弹窗：只能选内置覆写（一键启用/取消），不可编辑、不能上传。
+ * 原生「配置覆写」弹窗：内置覆写一键填入、已有脚本点击填入，
+ * 名称 / 类型 / 内容可编辑，保存并启用走 PUT /api/override。
  */
 @Composable
 fun OverrideDialog(
@@ -94,123 +106,169 @@ fun OverrideDialog(
     val context = LocalContext.current
     val ov = remember { initial?.optJSONObject("override") }
     val builtins = remember { initial?.optJSONArray("builtins") ?: JSONArray() }
-    val activeName = if (overrideActive(ov)) ov?.optString("name").orEmpty() else ""
-    val builtinItems = remember {
-        (0 until builtins.length()).mapNotNull { builtins.optJSONObject(it) }
-    }
+    val scripts = remember { initial?.optJSONArray("scripts") ?: JSONArray() }
+    val builtinItems = remember { (0 until builtins.length()).mapNotNull { builtins.optJSONObject(it) } }
+    val scriptItems = remember { (0 until scripts.length()).mapNotNull { scripts.optJSONObject(it) } }
     var busy by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf(ov?.optString("name").orEmpty()) }
+    var kind by remember { mutableStateOf(if (ov?.optString("kind") == "yaml") "yaml" else "js") }
+    var content by remember { mutableStateOf(ov?.optString("content").orEmpty()) }
 
     suspend fun submit(override: JSONObject?, toastText: String) {
         val body = JSONObject()
         if (override == null) body.put("override", JSONObject.NULL) else body.put("override", override)
         Api.request("PUT", "/api/override", body)
-        val fresh = try {
-            Api.request("GET", "/api/override")
-        } catch (e: Exception) {
-            null
-        }
+        val fresh = try { Api.request("GET", "/api/override") } catch (e: Exception) { null }
         onChanged(fresh)
         Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
     }
+
+    fun fieldColors() = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+        focusedBorderColor = Teal, unfocusedBorderColor = BorderColor,
+        cursorColor = Teal,
+        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+    )
 
     Dialog(
         onDismissRequest = { if (!busy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
-            Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 28.dp),
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = CardColor,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Surface(shape = RoundedCornerShape(24.dp), color = CardColor, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "配置覆写",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextMain,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(enabled = !busy, onClick = onDismiss) {
-                            Text("关闭", color = TextSub)
-                        }
+                        Text("配置覆写", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            color = TextMain, modifier = Modifier.weight(1f))
+                        TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭", color = TextSub) }
                     }
-                    Text(
-                        if (activeName.isNotBlank()) {
-                            "当前启用：「$activeName」。点电源键启动生效，更新订阅 / 切换节点会自动沿用；再点一次已选的取消。"
-                        } else {
-                            "当前未启用。选一个内置覆写一键启用，点电源键启动生效。"
-                        },
-                        fontSize = 12.sp, color = TextSub,
-                    )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
 
                     Text("内置覆写（一键启用）", fontSize = 13.sp, color = TextSub)
                     Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (sc in builtinItems) {
                             val scName = sc.optString("name")
-                            val isActive = activeName.isNotBlank() && activeName == scName
+                            val isActive = name == scName && content == sc.optString("content")
                             Column(
-                                Modifier
-                                    .weight(1f)
+                                Modifier.weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (isActive) SoftColor else Color.Transparent)
-                                    .border(
-                                        1.dp,
-                                        if (isActive) Teal else BorderColor,
-                                        RoundedCornerShape(14.dp),
-                                    )
+                                    .border(1.dp, if (isActive) Teal else BorderColor, RoundedCornerShape(14.dp))
                                     .clickable(enabled = !busy) {
-                                        AppScope.launch { // 提交后弹窗关闭离开组合，不能用 rememberCoroutineScope
-                                            busy = true
-                                            try {
-                                                if (isActive) {
-                                                    submit(null, "已取消，入口显示不启动")
-                                                } else {
-                                                    val payload = JSONObject()
-                                                        .put("name", scName)
-                                                        .put("enabled", true)
-                                                        .put("kind", "js")
-                                                        .put("content", sc.optString("content"))
-                                                    submit(payload, "已启用「$scName」")
-                                                }
-                                                onDismiss()
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            } finally {
-                                                busy = false
-                                            }
-                                        }
+                                        name = scName; kind = "js"; content = sc.optString("content")
                                     }
                                     .padding(12.dp),
                             ) {
-                                Text(
-                                    scName,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isActive) TealDark else TextMain,
-                                    maxLines = 1,
-                                )
+                                Text(scName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                    color = if (isActive) TealDark else TextMain, maxLines = 1)
                                 Spacer(Modifier.height(2.dp))
-                                Text(
-                                    if (isActive) "已启用 · 点按取消" else "${sc.optString("content").length} 字符 · 全量覆写",
-                                    fontSize = 11.sp, color = TextSub, maxLines = 1,
-                                )
+                                Text("${sc.optString("content").length} 字符 · 全量覆写",
+                                    fontSize = 11.sp, color = TextSub, maxLines = 1)
                             }
                         }
                     }
-                    if (builtinItems.isEmpty()) {
-                        Text("暂无内置覆写", fontSize = 13.sp, color = TextSub)
+                    if (builtinItems.isEmpty()) Text("暂无内置覆写", fontSize = 13.sp, color = TextSub)
+
+                    if (scriptItems.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("已有配置覆写脚本（点击填入）", fontSize = 13.sp, color = TextSub)
+                        Spacer(Modifier.height(6.dp))
+                        for (sc in scriptItems) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(1.dp, BorderColor, RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !busy) {
+                                        name = sc.optString("name"); kind = "js"
+                                        content = sc.optString("content")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(sc.optString("name"), fontSize = 14.sp, color = TextMain,
+                                    modifier = Modifier.weight(1f), maxLines = 1)
+                                Text("${sc.optString("content").length} 字符", fontSize = 12.sp, color = TextSub)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    Text("名称", fontSize = 13.sp, color = TextSub)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        shape = RoundedCornerShape(10.dp), colors = fieldColors(),
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("覆写类型", fontSize = 13.sp, color = TextSub)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((k, label) in listOf("js" to "JS 脚本 · main(config)", "yaml" to "YAML 片段 · 顶层键合并")) {
+                            val on = kind == k
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (on) SoftColor else Color.Transparent)
+                                    .border(1.dp, if (on) Teal else BorderColor, RoundedCornerShape(50))
+                                    .clickable(enabled = !busy) { kind = k }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(label, fontSize = 13.sp, color = if (on) TealDark else TextMain, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("覆写内容", fontSize = 13.sp, color = TextSub)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = content, onValueChange = { content = it },
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        shape = RoundedCornerShape(10.dp), colors = fieldColors(),
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !busy, modifier = Modifier.weight(1f),
+                            onClick = {
+                                AppScope.launch {
+                                    busy = true
+                                    try { submit(null, "已取消，入口显示不启动"); onDismiss() }
+                                    catch (e: Exception) { showErrorToast(context, e) }
+                                    finally { busy = false }
+                                }
+                            },
+                        ) { Text("取消启用", color = TextSub) }
+                        Button(
+                            enabled = !busy && content.isNotBlank(), modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Teal),
+                            onClick = {
+                                AppScope.launch {
+                                    busy = true
+                                    try {
+                                        val payload = JSONObject()
+                                            .put("name", name.trim().ifBlank { "未命名" })
+                                            .put("enabled", true)
+                                            .put("kind", kind)
+                                            .put("content", content)
+                                        submit(payload, "已保存并启用「${name.trim().ifBlank { "未命名" }}」")
+                                        onDismiss()
+                                    } catch (e: Exception) { showErrorToast(context, e) }
+                                    finally { busy = false }
+                                }
+                            },
+                        ) { Text("保存并启用") }
                     }
                 }
             }

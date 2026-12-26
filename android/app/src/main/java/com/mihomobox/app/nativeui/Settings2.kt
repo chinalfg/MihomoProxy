@@ -199,6 +199,22 @@ object ThemeStore {
         persist { putString("mihomo-proxy-sort", sort) }
     }
 
+    /** 代理页视图设置（风格/布局/尺寸/图标样式），key 见 Pages.kt。 */
+    fun proxyView(key: String, def: String): String =
+        prefs?.getString("mihomo-proxy-$key", def) ?: def
+
+    fun setProxyView(key: String, value: String) {
+        persist { putString("mihomo-proxy-$key", value) }
+    }
+
+    /** 代理页隐藏超时代理。 */
+    fun proxyHideTimeout(): Boolean =
+        prefs?.getBoolean("mihomo-proxy-hide-timeout", false) ?: false
+
+    fun setProxyHideTimeout(on: Boolean) {
+        persist { putBoolean("mihomo-proxy-hide-timeout", on) }
+    }
+
     fun resolvedDark(p: ThemePrefs, systemDark: Boolean): Boolean = when (p.mode) {
         "auto" -> systemDark
         "dark" -> true
@@ -1536,21 +1552,37 @@ private val ACCENTS = listOf(
     "石墨" to "#5b6478",
 )
 
-/** 选图后缩到宽 1080、JPEG 0.82 存本地（旧版 canvas 同参数），返回文件路径。 */
+/** 选图后缩到宽 1080、JPEG 0.82 存本地（旧版 canvas 同参数），返回文件路径。
+ *  解码走 ImageDecoder（HEIF/HEIC 等 BitmapFactory 解不了的格式也能读，且自动按 EXIF 旋转），
+ *  低版本回退 BitmapFactory。 */
 private suspend fun saveBgImage(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        ?: throw IllegalStateException("读取图片失败")
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-        throw IllegalStateException("读取图片失败")
+    val decoded: Bitmap = if (android.os.Build.VERSION.SDK_INT >= 28) {
+        try {
+            val source = android.graphics.ImageDecoder.createSource(resolver, uri)
+            android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                var sample = 1
+                while (info.size.width / (sample * 2) >= 1080) sample *= 2
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (e: Exception) {
+            throw IllegalStateException("读取图片失败，换一张试试")
+        }
+    } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            ?: throw IllegalStateException("读取图片失败，换一张试试")
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalStateException("读取图片失败，换一张试试")
+        }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 1080) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: throw IllegalStateException("读取图片失败，换一张试试")
     }
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= 1080) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    val decoded = resolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, opts)
-    } ?: throw IllegalStateException("读取图片失败")
     val scaled = if (decoded.width > 1080) {
         val h = (decoded.height * 1080f / decoded.width).roundToInt().coerceAtLeast(1)
         Bitmap.createScaledBitmap(decoded, 1080, h, true)
@@ -1578,8 +1610,9 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
     val resolvedDark = ThemeStore.resolvedDark(prefs, systemDark)
     var bgBusy by remember { mutableStateOf(false) }
 
+    // 系统相册选图器（免权限）；旧 OpenDocument 在部分机型上点选无反应/读不到图。
     val bgPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri == null || bgBusy) return@rememberLauncherForActivityResult
         bgBusy = true
@@ -1689,13 +1722,40 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
         SectionTitle(p, "全局背景图")
         S2Card(p) {
             NoteText(p, "选一张图片作全局背景，卡片会变半透明。图片只存本机。")
+            val bgThumb = remember(prefs.bgPath, prefs.bgVersion) {
+                prefs.bgPath?.let { path ->
+                    try {
+                        BitmapFactory.decodeFile(path)?.asImageBitmap()
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+            }
+            if (bgThumb != null) {
+                Spacer(Modifier.height(12.dp))
+                Image(
+                    bitmap = bgThumb,
+                    contentDescription = "当前背景图",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PrimaryButton(
                     p,
                     if (bgBusy) "处理中…" else "选择图片",
                     enabled = !bgBusy,
-                ) { bgPicker.launch(arrayOf("image/*")) }
+                ) {
+                    bgPicker.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }
                 TextButton(
                     enabled = !bgBusy && prefs.bgPath != null,
                     onClick = {

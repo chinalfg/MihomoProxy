@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -419,11 +418,17 @@ fun fmtBytes(n: Double): String {
     return String.format("%.${digits}f %s", v, units[i])
 }
 
-/** egress 返回 {direct:{ip,label}, proxied:{ip,label}}，地区取 label 前三段（与旧版一致）。 */
-fun egressShort(data: JSONObject?, key: String): String {
-    val label = data?.optJSONObject(key)?.optString("label", "") ?: ""
-    if (label.isBlank()) return "—"
-    return label.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
+/** 国家代码转国旗 emoji（区域指示符），拿不到回退地球。 */
+fun flagEmoji(code: String): String {
+    val c = code.trim().uppercase()
+    if (c.length != 2 || !c.all { it in 'A'..'Z' }) return "🌐"
+    return c.map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")
+}
+
+/** 运行时长 HH:MM:SS（超 24h 小时继续累加）。 */
+fun fmtUptime(sec: Long): String {
+    val v = sec.coerceAtLeast(0)
+    return String.format("%02d:%02d:%02d", v / 3600, (v % 3600) / 60, v % 60)
 }
 
 @Composable
@@ -447,7 +452,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     var showOverride by remember { mutableStateOf(false) }
     var tunStack by remember { mutableStateOf("gvisor") }
     var egress by remember { mutableStateOf<JSONObject?>(null) }
-    var egressBusy by remember { mutableStateOf(false) }
     var quota by remember { mutableStateOf<JSONObject?>(null) }
     // 配额随当前配置走：active 变化（切订阅后回首页）重新拉 GET /api/quota；
     // 拉不到保持 null，配额条维持占位
@@ -465,10 +469,24 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         } catch (e: Exception) {
             // 保持默认显示
         }
+    }
+    // 出口随启停刷新：运行中看代理出口，停止看直连出口。
+    // 后端 egress 有 5 分钟缓存，启停后必须 refresh=1 才不拿旧数据。
+    LaunchedEffect(state.running) {
+        if (state.running) delay(600)
         try {
-            egress = Api.request("GET", "/api/egress", timeoutMs = 20_000)
+            egress = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 20_000)
         } catch (e: Exception) {
-            // 检测行保持 —
+            // 状态卡保持 —
+        }
+    }
+    // 运行时长：以 overview.uptime 为准，每秒本地递增，轮询回来再校准
+    var uptimeSec by remember { mutableStateOf(0L) }
+    LaunchedEffect(state.overview?.optLong("uptime", 0L), state.running) {
+        uptimeSec = if (state.running) state.overview?.optLong("uptime", 0L) ?: 0L else 0L
+        while (state.running) {
+            delay(1000)
+            uptimeSec++
         }
     }
 
@@ -525,115 +543,236 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             ) {
                 Text("PRE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealDark)
             }
-            Spacer(Modifier.weight(1f))
-            val mem = state.overview?.optLong("mem_mib", 0) ?: 0
-            val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
-            if (state.running) {
-                Text(
-                    "内存 $mem MB · CPU ${cpu.toInt()}%",
-                    fontSize = 12.sp, color = TextSub, maxLines = 1,
-                )
-            }
         }
 
-        // 运行状态胶囊放顶部：运行中 · 内核名 · TUN stack（点按切换 gvisor/mips）
-        Row(
+        // FlClash 仪表盘整张状态卡：状态胶囊 + 国旗/IP/标签 +
+        // 运行时长/组织 + 右侧花瓣电源开关，粉色渐变底（深色主题转暗粉）
+        val egressInfo = egress?.optJSONObject(if (state.running) "proxied" else "direct")
+        val exitIp = egressInfo?.optString("ip", "")?.ifBlank { "—" } ?: "—"
+        val exitOrg = egressInfo?.optString("org", "")?.ifBlank { "—" } ?: "—"
+        val ipType = egressInfo?.optString("ip_type", "") ?: ""
+        val latencyMs = egressInfo?.optLong("latency_ms", 0L) ?: 0L
+        val quality = when {
+            latencyMs in 1..1000 -> "优"
+            latencyMs in 1001..2500 -> "良"
+            else -> ""
+        }
+        Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
-                .background(CardColor)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(if (state.running) Color(0xFF2ECC71) else Color(0xFFB0B7C3))
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (state.running) "运行中" else "已停止",
-                color = if (state.running) TealDark else TextSub,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-            // 内核名读 overview.core.name；版本串若已带内核名前缀
-            // （如 dance-rs 0.5.19 / Dance RS 0.5.19）去掉前缀防重复
-            val coreName = state.coreName
-            val versionLabel = state.version.trim().let { v ->
-                when {
-                    v.isBlank() -> ""
-                    v.startsWith(coreName, ignoreCase = true) &&
-                        v.length > coreName.length &&
-                        v[coreName.length] == ' ' ->
-                        v.drop(coreName.length).trim()
-                    v.startsWith("dance-rs ", ignoreCase = true) ->
-                        v.drop("dance-rs ".length).trim()
-                    else -> v
-                }
-            }
-            Text(
-                " · $coreName" +
-                    if (versionLabel.isNotBlank()) " $versionLabel" else "",
-                color = TextSub,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(" · TUN ", color = TextSub, maxLines = 1)
-            Box {
-                var tunMenu by remember { mutableStateOf(false) }
-                Text(
-                    "$tunStack ▾",
-                    color = TealDark,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    modifier = Modifier.clickable { tunMenu = true },
+                .clip(RoundedCornerShape(28.dp))
+                .background(
+                    if (LiveTheme.palette.dark) {
+                        Brush.linearGradient(
+                            listOf(Color(0xFF3B2A2E), Color(0xFF2B2126)),
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFFFFF7F7),
+                                Color(0xFFFDECEC),
+                                Color(0xFFFBE0E0),
+                            ),
+                        )
+                    },
                 )
-                androidx.compose.material3.DropdownMenu(
-                    expanded = tunMenu,
-                    onDismissRequest = { tunMenu = false },
-                ) {
-                    listOf("gvisor", "mips").forEach { st ->
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text(st + if (st == tunStack) " ✓" else "") },
-                            onClick = {
-                                tunMenu = false
-                                if (st != tunStack) AppScope.launch { // 长任务不随组合取消
-                                    try {
-                                        Api.request(
-                                            "PUT", "/api/tun-stack",
-                                            JSONObject().put("stack", st),
-                                        )
-                                        tunStack = st
-                                        Toast.makeText(context, "TUN 栈已切换为 $st", Toast.LENGTH_SHORT).show()
-                                    } catch (e: Exception) {
-                                        showErrorToast(context, e, long = false)
-                                    }
-                                }
-                            },
+                .padding(18.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 状态图标：波形线（照 FlClash 仪表盘）
+                androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
+                    val stroke = 1.8.dp.toPx()
+                    drawRoundRect(
+                        color = TextSub,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()),
+                    )
+                    val pts = listOf(
+                        0.18f to 0.55f, 0.38f to 0.55f, 0.48f to 0.30f,
+                        0.60f to 0.72f, 0.70f to 0.55f, 0.84f to 0.55f,
+                    )
+                    for (i in 0 until pts.size - 1) {
+                        drawLine(
+                            color = TextMain,
+                            start = androidx.compose.ui.geometry.Offset(
+                                pts[i].first * size.width, pts[i].second * size.height,
+                            ),
+                            end = androidx.compose.ui.geometry.Offset(
+                                pts[i + 1].first * size.width, pts[i + 1].second * size.height,
+                            ),
+                            strokeWidth = stroke,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
                         )
                     }
                 }
+                Spacer(Modifier.width(8.dp))
+                Text("状态", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (state.running) Color(0xFF16A34A) else Color(0xFF9AA3AF),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        if (state.running) "● 运行中" else "● 已停止",
+                        color = Color.White, fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                // 内核名 + TUN stack 保留在卡顶右侧（点按切换 gvisor/mips）
+                val coreName = state.coreName
+                val versionLabel = state.version.trim().let { v ->
+                    when {
+                        v.isBlank() -> ""
+                        v.startsWith(coreName, ignoreCase = true) &&
+                            v.length > coreName.length &&
+                            v[coreName.length] == ' ' ->
+                            v.drop(coreName.length).trim()
+                        v.startsWith("dance-rs ", ignoreCase = true) ->
+                            v.drop("dance-rs ".length).trim()
+                        else -> v
+                    }
+                }
+                Text(
+                    coreName + if (versionLabel.isNotBlank()) " $versionLabel" else "",
+                    color = TextSub, fontSize = 12.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(" · TUN ", color = TextSub, fontSize = 12.sp, maxLines = 1)
+                Box {
+                    var tunMenu by remember { mutableStateOf(false) }
+                    Text(
+                        "$tunStack ▾",
+                        color = TealDark, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        modifier = Modifier.clickable { tunMenu = true },
+                    )
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = tunMenu,
+                        onDismissRequest = { tunMenu = false },
+                    ) {
+                        listOf("gvisor", "mips").forEach { st ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(st + if (st == tunStack) " ✓" else "") },
+                                onClick = {
+                                    tunMenu = false
+                                    if (st != tunStack) AppScope.launch {
+                                        try {
+                                            Api.request(
+                                                "PUT", "/api/tun-stack",
+                                                JSONObject().put("stack", st),
+                                            )
+                                            tunStack = st
+                                            Toast.makeText(context, "TUN 栈已切换为 $st", Toast.LENGTH_SHORT).show()
+                                        } catch (e: Exception) {
+                                            showErrorToast(context, e, long = false)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
-        }
-
-        // 大电源开关（地球已删，CPU 太高）
-        Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                flagEmoji(egressInfo?.optString("country_code", "") ?: ""),
+                                fontSize = 36.sp, maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                exitIp,
+                                fontSize = if (exitIp.length > 15) 17.sp else 25.sp,
+                                fontWeight = FontWeight.Bold, color = TextMain,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            if (ipType.isNotBlank() || quality.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (ipType.isNotBlank()) {
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Color.Black.copy(alpha = 0.07f))
+                                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(ipType, fontSize = 13.sp, color = TextSub, maxLines = 1)
+                                        }
+                                    }
+                                    if (quality.isNotBlank()) {
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Color(0xFF16A34A))
+                                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                quality, fontSize = 13.sp, color = Color.White,
+                                                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Row {
+                        Column {
+                            Text("运行时长", fontSize = 13.sp, color = TextSub, maxLines = 1)
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                fmtUptime(uptimeSec),
+                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.width(28.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("组织", fontSize = 13.sp, color = TextSub, maxLines = 1)
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                exitOrg,
+                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+        // 大电源开关：FlClash 仪表盘 Bloom 样式——停止是主题色圆，启动后
+        // 展开成 9 瓣花边（cookie9）+ 中间白圆盘，电源图标变主题色
+        Box(Modifier.size(110.dp), contentAlignment = Alignment.Center) {
+            val bloom by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (state.running) 1f else 0f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = if (state.running) 540 else 420,
+                    easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 1.25f, 0.5f, 1f),
+                ),
+                label = "powerBloom",
+            )
             Box(
                 Modifier
-                    .size(96.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            if (state.running) {
-                                listOf(Color(0xFF2ED573), Color(0xFF00B894))
-                            } else {
-                                listOf(Color(0xFFC3CAD4), Color(0xFF9AA5B1))
-                            }
-                        )
-                    )
+                    .size(110.dp)
                     .clickable(enabled = !busy) {
                         busy = true
                         val action = if (state.running) "stop" else "start"
@@ -682,42 +821,91 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                if (busy) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(44.dp))
-                } else {
-                    androidx.compose.foundation.Canvas(Modifier.size(52.dp)) {
-                        val stroke = 3.dp.toPx()
+                // 96dp 基准：停止圆 0.92 倍，运行花边 1.10 倍、白盘 0.66 倍
+                androidx.compose.foundation.Canvas(Modifier.size(110.dp)) {
+                    val base = 96.dp.toPx()
+                    val cx = size.width / 2
+                    val cy = size.height / 2
+                    val prog = bloom.coerceIn(0f, 1.15f)
+                    val extent = base * (0.92f + (1.10f - 0.92f) * prog)
+                    val amp = 0.065f * prog.coerceAtMost(1f)
+                    val turn = prog * (2f * Math.PI.toFloat() / 9f)
+                    val path = androidx.compose.ui.graphics.Path()
+                    val steps = 180
+                    for (i in 0..steps) {
+                        val a = i.toFloat() / steps * 2f * Math.PI.toFloat()
+                        val r = extent / 2f * (1f - amp * kotlin.math.cos(9f * (a - turn)))
+                        val x = cx + r * kotlin.math.cos(a)
+                        val y = cy + r * kotlin.math.sin(a)
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    path.close()
+                    drawPath(path, color = Teal)
+                    // 白圆盘延迟 40ms 展开
+                    val disc = ((prog * 540f - 40f) / 500f).coerceIn(0f, 1f)
+                    if (disc > 0f) {
+                        val dr = base * 0.66f / 2f * disc
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.16f),
+                            radius = dr,
+                            center = androidx.compose.ui.geometry.Offset(cx, cy + 2.dp.toPx() * disc),
+                        )
+                        drawCircle(
+                            color = LiveTheme.palette.card,
+                            radius = dr,
+                            center = androidx.compose.ui.geometry.Offset(cx, cy),
+                        )
+                    }
+                    if (!busy) {
+                        val glyph = androidx.compose.ui.graphics.lerp(
+                            Color.White, Teal, (disc / 0.6f).coerceIn(0f, 1f),
+                        )
+                        val gr = base * 0.26f / 2f + 4.dp.toPx()
+                        val stroke = 3.5.dp.toPx()
                         drawArc(
-                            color = Color.White,
+                            color = glyph,
                             startAngle = -55f,
                             sweepAngle = 290f,
                             useCenter = false,
-                            topLeft = androidx.compose.ui.geometry.Offset(stroke, stroke + 4.dp.toPx()),
-                            size = androidx.compose.ui.geometry.Size(size.width - stroke * 2, size.height - stroke * 2 - 4.dp.toPx()),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - gr, cy - gr + 3.dp.toPx()),
+                            size = androidx.compose.ui.geometry.Size(gr * 2, gr * 2),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = stroke,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            ),
                         )
                         drawLine(
-                            color = Color.White,
-                            start = androidx.compose.ui.geometry.Offset(size.width / 2, 2.dp.toPx()),
-                            end = androidx.compose.ui.geometry.Offset(size.width / 2, size.height * 0.45f),
+                            color = glyph,
+                            start = androidx.compose.ui.geometry.Offset(cx, cy - gr - 2.dp.toPx()),
+                            end = androidx.compose.ui.geometry.Offset(cx, cy - gr * 0.25f),
                             strokeWidth = stroke,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
                         )
                     }
+                }
+                if (busy) {
+                    CircularProgressIndicator(
+                        color = if (state.running) Teal else Color.White,
+                        modifier = Modifier.size(40.dp),
+                    )
                 }
             }
         }
 
-        // 配置覆写胶囊与网络检测胶囊上下排列、同宽对齐 + 国内/国外地区一行
-        Column(
+            }
+        }
+
+        // 状态卡下胶囊行：启动·不免流入口（可点）+ 内存/CPU
+        val mem = state.overview?.optLong("mem_mib", 0) ?: 0
+        val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
+        Row(
             Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.Center,
         ) {
-          Column(
-            Modifier.width(IntrinsicSize.Max),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            OverridePill(overrideData?.optJSONObject("override"), Modifier.fillMaxWidth()) {
+            OverridePill(
+                overrideData?.optJSONObject("override"),
+                memLabel = if (state.running) "内存 $mem MB · CPU ${cpu.toInt()}%" else "",
+            ) {
                 scope.launch {
                     try {
                         overrideData = Api.request("GET", "/api/override")
@@ -726,58 +914,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     }
                     showOverride = true
                 }
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(50))
-                    .background(CardColor)
-                    .clickable(enabled = !egressBusy) {
-                        egressBusy = true
-                        AppScope.launch { // 检测最长 20s，不随组合取消
-                            try {
-                                egress = Api.request(
-                                    "GET", "/api/egress?refresh=1", timeoutMs = 20_000,
-                                )
-                            } catch (e: Exception) {
-                                showErrorToast(context, e, long = false)
-                            } finally {
-                                egressBusy = false
-                            }
-                        }
-                    }
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (state.running) Color(0xFF2ECC71) else Color(0xFFB0B7C3))
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (egressBusy) "检测中…" else "网络检测",
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
-                    maxLines = 1,
-                )
-                Text(" ›", color = TextSub, fontSize = 14.sp, maxLines = 1)
-            }
-          }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("国内 ", fontSize = 13.sp, color = TextSub, maxLines = 1)
-                Text(
-                    egressShort(egress, "direct"),
-                    fontSize = 13.sp, color = TealDark, maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                Text("  |  国外 ", fontSize = 13.sp, color = TextSub, maxLines = 1)
-                Text(
-                    egressShort(egress, "proxied"),
-                    fontSize = 13.sp, color = TealDark, maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
             }
         }
 
