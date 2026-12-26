@@ -625,8 +625,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -1260,7 +1260,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .height(72.dp)
+                        .height(88.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = CardColor),
@@ -1270,21 +1270,21 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
                             Modifier
-                                .size(32.dp)
+                                .size(30.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(colors.first),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(glyph, color = colors.second, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(label, fontSize = 12.sp, color = TextMain, maxLines = 1)
+                        Spacer(Modifier.height(5.dp))
+                        Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = TextMain, maxLines = 1)
                     }
                 }
             }
