@@ -541,7 +541,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     }
     LaunchedEffect(Unit) {
         try {
-            tunStack = Api.request("GET", "/api/tun-stack").optString("stack", "gvisor")
+            // 初始高亮跟实际栈走：后端只认 mips，其余归一 gvisor
+            val stack = Api.request("GET", "/api/tun-stack").optString("stack", "gvisor")
+            tunStack = if (stack == "mips") "mips" else "gvisor"
         } catch (e: Exception) {
             // 保持默认显示
         }
@@ -967,7 +969,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
         // 灰色框三行：运行模式 / 接管方式(TUN/mips/gvisor) / 配置(免流/不免流)
-        var tunChoice by remember { mutableStateOf("TUN") }
         fun switchMode(m: String) {
             if (m == state.mode) return
             AppScope.launch { // 含重启，不随组合取消
@@ -992,14 +993,18 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
         fun switchStack(choice: String) {
-            tunChoice = choice
+            // TUN 是接管方式本身，常亮；mips/gvisor 是 TUN 栈，点选切栈
             if (choice == "TUN" || choice == tunStack) return
+            val prev = tunStack
+            tunStack = choice // 先高亮，失败回滚
             AppScope.launch {
                 try {
-                    Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice))
-                    tunStack = choice
-                    Toast.makeText(context, "TUN 栈已切换为 $choice", Toast.LENGTH_SHORT).show()
+                    val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice))
+                    val stack = res.optString("stack", choice)
+                    tunStack = if (stack == "mips") "mips" else "gvisor"
+                    Toast.makeText(context, "TUN 栈已切换为 $tunStack", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
+                    tunStack = prev
                     showErrorToast(context, e, long = false)
                 }
             }
@@ -1023,7 +1028,12 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
             SegRow("接管方式") {
                 for (choice in listOf("TUN", "mips", "gvisor")) {
-                    SegBtn(choice, selected = tunChoice == choice, modifier = Modifier.weight(1f)) {
+                    // TUN 与当前栈同步选中：实际 mips 时 TUN+mips 同亮，gvisor 同理
+                    SegBtn(
+                        choice,
+                        selected = choice == "TUN" || choice == tunStack,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         switchStack(choice)
                     }
                 }
