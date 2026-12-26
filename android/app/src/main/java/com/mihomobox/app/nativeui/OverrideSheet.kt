@@ -105,7 +105,7 @@ fun rememberConfigFilePicker(onUploaded: (JSONObject?) -> Unit): () -> Unit {
 
 /** 首页覆写框：免流 / 不免流并排等宽，点选启用对应内置覆写，选中高亮。 */
 @Composable
-fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modifier = Modifier, onEdit: () -> Unit = {}, onClick: () -> Unit) {
     Row(
         modifier
             .clip(RoundedCornerShape(16.dp))
@@ -132,6 +132,13 @@ fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modif
         )
         Text(" 配置", fontSize = 13.sp, color = TextSub, maxLines = 1)
         if (selected) Text(" ✓", fontSize = 13.sp, color = TealDark, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(28.dp).clip(CircleShape)
+                .background(if (selected) Color.White.copy(alpha = 0.45f) else SoftColor)
+                .clickable(enabled = !busy, onClick = onEdit),
+            contentAlignment = Alignment.Center,
+        ) { Text("✎", fontSize = 14.sp, color = TealDark, fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -142,6 +149,7 @@ fun OverrideBox(label: String, selected: Boolean, busy: Boolean, modifier: Modif
 @Composable
 fun OverrideDialog(
     initial: JSONObject?,
+    prefillName: String? = null,
     onDismiss: () -> Unit,
     onChanged: (JSONObject?) -> Unit,
 ) {
@@ -152,9 +160,12 @@ fun OverrideDialog(
     val builtinItems = remember { (0 until builtins.length()).mapNotNull { builtins.optJSONObject(it) } }
     val scriptItems = remember { (0 until scripts.length()).mapNotNull { scripts.optJSONObject(it) } }
     var busy by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf(ov?.optString("name").orEmpty()) }
-    var kind by remember { mutableStateOf(if (ov?.optString("kind") == "yaml") "yaml" else "js") }
-    var content by remember { mutableStateOf(ov?.optString("content").orEmpty()) }
+    // 预填：当前覆写就是该配置时用当前内容（改过的版本），否则用内置原文
+    val prefillBuiltin = remember { builtinItems.firstOrNull { it.optString("name") == prefillName } }
+    val useCurrent = prefillName == null || ov?.optString("name") == prefillName
+    var name by remember { mutableStateOf(if (useCurrent) ov?.optString("name").orEmpty() else prefillName.orEmpty()) }
+    var kind by remember { mutableStateOf(if (useCurrent && ov?.optString("kind") == "yaml") "yaml" else "js") }
+    var content by remember { mutableStateOf(if (useCurrent) ov?.optString("content").orEmpty() else prefillBuiltin?.optString("content").orEmpty()) }
     suspend fun submit(override: JSONObject?, toastText: String) {
         val body = JSONObject()
         if (override == null) body.put("override", JSONObject.NULL) else body.put("override", override)

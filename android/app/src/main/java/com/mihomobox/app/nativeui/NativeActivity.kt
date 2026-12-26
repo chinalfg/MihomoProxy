@@ -907,6 +907,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
 
         // 状态卡下：只要覆写，免流 / 不免流两个框并排等宽，点选启用
         var overrideBusy by remember { mutableStateOf(false) }
+        var editOverrideLabel by remember { mutableStateOf<String?>(null) }
         fun selectBuiltin(label: String) {
             if (overrideBusy) return
             overrideBusy = true
@@ -953,8 +954,24 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
                     busy = overrideBusy,
                     modifier = Modifier.weight(1f),
+                    onEdit = {
+                        // 先拉最新覆写数据再打开编辑页，保证预填的是当前内容
+                        AppScope.launch {
+                            try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
+                            editOverrideLabel = label
+                        }
+                    },
                 ) { selectBuiltin(label) }
             }
+        }
+
+        editOverrideLabel?.let { lbl ->
+            OverrideDialog(
+                initial = overrideData,
+                prefillName = lbl,
+                onDismiss = { editOverrideLabel = null },
+                onChanged = { fresh -> if (fresh != null) overrideData = fresh },
+            )
         }
 
         // 当前节点卡：点卡片去代理页，点模式胶囊循环切换模式
