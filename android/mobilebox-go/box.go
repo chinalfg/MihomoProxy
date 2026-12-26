@@ -2,7 +2,7 @@
 // Android application can run everything in a single process. The VpnService
 // creates a TUN file descriptor and hands it to CoreStart; mihomo then serves
 // the TUN with its selected stack (gVisor by default, Mips optional) while this
-// package serves the web UI on
+// package serves the local HTTP API on
 // 127.0.0.1.
 package mobilebox
 
@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,20 +26,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed web seed.yaml preset
+//go:embed seed.yaml preset
 var embedded embed.FS
 
 const (
-	ctlHost   = "127.0.0.1"
-	ctlPort   = 19090
-	tunAddr4  = "172.19.0.1/30"
-	tunAddr6  = "fdfe:dcba:9876::1/126"
-	seedName  = "默认配置"
-	timeFmt   = "2006-01-02 15:04"
-	clockFmt  = "15:04:05"
-	maxLogs   = 1000
-	httpHost  = "127.0.0.1"
-	webPrefix = "web"
+	ctlHost  = "127.0.0.1"
+	ctlPort  = 19090
+	tunAddr4 = "172.19.0.1/30"
+	tunAddr6 = "fdfe:dcba:9876::1/126"
+	seedName = "默认配置"
+	timeFmt  = "2006-01-02 15:04"
+	clockFmt = "15:04:05"
+	maxLogs  = 1000
+	httpHost = "127.0.0.1"
 )
 
 // Callbacks lets the Go backend ask the Android host to bring the VPN up or
@@ -73,7 +71,6 @@ type appState struct {
 	presetMu     sync.Mutex
 	unicomMu     sync.Mutex
 	overlayMu    sync.Mutex
-	webFS        fs.FS
 	meta         map[string]map[string]any
 	profileState map[string]any
 	cb           Callbacks
@@ -144,12 +141,6 @@ func Init(dataDir string) error {
 			return err
 		}
 	}
-	webFS, err := fs.Sub(embedded, webPrefix)
-	if err != nil {
-		return err
-	}
-	st.webFS = webFS
-
 	st.loadState()
 	st.initCores()
 	st.syncPresetUpdates()

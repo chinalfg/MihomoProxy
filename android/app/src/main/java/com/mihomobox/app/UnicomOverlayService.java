@@ -1,5 +1,7 @@
 package com.mihomobox.app;
 
+import com.mihomobox.app.nativeui.NativeActivity;
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -99,7 +101,7 @@ public class UnicomOverlayService extends Service {
     }
 
     private Notification buildNotification() {
-        Intent open = new Intent(this, MainActivity.class);
+        Intent open = new Intent(this, NativeActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -215,7 +217,7 @@ public class UnicomOverlayService extends Service {
 
     private void openMain() {
         try {
-            Intent open = new Intent(this, MainActivity.class);
+            Intent open = new Intent(this, NativeActivity.class);
             open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(open);
         } catch (Throwable ignored) {

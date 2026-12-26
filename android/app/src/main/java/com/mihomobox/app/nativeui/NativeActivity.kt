@@ -122,7 +122,7 @@ val TextSub: Color get() = LiveTheme.palette.sub
 
 /**
  * 原生壳启动 Activity。全部功能走原生页面，不再跳旧版 WebView
- * （MainActivity 代码保留，但原生壳内无入口）。
+ * （旧 WebView 壳已删除）。
  */
 class NativeActivity : ComponentActivity() {
 
