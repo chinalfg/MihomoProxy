@@ -37,20 +37,24 @@ func (s *appState) customDelayProbeURL() string {
 }
 
 // rewriteDelayProbe 在转发 /proxies/<name>/delay 时按节点改写 url 参数。
-// 自定义地址优先；否则国内免流节点用百度，其余保持原探测地址。
+// 兼容完整请求路径（/api/mihomo/proxies/...）、带斜杠路径（/proxies/...）
+// 与去掉前缀后的 suffix（proxies/...）。自定义地址优先；否则国内免流节点用百度。
 func (s *appState) rewriteDelayProbe(escapedPath, rawQuery string) string {
-	const prefix = "/proxies/"
+	clean := strings.TrimPrefix(escapedPath, "/api/mihomo/")
+	clean = strings.TrimPrefix(clean, "/")
+	const prefix = "proxies/"
 	const suffix = "/delay"
-	if !strings.HasPrefix(escapedPath, prefix) || !strings.HasSuffix(escapedPath, suffix) {
+	if !strings.HasPrefix(clean, prefix) || !strings.HasSuffix(clean, suffix) {
 		return rawQuery
 	}
 	q, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return rawQuery
 	}
-	name, err := url.PathUnescape(escapedPath[len(prefix) : len(escapedPath)-len(suffix)])
+	rawName := clean[len(prefix) : len(clean)-len(suffix)]
+	name, err := url.PathUnescape(rawName)
 	if err != nil {
-		name = escapedPath[len(prefix) : len(escapedPath)-len(suffix)]
+		name = rawName
 	}
 	target := s.customDelayProbeURL()
 	if target == "" {
