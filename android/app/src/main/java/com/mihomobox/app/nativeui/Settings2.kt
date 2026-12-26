@@ -238,38 +238,24 @@ object ThemeStore {
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
-        // 毛玻璃：卡片恒半透明。有背景图时 alpha = opacity/100 * 0.55，
-        // 无背景图也保持 0.62 透出底色渐变；背景图层真模糊（API31+）垫底。
+        // 全 App 黑色透明毛玻璃：所有卡/框/弹窗/底栏统一黑半透明，
+        // 文字白色；分段未选白半透明、选中蓝半透明（Seg*Bg）。
         val cardAlpha = if (p.bgPath != null) {
-            (p.bgOpacity / 100f * 0.55f).coerceIn(0.15f, 0.55f)
+            (p.bgOpacity / 100f * 0.6f).coerceIn(0.30f, 0.60f)
         } else {
-            0.62f
+            0.55f
         }
-        return if (dark) {
-            ThemePalette(
-                dark = true,
-                bg = if (p.pureBlack) Color.Black else Color(0xFF101613),
-                card = if (p.pureBlack) Color(0xFF141414) else Color(0xFF1C2320),
-                text = Color(0xFFF2F5F3),
-                sub = Color(0xFF9AA7A0),
-                border = Color(0xFF2C3631),
-                primary = primary,
-                primarySoft = accent.copy(alpha = 0.20f),
-                cardAlpha = cardAlpha,
-            )
-        } else {
-            ThemePalette(
-                dark = false,
-                bg = Color(0xFFF4F7F5),
-                card = Color.White,
-                text = Color(0xFF1A1D21),
-                sub = Color(0xFF7A828E),
-                border = Color(0xFFE1E8E4),
-                primary = primary,
-                primarySoft = accent.copy(alpha = 0.14f),
-                cardAlpha = cardAlpha,
-            )
-        }
+        return ThemePalette(
+            dark = true,
+            bg = if (p.pureBlack) Color.Black else Color(0xFF101314),
+            card = Color.Black,
+            text = Color.White,
+            sub = Color(0xFFC9D1D9),
+            border = Color.White.copy(alpha = 0.18f),
+            primary = lerp(accent, Color.White, 0.25f),
+            primarySoft = accent.copy(alpha = 0.20f),
+            cardAlpha = cardAlpha,
+        )
     }
 }
 

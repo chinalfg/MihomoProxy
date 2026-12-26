@@ -81,15 +81,15 @@ import java.util.Locale
 object LiveTheme {
     var palette by mutableStateOf(
         ThemePalette(
-            dark = false,
-            bg = Color(0xFFF4F7F5),
-            card = Color.White,
-            text = Color(0xFF1A1D21),
-            sub = Color(0xFF7A828E),
-            border = Color(0xFFE1E8E4),
+            dark = true,
+            bg = Color(0xFF101314),
+            card = Color.Black,
+            text = Color.White,
+            sub = Color(0xFFC9D1D9),
+            border = Color.White.copy(alpha = 0.18f),
             primary = Color(0xFF00897B),
             primarySoft = Color(0xFF00897B).copy(alpha = 0.14f),
-            cardAlpha = 1f,
+            cardAlpha = 0.55f,
         )
     )
 }
@@ -107,7 +107,7 @@ val GlassBorder: Color
     get() = if (LiveTheme.palette.dark) {
         Color.White.copy(alpha = 0.14f)
     } else {
-        Color.White.copy(alpha = 0.55f)
+        Color.White.copy(alpha = 0.25f)
     }
 val SoftColor: Color get() = LiveTheme.palette.primarySoft
 /** 全 App 分段/胶囊统一：未选白色半透明，选中半透明蓝白字。 */
