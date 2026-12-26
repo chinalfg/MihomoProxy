@@ -123,6 +123,7 @@ fun OverrideDialog(
         Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
     }
 
+    @Composable
     fun fieldColors() = OutlinedTextFieldDefaults.colors(
         focusedTextColor = TextMain, unfocusedTextColor = TextMain,
         focusedBorderColor = Teal, unfocusedBorderColor = BorderColor,
