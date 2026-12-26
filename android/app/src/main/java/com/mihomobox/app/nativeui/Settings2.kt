@@ -1443,7 +1443,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
 
 /** 手动配额弹窗（旧版 openQuotaModal：已用/总流量 GB + 到期日期）。 */
 @Composable
-private fun QuotaDialog(
+fun QuotaDialog(
     p: ThemePalette,
     quota: JSONObject?,
     busy: Boolean,

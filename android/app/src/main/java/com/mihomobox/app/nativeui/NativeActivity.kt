@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
@@ -447,7 +448,7 @@ fun fmtUptime(sec: Long): String {
 }
 
 @Composable
-fun WhiteCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui.unit.Dp = 18.dp, content: @Composable () -> Unit) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -455,7 +456,67 @@ fun WhiteCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
         border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(18.dp)) { content() }
+        Column(Modifier.padding(contentPadding)) { content() }
+    }
+}
+
+
+/** 灰色框分段行：左标签 + 右等宽胶囊按钮（选中白色高亮+主题色字，无蓝色）。 */
+@Composable
+private fun SegRow(label: String, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 15.sp, color = TextMain, maxLines = 1, modifier = Modifier.width(64.dp))
+        Spacer(Modifier.width(10.dp))
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+@Composable
+private fun SegBtn(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onEdit: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val dark = LiveTheme.palette.dark
+    Row(
+        modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(50))
+            .background(
+                when {
+                    selected -> LiveTheme.palette.card.copy(alpha = 0.9f)
+                    dark -> Color.White.copy(alpha = 0.08f)
+                    else -> Color.White.copy(alpha = 0.35f)
+                },
+            )
+            .border(1.dp, if (selected) GlassBorder else GlassBorder.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            label, fontSize = 15.sp, maxLines = 1,
+            color = if (selected) TealDark else TextMain,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+        if (onEdit != null) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier.size(24.dp).clip(CircleShape)
+                    .clickable(enabled = enabled, onClick = onEdit),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Edit, contentDescription = "编辑配置",
+                    tint = if (selected) TealDark else TextSub,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
     }
 }
 
@@ -558,13 +619,12 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         }
     }
 
-    // 固定间距排布：各区块间距统一 14dp，不再 SpaceBetween 拉出一高一低
+    // 一屏排布：不滚动，各区块压缩间距/高度放下
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -628,7 +688,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 // 透明毛玻璃：同其他卡 CardColor，无粉底
                 .background(CardColor)
                 .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
-                .padding(18.dp),
+                .padding(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 状态图标：波形线（照 FlClash 仪表盘）
@@ -675,7 +735,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                // 内核名 + TUN stack 保留在卡顶右侧（点按切换 gvisor/mips）
+                // 内核名保留在卡顶右侧（TUN 栈切换已进灰色框）
                 val coreName = state.coreName
                 val versionLabel = state.version.trim().let { v ->
                     when {
@@ -695,63 +755,28 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Text(" · TUN ", color = TextSub, fontSize = 12.sp, maxLines = 1)
-                Box {
-                    var tunMenu by remember { mutableStateOf(false) }
-                    Text(
-                        "$tunStack ▾",
-                        color = TealDark, fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1,
-                        modifier = Modifier.clickable { tunMenu = true },
-                    )
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = tunMenu,
-                        onDismissRequest = { tunMenu = false },
-                    ) {
-                        listOf("gvisor", "mips").forEach { st ->
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = { Text(st + if (st == tunStack) " ✓" else "") },
-                                onClick = {
-                                    tunMenu = false
-                                    if (st != tunStack) AppScope.launch {
-                                        try {
-                                            Api.request(
-                                                "PUT", "/api/tun-stack",
-                                                JSONObject().put("stack", st),
-                                            )
-                                            tunStack = st
-                                            Toast.makeText(context, "TUN 栈已切换为 $st", Toast.LENGTH_SHORT).show()
-                                        } catch (e: Exception) {
-                                            showErrorToast(context, e, long = false)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier
-                                .size(54.dp)
+                                .size(46.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.65f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 flagEmoji(egressInfo?.optString("country_code", "") ?: ""),
-                                fontSize = 36.sp, maxLines = 1,
+                                fontSize = 30.sp, maxLines = 1,
                             )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(
                                 exitIp,
-                                fontSize = if (exitIp.length > 15) 17.sp else 25.sp,
+                                fontSize = if (exitIp.length > 15) 16.sp else 23.sp,
                                 fontWeight = FontWeight.Bold, color = TextMain,
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -789,7 +814,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                             }
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row {
                         Column {
                             Text("运行时长", fontSize = 13.sp, color = TextSub, maxLines = 1)
@@ -816,7 +841,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Spacer(Modifier.width(8.dp))
         // 大电源开关：FlClash 仪表盘 Bloom 样式——停止是主题色圆，启动后
         // 展开成 9 瓣花边（cookie9）+ 中间白圆盘，电源图标变主题色
-        Box(Modifier.size(110.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
             val bloom by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (state.running) 1f else 0f,
                 animationSpec = androidx.compose.animation.core.tween(
@@ -827,13 +852,13 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             )
             Box(
                 Modifier
-                    .size(110.dp)
+                    .size(92.dp)
                     .clickable(enabled = !busy) { togglePower() },
                 contentAlignment = Alignment.Center,
             ) {
                 // 96dp 基准：停止圆 0.92 倍，运行花边 1.10 倍、白盘 0.66 倍
-                androidx.compose.foundation.Canvas(Modifier.size(110.dp)) {
-                    val base = 96.dp.toPx()
+                androidx.compose.foundation.Canvas(Modifier.size(92.dp)) {
+                    val base = 80.dp.toPx()
                     val cx = size.width / 2
                     val cy = size.height / 2
                     val prog = bloom.coerceIn(0f, 1.15f)
@@ -905,7 +930,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 状态卡下：只要覆写，免流 / 不免流两个框并排等宽，点选启用
         var overrideBusy by remember { mutableStateOf(false) }
         var editOverrideLabel by remember { mutableStateOf<String?>(null) }
         fun selectBuiltin(label: String) {
@@ -942,26 +966,84 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 }
             }
         }
-        val currentOv = overrideData?.optJSONObject("override")
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (label in listOf("免流", "不免流")) {
-                OverrideBox(
-                    label = label,
-                    selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
-                    busy = overrideBusy,
-                    modifier = Modifier.weight(1f),
-                    onEdit = {
-                        // 先拉最新覆写数据再打开编辑页，保证预填的是当前内容
-                        AppScope.launch {
-                            try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
-                            editOverrideLabel = label
+        // 灰色框三行：运行模式 / 接管方式(TUN/mips/gvisor) / 配置(免流/不免流)
+        var tunChoice by remember { mutableStateOf("TUN") }
+        fun switchMode(m: String) {
+            if (m == state.mode) return
+            AppScope.launch { // 含重启，不随组合取消
+                try {
+                    Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m))
+                    if (state.running) {
+                        try {
+                            Api.request("POST", "/api/core/restart", JSONObject())
+                        } catch (e: Exception) {
+                            // 与旧版一致：重启失败忽略，模式已保存
                         }
-                    },
-                ) { selectBuiltin(label) }
+                    }
+                    Toast.makeText(context, "代理模式已切换为 ${modeLabel(m)}", Toast.LENGTH_SHORT).show()
+                    try {
+                        state.overview = Api.request("GET", "/api/overview")
+                    } catch (e: Exception) {
+                        // 轮询会补上
+                    }
+                } catch (e: Exception) {
+                    showErrorToast(context, e)
+                }
+            }
+        }
+        fun switchStack(choice: String) {
+            tunChoice = choice
+            if (choice == "TUN" || choice == tunStack) return
+            AppScope.launch {
+                try {
+                    Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice))
+                    tunStack = choice
+                    Toast.makeText(context, "TUN 栈已切换为 $choice", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    showErrorToast(context, e, long = false)
+                }
+            }
+        }
+        val currentOv = overrideData?.optJSONObject("override")
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SegRow("运行模式") {
+                for (m in listOf("rule", "global", "direct")) {
+                    SegBtn(modeLabel(m), selected = state.mode == m, modifier = Modifier.weight(1f)) {
+                        switchMode(m)
+                    }
+                }
+            }
+            SegRow("接管方式") {
+                for (choice in listOf("TUN", "mips", "gvisor")) {
+                    SegBtn(choice, selected = tunChoice == choice, modifier = Modifier.weight(1f)) {
+                        switchStack(choice)
+                    }
+                }
+            }
+            SegRow("配置") {
+                for (label in listOf("免流", "不免流")) {
+                    SegBtn(
+                        label,
+                        selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
+                        modifier = Modifier.weight(1f),
+                        enabled = !overrideBusy,
+                        onEdit = {
+                            // 先拉最新覆写数据再打开编辑页，保证预填的是当前内容
+                            AppScope.launch {
+                                try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
+                                editOverrideLabel = label
+                            }
+                        },
+                    ) { selectBuiltin(label) }
+                }
             }
         }
 
@@ -974,8 +1056,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             )
         }
 
-        // 当前节点卡：点卡片去代理页，点模式胶囊循环切换模式
-        WhiteCard {
+        // 当前节点卡：点卡片去代理页（模式切换已进灰色框）
+        WhiteCard(contentPadding = 14.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
@@ -998,119 +1080,161 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         .weight(1f)
                         .clickable { onOpenProxies() },
                 )
-                Box {
-                    var modeMenu by remember { mutableStateOf(false) }
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(SoftColor)
-                            .clickable { modeMenu = true }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text("${modeLabel(state.mode)} ▾", color = TealDark, fontWeight = FontWeight.SemiBold)
-                    }
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = modeMenu,
-                        onDismissRequest = { modeMenu = false },
-                    ) {
-                        listOf("rule", "global", "direct").forEach { m ->
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = { Text(modeLabel(m) + if (m == state.mode) " ✓" else "") },
-                                onClick = {
-                                    modeMenu = false
-                                    if (m != state.mode) AppScope.launch { // 含重启，不随组合取消
-                                        try {
-                                            Api.request(
-                                                "PATCH", "/api/mihomo/configs",
-                                                JSONObject().put("mode", m),
-                                            )
-                                            if (state.running) {
-                                                try {
-                                                    Api.request("POST", "/api/core/restart", JSONObject())
-                                                } catch (e: Exception) {
-                                                    // 与旧版一致：重启失败忽略，模式已保存
-                                                }
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                "代理模式已切换为 ${modeLabel(m)}",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                            try {
-                                                state.overview = Api.request("GET", "/api/overview")
-                                            } catch (e: Exception) {
-                                                // 轮询会补上
-                                            }
-                                        } catch (e: Exception) {
-                                            showErrorToast(context, e)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
                 Spacer(Modifier.width(6.dp))
                 Text("›", color = TextSub, fontSize = 18.sp)
             }
-            Spacer(Modifier.height(14.dp))
-            // 配额进度条：GET /api/quota 的 used/total 画进度、expire 显示到期；
-            // 无数据（available=false / total<=0 / 拉取失败）保持左端一小段占位
+        }
+
+        // 通用流量配额卡：快捷入口上面，紧凑版（刷新/手动设置接现有接口）
+        var quotaBusy by remember { mutableStateOf(false) }
+        var showQuotaDialog by remember { mutableStateOf(false) }
+        fun reloadQuota() {
+            AppScope.launch {
+                try { quota = Api.request("GET", "/api/quota") } catch (e: Exception) { }
+            }
+        }
+        WhiteCard(contentPadding = 14.dp) {
             val quotaTotal = quota?.optDouble("total", 0.0) ?: 0.0
             val quotaUsed = quota?.optDouble("used", 0.0) ?: 0.0
-            val quotaAvailable = quota?.optBoolean("available") == true &&
-                quotaTotal > 0
-            val quotaFraction = if (quotaAvailable) {
-                (quotaUsed / quotaTotal).toFloat().coerceIn(0f, 1f)
-            } else {
-                0.02f
+            val quotaAvailable = quota?.optBoolean("available") == true && quotaTotal > 0
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("通用流量配额", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
+                Spacer(Modifier.weight(1f))
+                if (quotaAvailable) {
+                    Text(fmtBytes(quotaUsed), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+                    Text(" / ${fmtBytes(quotaTotal)}", fontSize = 14.sp, color = TextSub, maxLines = 1)
+                } else {
+                    Text("未获取到配额", fontSize = 13.sp, color = TextSub, maxLines = 1)
+                }
             }
+            Spacer(Modifier.height(8.dp))
             Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(BorderColor)
+                Modifier.fillMaxWidth().height(6.dp)
+                    .clip(RoundedCornerShape(50)).background(BorderColor),
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth(quotaFraction)
-                        .height(5.dp)
+                        .fillMaxWidth(
+                            if (quotaAvailable) {
+                                (quotaUsed / quotaTotal).toFloat().coerceIn(0f, 1f)
+                            } else {
+                                0.02f
+                            },
+                        )
+                        .height(6.dp)
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (quotaAvailable) TealDark else Color(0xFF37474F),
-                        )
+                            if (quotaAvailable && quotaUsed / quotaTotal >= 0.85) {
+                                Color(0xFFE5484D)
+                            } else {
+                                TealDark
+                            },
+                        ),
                 )
             }
-            // 配额行恒占高，无数据时占位，节点卡高度稳定
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.height(16.dp)) {
-            if (quotaAvailable) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 val expire = quota?.optLong("expire", 0L) ?: 0L
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "已用 ${fmtBytes(quotaUsed)} / ${fmtBytes(quotaTotal)}" +
-                            " · 剩余 ${fmtBytes((quotaTotal - quotaUsed).coerceAtLeast(0.0))}",
-                        fontSize = 12.sp, color = TextSub, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (expire > 0) {
-                        Text(
-                            " · 到期 " + SimpleDateFormat(
-                                "yyyy-MM-dd", Locale.CHINA,
-                            ).format(Date(expire * 1000)),
-                            fontSize = 12.sp, color = TextSub, maxLines = 1,
-                        )
-                    }
+                val fromLabel = when (quota?.optString("from")) {
+                    "manual" -> "手动设置"
+                    "subscription" -> "订阅流量信息"
+                    "provider" -> "内核 Provider"
+                    else -> ""
                 }
-            } else {
-                Text("配额 —", fontSize = 12.sp, color = TextSub, maxLines = 1)
-            }
+                Text(
+                    if (quotaAvailable) {
+                        val pct = (quotaUsed / quotaTotal * 100).coerceIn(0.0, 100.0)
+                        "已用 ${String.format(Locale.CHINA, "%.1f", pct)}% · 剩余 " +
+                            fmtBytes((quotaTotal - quotaUsed).coerceAtLeast(0.0)) +
+                            if (expire > 0) {
+                                " · 到期 " + SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+                                    .format(Date(expire * 1000))
+                            } else {
+                                ""
+                            } +
+                            if (fromLabel.isNotBlank()) " · $fromLabel" else ""
+                    } else {
+                        "点刷新从订阅读取，或手动设置"
+                    },
+                    fontSize = 12.sp, color = TextSub, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (quotaBusy) "刷新中…" else "刷新配额",
+                    fontSize = 13.sp, color = TealDark, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    modifier = Modifier.clickable(enabled = !quotaBusy) {
+                        quotaBusy = true
+                        AppScope.launch {
+                            try {
+                                Api.request("POST", "/api/quota/refresh")
+                                quota = Api.request("GET", "/api/quota")
+                                Toast.makeText(context, "配额已刷新", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                                reloadQuota()
+                            } finally {
+                                quotaBusy = false
+                            }
+                        }
+                    }.padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+                Text(
+                    "手动设置",
+                    fontSize = 13.sp, color = TealDark, maxLines = 1,
+                    modifier = Modifier.clickable(enabled = !quotaBusy) { showQuotaDialog = true }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
             }
         }
+        if (showQuotaDialog) {
+            QuotaDialog(
+                p = LiveTheme.palette,
+                quota = quota,
+                busy = quotaBusy,
+                onDismiss = { if (!quotaBusy) showQuotaDialog = false },
+                onSave = { usedBytes, totalBytes, expire ->
+                    if (!quotaBusy) {
+                        quotaBusy = true
+                        AppScope.launch {
+                            try {
+                                Api.request(
+                                    "POST", "/api/quota/manual",
+                                    JSONObject().put("used", usedBytes)
+                                        .put("total", totalBytes).put("expire", expire),
+                                )
+                                showQuotaDialog = false
+                                Toast.makeText(context, "配额已保存", Toast.LENGTH_SHORT).show()
+                                quota = Api.request("GET", "/api/quota")
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            } finally {
+                                quotaBusy = false
+                            }
+                        }
+                    }
+                },
+                onClear = {
+                    if (!quotaBusy) {
+                        quotaBusy = true
+                        AppScope.launch {
+                            try {
+                                Api.request("POST", "/api/quota/manual", JSONObject().put("clear", true))
+                                showQuotaDialog = false
+                                Toast.makeText(context, "已清除手动配额", Toast.LENGTH_SHORT).show()
+                                quota = Api.request("GET", "/api/quota")
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            } finally {
+                                quotaBusy = false
+                            }
+                        }
+                    }
+                },
+            )
+        }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("快捷入口", fontSize = 14.sp, color = TextSub)
         Row(
             Modifier.fillMaxWidth(),
@@ -1126,7 +1250,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .height(88.dp)
+                        .height(72.dp)
                         .clickable { onOpenTool(label) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = CardColor),
@@ -1142,8 +1266,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     ) {
                         Box(
                             Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(colors.first),
                             contentAlignment = Alignment.Center,
                         ) {
