@@ -91,9 +91,6 @@
     quotaLoading: false,
     hostOverride: null,
     hostLoaded: false,
-    globalOverride: null,
-    overrideBuiltins: [],
-    overrideScripts: [],
     speeds: { down: 0, up: 0, last: null },
     proxies: null,
     latency: {},
@@ -445,6 +442,7 @@
     let actions = '';
     if (state.tab === 'profiles') {
       actions += '<button class="round-btn" data-head="addprofile" title="导入订阅">' + svg('plus') + '</button>';
+      actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
     if (state.tab === 'home') {
       const ov0 = state.overview || {};
@@ -580,13 +578,7 @@
       return '<button class="bb-shortcut" ' + attr + '>' +
         '<span class="bb-s-ic ' + it[3] + '">' + svg(it[2]) + '</span><b>' + it[1] + '</b></button>';
     };
-    const gov = state.globalOverride;
-    const govOn = !!(gov && gov.enabled && (gov.content || '').trim());
-    const govLabel = govOn ? ('启动 · ' + (gov.name || '已选覆写')) : '不启动';
     return '<div class="bb-dash">' +
-      '<button class="ag-override' + (govOn ? ' on' : '') + '" id="agOverrideBtn" title="配置覆写（全局，启动与订阅更新均生效）">' +
-        '<span class="ag-ov-dot"></span><span class="ag-ov-label">' + esc(govLabel) + '</span><span class="ag-ov-chev">›</span>' +
-      '</button>' +
       '<div class="ag-status" id="agStatus"><span class="ag-sdot"></span><b id="agRunText">运行中</b><span class="ag-ssep">·</span><span id="agCoreText">Dance RS</span><span class="ag-ssep">·</span><span>TUN <b id="agStackText">smoltcp</b></span><span class="ag-schev">⇅</span></div>' +
       '<section class="ag-hero">' +
         '<div class="ag-globe-wrap"><canvas id="agGlw" width="660" height="560"></canvas><canvas id="agGlobe" width="660" height="560"></canvas>' +
@@ -1092,138 +1084,6 @@
       val.classList.toggle('on', on);
     }
   }
-
-  function updateOverrideBtn() {
-    const btn = el('agOverrideBtn');
-    if (!btn) return;
-    const ov = state.globalOverride;
-    const on = !!(ov && ov.enabled && (ov.content || '').trim());
-    btn.classList.toggle('on', on);
-    const label = btn.querySelector('.ag-ov-label');
-    if (label) label.textContent = on ? ('启动 · ' + (ov.name || '已选覆写')) : '不启动';
-    btn.title = on ? '已选「' + (ov.name || '覆写') + '」，点中间电源键启动生效' : '未选覆写，点此选择启动配置';
-  }
-
-  async function loadOverride() {
-    try {
-      const data = await api('/api/override');
-      state.globalOverride = data.override || null;
-      state.overrideBuiltins = Array.isArray(data.builtins) ? data.builtins : [];
-      state.overrideScripts = Array.isArray(data.scripts) ? data.scripts : [];
-    } catch (e) {
-      state.globalOverride = null;
-      state.overrideBuiltins = [];
-      state.overrideScripts = [];
-    }
-    updateOverrideBtn();
-  }
-
-  function openOverrideModal() {
-    const ov = state.globalOverride || {};
-    const builtins = state.overrideBuiltins || [];
-    const scripts = state.overrideScripts || [];
-    const activeName = (ov.enabled && (ov.content || '').trim()) ? (ov.name || '') : '';
-    const picker = scripts.length
-      ? '<div class="field"><label class="field-label">已有配置覆写脚本（点击填入）</label>' +
-        '<div class="ov-pick-list">' + scripts.map((sc, i) =>
-          '<button class="ov-pick" data-ov-pick="' + i + '" title="点击填入下方编辑器">' +
-            '<span class="ov-pick-name">' + esc(sc.name || ('脚本 ' + (i + 1))) + '</span>' +
-            '<span class="ov-pick-len">' + ((sc.content || '').length) + ' 字符</span>' +
-          '</button>').join('') + '</div></div>'
-      : '';
-    openModal('配置覆写',
-      '<div class="res-note">选一个内置覆写或自己填写脚本，保存后入口显示「启动」；点中间电源键启动生效，更新订阅 / 切换节点会自动沿用。不选则显示「不启动」。</div>' +
-      '<div class="field"><label class="script-switch" title="关闭则不启动">' +
-        '<input type="checkbox" id="ovEnabled"' + ((ov.enabled && (ov.content || '').trim()) ? ' checked' : '') + '>' +
-        '<span class="switch-track"></span></label><span class="field-label" style="display:inline;margin-left:8px">启用配置覆写</span></div>' +
-      '<div class="field"><label class="field-label">内置覆写（一键启用）</label>' +
-        '<div class="ov-builtin-grid">' + builtins.map((sc, i) =>
-          '<button class="ov-builtin' + (activeName === sc.name ? ' active' : '') + '" data-ov-builtin="' + i + '">' +
-            '<b>' + esc(sc.name) + '</b><span>' + ((sc.content || '').length) + ' 字符 · 全量覆写</span>' +
-          '</button>').join('') + '</div></div>' +
-      picker +
-      '<div class="field"><label class="field-label">名称</label>' +
-        '<input class="input" id="ovName" placeholder="例如：节点统一覆写" value="' + esc(ov.name || '') + '"></div>' +
-      '<div class="field"><label class="field-label">覆写类型</label>' +
-        '<select class="input" id="ovKind">' +
-          '<option value="js"' + ((ov.kind || 'js') !== 'yaml' ? ' selected' : '') + '>JS 脚本 · main(config)</option>' +
-          '<option value="yaml"' + (ov.kind === 'yaml' ? ' selected' : '') + '>YAML 片段 · 顶层键合并</option>' +
-        '</select></div>' +
-      '<div class="field"><label class="field-label">覆写内容</label>' +
-        '<textarea class="input ov-content" id="ovContent" rows="10" placeholder="JS: function main(config) { ... return config }&#10;YAML: 直接写要覆盖的配置键"></textarea></div>' +
-      '<div class="modal-actions">' +
-        '<button class="btn" id="ovClear">清除</button>' +
-        '<button class="btn" id="ovFile">' + svg('upload') + '导入文件</button>' +
-        '<button class="btn" id="ovCancel">取消</button>' +
-        '<button class="btn primary" id="ovSave">保存</button>' +
-      '</div>');
-    const contentEl = el('ovContent');
-    if (contentEl) contentEl.value = ov.content || '';
-    $('#ovCancel').addEventListener('click', closeModal);
-    el('ovClear').addEventListener('click', async () => {
-      try {
-        await api('/api/override', { method: 'PUT', body: JSON.stringify({ override: null }) });
-        closeModal();
-        await loadOverride();
-        toast('已清除，入口显示不启动');
-      } catch (e) { toast(e.message); }
-    });
-    $('#ovFile').addEventListener('click', () => {
-      scriptUploadInput(async (file, content) => {
-        if (!content.trim()) { toast('文件内容为空'); return; }
-        if (contentEl) contentEl.value = content;
-        const nameEl = el('ovName');
-        if (nameEl && !nameEl.value.trim()) nameEl.value = fileStem(file.name);
-        if (/\.ya?ml$/i.test(file.name || '')) el('ovKind').value = 'yaml';
-        el('ovEnabled').checked = true;
-        toast('已导入「' + fileStem(file.name) + '」，请点保存');
-      });
-    });
-    document.querySelectorAll('[data-ov-pick]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const sc = scripts[Number(btn.dataset.ovPick)] || {};
-        if (contentEl) contentEl.value = sc.content || '';
-        const nameEl = el('ovName');
-        if (nameEl) nameEl.value = sc.name || '';
-        const c = sc.content || '';
-        el('ovKind').value = /function\s+main\s*\(/.test(c) ? 'js' : 'yaml';
-        el('ovEnabled').checked = true;
-        toast('已选用「' + (sc.name || '脚本') + '」，请点保存');
-      });
-    });
-    document.querySelectorAll('[data-ov-builtin]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const sc = builtins[Number(btn.dataset.ovBuiltin)];
-        if (!sc) return;
-        const payload = (activeName === sc.name) ? null : { name: sc.name, enabled: true, kind: 'js', content: sc.content };
-        try {
-          const res = await api('/api/override', { method: 'PUT', body: JSON.stringify({ override: payload }) });
-          closeModal();
-          await loadOverride();
-          toast(payload
-            ? (res.restarted ? '已启用「' + sc.name + '」并生效' : '已启用「' + sc.name + '」，入口显示启动 · ' + sc.name)
-            : '已取消，入口显示不启动');
-        } catch (e) { toast(e.message); }
-      });
-    });
-    $('#ovSave').addEventListener('click', async () => {
-      const content = contentEl ? contentEl.value : '';
-      const name = (el('ovName').value || '').trim() || (content.trim() ? '自定义覆写' : '');
-      const payload = {
-        name: name,
-        enabled: el('ovEnabled').checked,
-        kind: el('ovKind').value,
-        content: content,
-      };
-      try {
-        const res = await api('/api/override', { method: 'PUT', body: JSON.stringify({ override: payload }) });
-        closeModal();
-        await loadOverride();
-        toast(res.restarted ? '覆写已保存并重启生效' : '覆写已保存，点启动或更新订阅后生效');
-      } catch (e) { toast(e.message); }
-    });
-  }
-
   function loadHostOverride() {
     if (state.hostLoaded) return Promise.resolve(state.hostOverride);
     state.hostLoaded = true;
@@ -1497,7 +1357,7 @@
           let timeoutMs = 5000;
           try { timeoutMs = Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; } catch (e) {}
           const url = '/api/mihomo/proxies/' + encodeURIComponent(node) +
-            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('http://www.gstatic.com/generate_204');
+            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
           const out = await api(url);
           delay = out && out.delay ? out.delay : 0;
         } catch (e) {
@@ -1570,6 +1430,7 @@
           '<div class="bb-btn-row">' +
             (p.active ? '' : '<button class="bb-pill-btn primary" data-profile-act="activate" data-index="' + i + '">启用</button>') +
             (p.source_url ? '<button class="bb-pill-btn" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
+            '<button class="bb-pill-btn" data-profile-act="extend" data-index="' + i + '">' + svg('code') + '覆写 / 脚本</button>' +
             '<button class="bb-pill-btn" data-profile-act="edit" data-index="' + i + '">' + svg('edit') + '编辑 YAML</button>' +
             (p.active ? '' : '<button class="bb-pill-btn danger" data-profile-act="delete" data-index="' + i + '">' + svg('trash') + '删除</button>') +
           '</div>' +
@@ -2389,6 +2250,7 @@
     let html = '';
     if (m.view === 'main') {
       html += profileMenuItem('edit', 'edit', '编辑');
+      html += profileMenuItem('extend', 'resource', '扩展');
       html += profileMenuItem('sync', 'refresh', '同步');
       html += profileMenuItem('more', 'more', '更多', { chev: 'chev' });
       html += profileMenuItem('delete', 'trash', '删除', { cls: 'danger' });
@@ -3521,7 +3383,6 @@
       loadQuota(false);
       loadTunStack();
       loadLogs(false);
-      loadOverride();
     } else if (tab === 'proxies') {
       refreshOverview();
       loadProxyRes();
@@ -3978,7 +3839,6 @@
       return;
     }
 
-    if (target.closest('#agOverrideBtn')) { openOverrideModal(); return; }
     if (target.closest('#agPower')) { const t = el('coreToggle'); if (t) t.click(); return; }
     if (target.closest('#agModePill')) {
       const cur = ((state.overview || {}).configs || {}).mode || 'rule';

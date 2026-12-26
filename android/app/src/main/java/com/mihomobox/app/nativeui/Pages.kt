@@ -338,7 +338,7 @@ fun ProxiesPage(state: AppState) {
     }
 
     // 与旧版 testGroup 一致：逐节点 GET delay，timeout 读设置页延迟超时（默认 5000ms），
-    // 测速地址 http://www.gstatic.com/generate_204，4 并发，跳过内置策略。
+    // 测速地址 https://www.gstatic.com/generate_204，4 并发，跳过内置策略。
     suspend fun testNode(node: String): Int {
         delays = delays + (node to -1)
         val timeoutMs = ThemeStore.delayTimeoutMs()
@@ -347,7 +347,7 @@ fun ProxiesPage(state: AppState) {
                 "GET",
                 "/api/mihomo/proxies/" + Api.enc(node) +
                     "/delay?timeout=" + timeoutMs + "&url=" +
-                    Api.enc("http://www.gstatic.com/generate_204"),
+                    Api.enc("https://www.gstatic.com/generate_204"),
                 timeoutMs = timeoutMs + 3_000,
             )
             out.optInt("delay", 0)
