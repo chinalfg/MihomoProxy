@@ -108,6 +108,29 @@ func TestHandleTunStack(t *testing.T) {
 	if got := s.takeoverMode(); got != "ebpf" {
 		t.Fatalf("takeoverMode() = %s, want ebpf", got)
 	}
+	// TUN 栈单独保存：PUT tun_stack 不动接管方式，GET 回显
+	rec = httptest.NewRecorder()
+	s.handleTunStack(rec, httptest.NewRequest(http.MethodPut, "/api/tun-stack", strings.NewReader(`{"tun_stack":"gvisor"}`)))
+	if rec.Code != 200 || s.tunStackType() != "gvisor" || s.takeoverMode() != "ebpf" {
+		t.Fatalf("PUT tun_stack gvisor: %d type=%s mode=%s", rec.Code, s.tunStackType(), s.takeoverMode())
+	}
+	rec = httptest.NewRecorder()
+	s.handleTunStack(rec, httptest.NewRequest(http.MethodPut, "/api/tun-stack", strings.NewReader(`{"tun_stack":"lwip"}`)))
+	if rec.Code != 400 {
+		t.Fatalf("PUT tun_stack invalid: %d", rec.Code)
+	}
+	// patch 下发选中的栈
+	out2, err := patchConfigWith([]byte("mixed-port: 7890\n"), 9, "tun", patchOptions{tunStack: "gvisor"})
+	if err != nil {
+		t.Fatalf("patchConfigWith gvisor: %v", err)
+	}
+	var doc2 map[string]any
+	if err := yaml.Unmarshal(out2, &doc2); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if tun2, _ := doc2["tun"].(map[string]any); tun2["stack"] != "gvisor" {
+		t.Fatalf("tun stack = %v, want gvisor", tun2["stack"])
+	}
 	// legacy mips/gvisor normalize to tun
 	for _, legacy := range []string{"mips", "gvisor"} {
 		rec = httptest.NewRecorder()

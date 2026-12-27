@@ -10,45 +10,78 @@ import (
 )
 
 // handleTunStack serves GET/PUT /api/tun-stack so the UI can pick the
-// takeover mode (tun/ebpf/tproxy) without editing YAML. The endpoint and
-// the "stack" field keep their legacy names; legacy values mips/gvisor are
-// accepted and mean TUN. Changing the mode restarts a running core (via
-// RestartVPN, which re-decides whether to establish the VPN TUN).
+// takeover mode (tun/ebpf/tproxy) and, for TUN mode, the TUN stack
+// (mips/gvisor, 设置-通用) without editing YAML. The endpoint and the
+// "stack" field keep their legacy names; legacy stack values mips/gvisor
+// sent as "stack" are accepted and mean TUN with that stack. Changing
+// either restarts a running core (via RestartVPN, which re-decides
+// whether to establish the VPN TUN).
 func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, map[string]any{"stack": s.takeoverMode()})
+		writeJSON(w, 200, map[string]any{
+			"stack":     s.takeoverMode(),
+			"tun_stack": s.tunStackType(),
+		})
 	case http.MethodPut:
 		var body struct {
-			Stack string `json:"stack"`
+			Stack    string `json:"stack"`
+			TunStack string `json:"tun_stack"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
 			return
 		}
 		stack := strings.ToLower(strings.TrimSpace(body.Stack))
+		tunStack := strings.ToLower(strings.TrimSpace(body.TunStack))
+		if stack == "" && tunStack == "" {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
 		switch stack {
-		case "tun", "ebpf", "tproxy":
-		case "mips", "gvisor": // 旧版 TUN 栈选项，归一为 TUN 接管
+		case "", "tun", "ebpf", "tproxy":
+		case "mips", "gvisor": // 旧版 TUN 栈选项：TUN 接管 + 该栈
+			if tunStack == "" {
+				tunStack = stack
+			}
 			stack = "tun"
 		default:
 			writeErr(w, 400, "不支持的接管方式（仅支持 TUN / eBPF / TProxy）")
+			return
+		}
+		if tunStack != "" && tunStack != "mips" && tunStack != "gvisor" {
+			writeErr(w, 400, "不支持的 TUN 栈（仅支持 mips / gvisor）")
 			return
 		}
 		s.mu.Lock()
 		if s.profileState == nil {
 			s.profileState = map[string]any{}
 		}
-		prev, _ := s.profileState["tun_stack"].(string)
-		s.profileState["tun_stack"] = stack
+		prevMode := normalizeTakeoverMode(s.profileState["tun_stack"])
+		prevTunStack := normalizeTunStackType(s.profileState["tun_stack_type"])
+		if _, ok := s.profileState["tun_stack_type"]; !ok {
+			prevTunStack = normalizeTunStackType(s.profileState["tun_stack"])
+		}
+		if stack != "" {
+			s.profileState["tun_stack"] = stack
+		} else {
+			stack = prevMode
+		}
+		if tunStack != "" {
+			s.profileState["tun_stack_type"] = tunStack
+		} else {
+			tunStack = prevTunStack
+		}
 		s.saveState()
 		s.mu.Unlock()
 		restarted := false
-		if normalizeTakeoverMode(prev) != stack {
+		if prevMode != stack || prevTunStack != tunStack {
 			restarted = s.triggerRestart()
 		}
-		s.appendLog("info", "[app] takeover mode -> "+stack)
-		writeJSON(w, 200, map[string]any{"stack": stack, "restarted": restarted})
+		s.appendLog("info", "[app] takeover mode -> "+stack+" tun stack -> "+tunStack)
+		writeJSON(w, 200, map[string]any{
+			"stack": stack, "tun_stack": tunStack, "restarted": restarted,
+		})
 	default:
 		writeErr(w, 405, "Method Not Allowed")
 	}

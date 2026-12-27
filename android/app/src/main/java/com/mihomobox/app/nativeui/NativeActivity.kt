@@ -710,18 +710,47 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // FlClash 仪表盘整张状态卡：状态胶囊 + 国旗/IP/标签 +
+        var overrideBusy by remember { mutableStateOf(false) }
+        var editOverrideLabel by remember { mutableStateOf<String?>(null) }
+        fun selectBuiltin(label: String) {
+            if (overrideBusy) return
+            overrideBusy = true
+            AppScope.launch {
+                try {
+                    var data = overrideData
+                    if (data?.optJSONArray("builtins") == null) {
+                        data = Api.request("GET", "/api/override")
+                        overrideData = data
+                    }
+                    val builtins = data?.optJSONArray("builtins")
+                    var target: JSONObject? = null
+                    if (builtins != null) {
+                        for (i in 0 until builtins.length()) {
+                            val b = builtins.optJSONObject(i) ?: continue
+                            if (b.optString("name") == label) { target = b; break }
+                        }
+                    }
+                    if (target == null) throw Exception("找不到内置覆写「$label」")
+                    val payload = JSONObject()
+                        .put("name", label)
+                        .put("enabled", true)
+                        .put("kind", target.optString("kind").ifBlank { "js" })
+                        .put("content", target.optString("content"))
+                    Api.request("PUT", "/api/override", JSONObject().put("override", payload))
+                    overrideData = try { Api.request("GET", "/api/override") } catch (e: Exception) { data }
+                    Toast.makeText(context, "已启用「$label」配置", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    showErrorToast(context, e)
+                } finally {
+                    overrideBusy = false
+                }
+            }
+        }
+        val currentOv = overrideData?.optJSONObject("override")
+        // 状态卡：状态胶囊 + 配置(免流/不免流) +
         // 运行时长/组织 + 右侧花瓣电源开关，透明毛玻璃底（同其他卡）
         val egressInfo = egress?.optJSONObject(if (state.running) "proxied" else "direct")
-        val exitIp = egressInfo?.optString("ip", "")?.ifBlank { "—" } ?: "—"
         val exitOrg = egressInfo?.optString("org", "")?.ifBlank { "—" } ?: "—"
-        val ipType = egressInfo?.optString("ip_type", "") ?: ""
-        val latencyMs = egressInfo?.optLong("latency_ms", 0L) ?: 0L
-        val quality = when {
-            latencyMs in 1..1000 -> "优"
-            latencyMs in 1001..2500 -> "良"
-            else -> ""
-        }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -731,131 +760,48 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
                 .padding(14.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 状态图标：波形线（照 FlClash 仪表盘）
-                androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
-                    val stroke = 1.8.dp.toPx()
-                    drawRoundRect(
-                        color = TextSub,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()),
-                    )
-                    val pts = listOf(
-                        0.18f to 0.55f, 0.38f to 0.55f, 0.48f to 0.30f,
-                        0.60f to 0.72f, 0.70f to 0.55f, 0.84f to 0.55f,
-                    )
-                    for (i in 0 until pts.size - 1) {
-                        drawLine(
-                            color = TextMain,
-                            start = androidx.compose.ui.geometry.Offset(
-                                pts[i].first * size.width, pts[i].second * size.height,
-                            ),
-                            end = androidx.compose.ui.geometry.Offset(
-                                pts[i + 1].first * size.width, pts[i + 1].second * size.height,
-                            ),
-                            strokeWidth = stroke,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        )
+            // 状态行与配置行同款：左标签 + 右等宽胶囊，选中白色高亮；
+            // 点另一态即启停（与花瓣开关共用 togglePower），点当前态无动作
+            SegRow("状态") {
+                SegBtn(
+                    "运行中",
+                    selected = state.running,
+                    modifier = Modifier.weight(1f),
+                    enabled = !busy,
+                ) { if (!state.running) togglePower() }
+                SegBtn(
+                    "已停止",
+                    selected = !state.running,
+                    modifier = Modifier.weight(1f),
+                    enabled = !busy,
+                ) { if (state.running) togglePower() }
+            }
+            Spacer(Modifier.height(10.dp))
+            SegRow("配置") {
+                // 免流在上、不免流在下；胶囊与「运行中」同宽同高（右半留空对齐）
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (label in listOf("免流", "不免流")) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SegBtn(
+                                label,
+                                selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
+                                modifier = Modifier.weight(1f),
+                                enabled = !overrideBusy,
+                                onEdit = {
+                                    AppScope.launch {
+                                        try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
+                                        editOverrideLabel = label
+                                    }
+                                },
+                            ) { selectBuiltin(label) }
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                Text("状态", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (state.running) Color(0xFF16A34A) else Color(0xFF9AA3AF),
-                        )
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        if (state.running) "● 运行中" else "● 已停止",
-                        color = Color.White, fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                // 内核名保留在卡顶右侧（TUN 栈切换已进灰色框）
-                val coreName = state.coreName
-                val versionLabel = state.version.trim().let { v ->
-                    when {
-                        v.isBlank() -> ""
-                        v.startsWith(coreName, ignoreCase = true) &&
-                            v.length > coreName.length &&
-                            v[coreName.length] == ' ' ->
-                            v.drop(coreName.length).trim()
-                        v.startsWith("dance-rs ", ignoreCase = true) ->
-                            v.drop("dance-rs ".length).trim()
-                        else -> v
-                    }
-                }
-                Text(
-                    coreName + if (versionLabel.isNotBlank()) " $versionLabel" else "",
-                    color = TextSub, fontSize = 12.sp, maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.65f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                flagEmoji(egressInfo?.optString("country_code", "") ?: ""),
-                                fontSize = 30.sp, maxLines = 1,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                exitIp,
-                                fontSize = if (exitIp.length > 15) 16.sp else 23.sp,
-                                fontWeight = FontWeight.Bold, color = TextMain,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                            // 标签行恒占高，无标签时也不塌，卡高稳定
-                            Spacer(Modifier.height(6.dp))
-                            Box(Modifier.height(24.dp)) {
-                            if (ipType.isNotBlank() || quality.isNotBlank()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (ipType.isNotBlank()) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(Color.Black.copy(alpha = 0.07f))
-                                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(ipType, fontSize = 13.sp, color = TextSub, maxLines = 1)
-                                        }
-                                    }
-                                    if (quality.isNotBlank()) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(Color(0xFF16A34A))
-                                                .padding(horizontal = 14.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                quality, fontSize = 13.sp, color = Color.White,
-                                                fontWeight = FontWeight.SemiBold, maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
                     Row {
                         Column {
                             Text("运行时长", fontSize = 13.sp, color = TextSub, maxLines = 1)
@@ -878,6 +824,26 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                             )
                         }
                     }
+                    // 内核名/版本保留在状态卡（原卡顶右侧，状态行改胶囊后移到此处）
+                    val coreName = state.coreName
+                    val versionLabel = state.version.trim().let { v ->
+                        when {
+                            v.isBlank() -> ""
+                            v.startsWith(coreName, ignoreCase = true) &&
+                                v.length > coreName.length &&
+                                v[coreName.length] == ' ' ->
+                                v.drop(coreName.length).trim()
+                            v.startsWith("dance-rs ", ignoreCase = true) ->
+                                v.drop("dance-rs ".length).trim()
+                            else -> v
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        coreName + if (versionLabel.isNotBlank()) " $versionLabel" else "",
+                        color = TextSub, fontSize = 12.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                 }
                 Spacer(Modifier.width(8.dp))
         // 大电源开关：FlClash 仪表盘 Bloom 样式——停止是主题色圆，启动后
@@ -971,43 +937,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        var overrideBusy by remember { mutableStateOf(false) }
-        var editOverrideLabel by remember { mutableStateOf<String?>(null) }
-        fun selectBuiltin(label: String) {
-            if (overrideBusy) return
-            overrideBusy = true
-            AppScope.launch {
-                try {
-                    var data = overrideData
-                    if (data?.optJSONArray("builtins") == null) {
-                        data = Api.request("GET", "/api/override")
-                        overrideData = data
-                    }
-                    val builtins = data?.optJSONArray("builtins")
-                    var target: JSONObject? = null
-                    if (builtins != null) {
-                        for (i in 0 until builtins.length()) {
-                            val b = builtins.optJSONObject(i) ?: continue
-                            if (b.optString("name") == label) { target = b; break }
-                        }
-                    }
-                    if (target == null) throw Exception("找不到内置覆写「$label」")
-                    val payload = JSONObject()
-                        .put("name", label)
-                        .put("enabled", true)
-                        .put("kind", target.optString("kind").ifBlank { "js" })
-                        .put("content", target.optString("content"))
-                    Api.request("PUT", "/api/override", JSONObject().put("override", payload))
-                    overrideData = try { Api.request("GET", "/api/override") } catch (e: Exception) { data }
-                    Toast.makeText(context, "已启用「$label」配置", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    showErrorToast(context, e)
-                } finally {
-                    overrideBusy = false
-                }
-            }
-        }
-        // 灰色框三行：运行模式 / 接管方式(TUN/eBPF/TProxy) / 配置(免流/不免流)
+        // 灰色框两行：运行模式 / 接管方式(TUN/eBPF/TProxy)；配置行已移到状态卡
         fun switchMode(m: String) {
             if (m == state.mode) return
             AppScope.launch { // 含重启，不随组合取消
@@ -1053,7 +983,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 }
             }
         }
-        val currentOv = overrideData?.optJSONObject("override")
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1079,23 +1008,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     ) {
                         switchStack(choice)
                     }
-                }
-            }
-            SegRow("配置") {
-                for (label in listOf("免流", "不免流")) {
-                    SegBtn(
-                        label,
-                        selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
-                        modifier = Modifier.weight(1f),
-                        enabled = !overrideBusy,
-                        onEdit = {
-                            // 先拉最新覆写数据再打开编辑页，保证预填的是当前内容
-                            AppScope.launch {
-                                try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
-                                editOverrideLabel = label
-                            }
-                        },
-                    ) { selectBuiltin(label) }
                 }
             }
         }

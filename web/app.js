@@ -477,6 +477,18 @@
       '</div></div>';
   }
 
+  function renderTunStackType(box) {
+    const cur = state.tunStackType || 'mips';
+    box.innerHTML = '<div class="tun-stack">' +
+      '<div class="tun-stack-head"><h4>TUN 栈</h4>' +
+      '<span class="pill blue">' + cur + '</span></div>' +
+      '<p class="tun-stack-note">接管方式为 TUN 时生效，切换后会自动重启内核。</p>' +
+      '<div class="segmented pill-seg">' +
+      '<button data-tun-stack-type="mips" class="' + (cur === 'mips' ? 'active' : '') + '">mips</button>' +
+      '<button data-tun-stack-type="gvisor" class="' + (cur === 'gvisor' ? 'active' : '') + '">gvisor</button>' +
+      '</div></div>';
+  }
+
   function sRow(icon, color, name, desc, right) {
     return '<div class="s-row"><span class="s-ic" style="background:' + color + '">' + icon + '</span>' +
       '<span class="s-main"><span class="s-name">' + name + '</span>' +
@@ -2425,6 +2437,7 @@
       '</div>' +
       '<div class="bb-sec-title">通用</div>' +
       '<div class="bb-card bb-tool-group">' +
+        row('tunstack', 'TUN 栈', 'mips / gvisor，接管方式为 TUN 时生效', 'tune') +
         row('theme', '主题', '背景图、透明度、深浅色', 'moon') +
         row('about', '关于', '版本与免责声明', 'info') +
       '</div>' +
@@ -2472,6 +2485,8 @@
     } else if (state.toolsTab === 'params') {
       renderParams(box);
     } else if (false) {
+    } else if (state.toolsTab === 'tunstack') {
+      renderTunStackType(box);
     } else if (state.toolsTab === 'theme') {
       renderTheme(box);
     } else if (state.toolsTab === 'about') {
@@ -3209,6 +3224,7 @@
     try {
       const ts = await api('/api/tun-stack');
       state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
+      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'gvisor' : 'mips';
     } catch (e) {
       state.tunStack = null;
     }
@@ -3285,6 +3301,7 @@
     try {
       const ts = await api('/api/tun-stack');
       state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
+      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'gvisor' : 'mips';
     } catch (e) {
       state.tunStack = null;
     }
@@ -3327,6 +3344,7 @@
         try {
           const ts = await api('/api/tun-stack');
           state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
+      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'gvisor' : 'mips';
         } catch (e) {
           state.tunStack = null;
         }
@@ -3469,6 +3487,23 @@
       } catch (e) {
         toast(e.message);
         tunBtn.disabled = false;
+      }
+      return;
+    }
+
+    const tunTypeBtn = target.closest('[data-tun-stack-type]');
+    if (tunTypeBtn) {
+      const next = tunTypeBtn.dataset.tunStackType;
+      if (next === state.tunStackType || tunTypeBtn.disabled) return;
+      tunTypeBtn.disabled = true;
+      try {
+        const res = await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ tun_stack: next }) });
+        state.tunStackType = res && res.tun_stack ? res.tun_stack : next;
+        toast('TUN 栈已切换为 ' + state.tunStackType + (res && res.restarted ? '，内核重启中' : ''));
+        renderTools();
+      } catch (e) {
+        toast(e.message);
+        tunTypeBtn.disabled = false;
       }
       return;
     }

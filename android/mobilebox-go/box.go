@@ -392,6 +392,28 @@ func (s *appState) takeoverMode() string {
 	return normalizeTakeoverMode(s.profileState["tun_stack"])
 }
 
+// normalizeTunStackType maps the persisted TUN stack choice to "mips"
+// (default) or "gvisor". Only used in TUN takeover mode.
+func normalizeTunStackType(v any) string {
+	raw, _ := v.(string)
+	if strings.ToLower(strings.TrimSpace(raw)) == "gvisor" {
+		return "gvisor"
+	}
+	return "mips"
+}
+
+// tunStackType returns the persisted TUN stack ("mips"/"gvisor") chosen in
+// 设置-通用. Old saves kept the stack in "tun_stack" itself, so fall back
+// to that when the new key is absent.
+func (s *appState) tunStackType() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.profileState["tun_stack_type"]; ok {
+		return normalizeTunStackType(v)
+	}
+	return normalizeTunStackType(s.profileState["tun_stack"])
+}
+
 type patchOptions struct {
 	controller string
 	secret     string
@@ -400,6 +422,7 @@ type patchOptions struct {
 	host       string
 	syncSNI    bool
 	kernel     map[string]any
+	tunStack   string // TUN 接管时的栈：mips（默认）/ gvisor
 }
 
 // patchConfig injects the takeover fields for the given mode ("tun",
@@ -619,9 +642,9 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		delete(tun, "file-descriptor")
 		doc["ebpf"] = map[string]any{"enable": false}
 		doc["tproxy-port"] = 7893
-	default: // tun：系统 VPN TUN，栈固定 mips（Dance RS 默认高性能栈）
+	default: // tun：系统 VPN TUN，栈由设置-通用选（mips 默认 / gvisor）
 		tun["enable"] = true
-		tun["stack"] = "mips"
+		tun["stack"] = normalizeTunStackType(opts.tunStack)
 		tun["file-descriptor"] = fd
 		tun["auto-route"] = false
 		tun["auto-detect-interface"] = false

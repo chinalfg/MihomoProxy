@@ -1053,6 +1053,9 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     var importedCore by remember { mutableStateOf<CoreEntry?>(null) }
     var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
     var coreDeleteBusy by remember { mutableStateOf(false) }
+    // TUN 栈（设置-通用）：mips / gvisor，null=未拉到先不亮
+    var tunStackType by remember { mutableStateOf<String?>(null) }
+    var tunStackBusy by remember { mutableStateOf(false) }
 
     suspend fun loadCores() {
         try {
@@ -1082,7 +1085,15 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { loadCores() }
+    LaunchedEffect(Unit) {
+        loadCores()
+        try {
+            val ts = Api.request("GET", "/api/tun-stack").optString("tun_stack", "mips")
+            tunStackType = if (ts == "gvisor") "gvisor" else "mips"
+        } catch (e: Exception) {
+            // 保持未知显示，点选时仍可保存
+        }
+    }
 
     val corePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -1376,6 +1387,58 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                             Text(desc, fontSize = 12.sp, color = TextSub)
                         }
                         Text("›", color = TextSub)
+                    }
+                }
+                HorizontalDivider(color = SoftColor, modifier = Modifier.padding(vertical = 6.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("TUN 栈", color = TextMain)
+                        Text("接管方式为 TUN 时生效，切换后重启内核", fontSize = 12.sp, color = TextSub)
+                    }
+                    listOf("mips", "gvisor").forEach { opt ->
+                        val selected = tunStackType == opt
+                        Box(
+                            Modifier
+                                .padding(start = 8.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) Teal else SoftColor)
+                                .clickable(enabled = !tunStackBusy && !selected) {
+                                    tunStackBusy = true
+                                    scope.launch {
+                                        try {
+                                            val res = Api.request(
+                                                "PUT", "/api/tun-stack",
+                                                JSONObject().put("tun_stack", opt),
+                                            )
+                                            tunStackType =
+                                                res.optString("tun_stack", opt).ifBlank { opt }
+                                            Toast.makeText(
+                                                context,
+                                                if (res.optBoolean("restarted")) {
+                                                    "TUN 栈已切换为 $opt，内核重启中"
+                                                } else {
+                                                    "TUN 栈已切换为 $opt"
+                                                },
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } catch (e: Exception) {
+                                            showErrorToast(context, e)
+                                        } finally {
+                                            tunStackBusy = false
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                opt,
+                                fontSize = 13.sp,
+                                color = if (selected) Color.White else TextMain,
+                            )
+                        }
                     }
                 }
             }
