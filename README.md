@@ -19,15 +19,6 @@ Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置�
 |---|---|
 | `MihomoProxy-0.5.33-b79-android-arm64.apk` | Android arm64-v8a 完整 VPN 版（Android 8.0+），签名与正式版一致，可直接覆盖安装 |
 
-> **国内下载提示**：GitHub 的下载域名 `release-assets.githubusercontent.com` 在国内常超时（`ERR_TIMED_OUT`）。可改用加速镜像（在原下载地址前加镜像前缀）：
->
-> - 镜像一：`https://ghproxy.net/https://github.com/chinalfg/mihomobox/releases/download/v0.5.33-b79/MihomoProxy-0.5.33-b79-android-arm64.apk`
-> - 镜像二：`https://gh-proxy.com/https://github.com/chinalfg/mihomobox/releases/download/v0.5.33-b79/MihomoProxy-0.5.33-b79-android-arm64.apk`
->
-> 也可在同页下载 `SHA256SUMS.txt` 核对安装包完整性。镜像为第三方代理，若失效可换用另一个或稍后重试。
-
-## 功能
-
 ### 首页
 
 顶部「运行模式」卡片显示 TUN / 模式标签、规则 / 全局 / 直连分段开关、运行状态与内核版本，右侧一键重启与启停。**首页布局可自定义**：点右上角滑块图标进入编辑模式，按住任意卡片拖动即可与其他卡片交换位置，点「恢复默认」重置、右上角 ✓ 或切换页签时自动保存到本机（重启 App 后保持），卡片顺序不限于默认排列；下方双列卡片依次为：
