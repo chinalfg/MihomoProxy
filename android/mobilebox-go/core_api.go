@@ -630,7 +630,7 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 	// ip_type 按 hosting/proxy 判定（住宅/机房，拿不到留空前端隐藏）、
 	// latency_ms 是本次查询耗时，前端据此给优/良标签。
 	started := time.Now()
-	if data, err := get("http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,proxy,hosting,mobile,query&lang=zh-CN"); err == nil {
+	if data, err := get("http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,proxy,hosting,mobile,query,lat,lon&lang=zh-CN"); err == nil {
 		if strOr(data["status"], "") == "success" {
 			parts := make([]string, 0, 4)
 			for _, v := range []any{data["country"], data["regionName"], data["city"], data["isp"]} {
@@ -650,14 +650,30 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 			if org == "" {
 				org = strOr(data["isp"], "")
 			}
+			// 地球标签要英文地名：中文 label 照旧供状态卡，另查一份英文
+			// country/region/city 放 *_en，查不到留空前端暂显 Local/Proxy。
+			countryEn, regionEn, cityEn := "", "", ""
+			if en, err := get("http://ip-api.com/json/?fields=status,country,regionName,city&lang=en"); err == nil && strOr(en["status"], "") == "success" {
+				countryEn = strOr(en["country"], "")
+				regionEn = strOr(en["regionName"], "")
+				cityEn = strOr(en["city"], "")
+			}
 			return map[string]any{
 				"ip":           strOr(data["query"], ""),
 				"label":        strings.Join(parts, " "),
 				"country_code": strOr(data["countryCode"], ""),
+				"country":      strOr(data["country"], ""),
+				"region":       strOr(data["regionName"], ""),
+				"city":         strOr(data["city"], ""),
+				"country_en":   countryEn,
+				"region_en":    regionEn,
+				"city_en":      cityEn,
 				"org":          org,
 				"isp":          strOr(data["isp"], ""),
 				"ip_type":      ipType,
 				"latency_ms":   time.Since(started).Milliseconds(),
+				"lat":          numOr(data["lat"], 0),
+				"lon":          numOr(data["lon"], 0),
 			}
 		}
 	}
@@ -688,10 +704,19 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 				"ip":           strOr(data["ip"], ""),
 				"label":        strings.Join(parts, " "),
 				"country_code": strOr(data["country_code"], ""),
+				"country":      strOr(data["country"], ""),
+				"region":       strOr(data["region"], ""),
+				"city":         strOr(data["city"], ""),
+				// ipwho.is 本来就回英文地名，*_en 直接同值。
+				"country_en":   strOr(data["country"], ""),
+				"region_en":    strOr(data["region"], ""),
+				"city_en":      strOr(data["city"], ""),
 				"org":          org,
 				"isp":          strOr(conn["isp"], ""),
 				"ip_type":      ipType,
 				"latency_ms":   time.Since(started).Milliseconds(),
+				"lat":          numOr(data["latitude"], 0),
+				"lon":          numOr(data["longitude"], 0),
 			}
 		}
 	}
