@@ -145,7 +145,8 @@ public class MainActivity extends Activity {
         }
         try {
             long port = Mobilebox.port();
-            webView.loadUrl("http://127.0.0.1:" + port + "/");
+            // API 令牌只放在 #fragment 里：不会随请求发给服务端，其他 App 也读不到。
+            webView.loadUrl("http://127.0.0.1:" + port + "/#token=" + Uri.encode(Mobilebox.token()));
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "load url failed", t);
             Toast.makeText(this, "初始化失败: " + t.getMessage(), Toast.LENGTH_LONG).show();

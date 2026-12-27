@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,7 +53,8 @@ func TestResourcesComposeAPI(t *testing.T) {
 	}
 
 	// GET returns what was saved
-	resp, err := http.Get(base + "/api/resources")
+	getReq, _ := http.NewRequest(http.MethodGet, base+"/api/resources", nil)
+	resp, err := http.DefaultClient.Do(withAuth(getReq))
 	if err != nil {
 		t.Fatalf("GET resources: %v", err)
 	}
@@ -178,7 +180,7 @@ func patchProfile(t *testing.T, base, name string, payload map[string]any) (int,
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(withAuth(req))
 	if err != nil {
 		t.Fatalf("PATCH profile: %v", err)
 	}
@@ -206,7 +208,9 @@ func TestProfileUpdateRenameAndURL(t *testing.T) {
 
 	// Import a second (inactive) profile.
 	impBody, _ := json.Marshal(map[string]any{"name": "second", "content": "mixed-port: 7892\n"})
-	impResp, err := http.Post(base+"/api/profiles/import", "application/json", bytes.NewReader(impBody))
+	impReq, _ := http.NewRequest(http.MethodPost, base+"/api/profiles/import", bytes.NewReader(impBody))
+	impReq.Header.Set("Content-Type", "application/json")
+	impResp, err := http.DefaultClient.Do(withAuth(impReq))
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -287,7 +291,7 @@ func putResources(t *testing.T, base, profile string, res ProfileResources) int 
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(withAuth(req))
 	if err != nil {
 		t.Fatalf("PUT resources: %v", err)
 	}
@@ -345,7 +349,7 @@ func TestGlobalRulesAndLogicRule(t *testing.T) {
 	}})
 	req, _ := http.NewRequest(http.MethodPut, base+"/api/global-rules", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(withAuth(req))
 	if err != nil {
 		t.Fatalf("PUT global rules: %v", err)
 	}
@@ -407,7 +411,9 @@ func TestResourcesScriptFetchAPI(t *testing.T) {
 	defer srv.Close()
 
 	body, _ := json.Marshal(map[string]string{"url": srv.URL + "/dance-overlay.js"})
-	resp, err := http.Post(base+"/api/resources/script/fetch", "application/json", bytes.NewReader(body))
+	fetchReq, _ := http.NewRequest(http.MethodPost, base+"/api/resources/script/fetch", bytes.NewReader(body))
+	fetchReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(withAuth(fetchReq))
 	if err != nil {
 		t.Fatalf("POST script/fetch: %v", err)
 	}
@@ -424,7 +430,9 @@ func TestResourcesScriptFetchAPI(t *testing.T) {
 	}
 
 	bad, _ := json.Marshal(map[string]string{"url": "file:///etc/passwd"})
-	resp2, err := http.Post(base+"/api/resources/script/fetch", "application/json", bytes.NewReader(bad))
+	badReq, _ := http.NewRequest(http.MethodPost, base+"/api/resources/script/fetch", bytes.NewReader(bad))
+	badReq.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(withAuth(badReq))
 	if err != nil {
 		t.Fatalf("POST bad url: %v", err)
 	}
@@ -464,5 +472,50 @@ func TestMergeSubscriptionNodesIntoFullConfig(t *testing.T) {
 	out2, _ := mergeSubscriptionNodes(full, []byte("mixed-port: 7891\n"))
 	if string(out2) != full {
 		t.Fatalf("expected verbatim, got %s", out2)
+	}
+}
+
+func TestLegacyOverrideMigration(t *testing.T) {
+	// User-edited override that merely shares the builtin name must survive restart.
+	dir := t.TempDir()
+	raw := `{"version":1,"profiles":{},"global_override":{"name":"免流","enabled":true,"kind":"js","content":"function main(config){ config.custom='mine'; return config; }"}}`
+	if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initResources(dir)
+	ov := loadGlobalOverride()
+	if ov == nil || ov.Kind != "js" || !strings.Contains(ov.Content, "config.custom") {
+		t.Fatalf("user override was clobbered: %+v", ov)
+	}
+
+	// The real legacy builtin JS override still migrates to the full YAML config.
+	dir2 := t.TempDir()
+	legacy := "// Mihomo 覆写脚本（2026-12-25 全量版）\nfunction main(config) {\n  const providersBase = {};\n  return config;\n}\n"
+	payload, _ := json.Marshal(map[string]any{
+		"version":  1,
+		"profiles": map[string]any{},
+		"global_override": map[string]any{
+			"name": "免流", "enabled": true, "kind": "js", "content": legacy,
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir2, "resources.json"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initResources(dir2)
+	ov = loadGlobalOverride()
+	if ov == nil || ov.Kind != "full" || !strings.Contains(ov.Content, "mixed-port") {
+		t.Fatalf("legacy builtin was not migrated: %+v", ov)
+	}
+	// Version is bumped so later starts never migrate again.
+	var stored resourcesFile
+	storedRaw, err := os.ReadFile(filepath.Join(dir2, "resources.json"))
+	if err != nil {
+		t.Fatalf("read migrated file: %v", err)
+	}
+	if err := json.Unmarshal(storedRaw, &stored); err != nil {
+		t.Fatalf("decode migrated file: %v", err)
+	}
+	if stored.Version != resourcesVersion {
+		t.Fatalf("stored version=%d, want %d", stored.Version, resourcesVersion)
 	}
 }

@@ -129,17 +129,19 @@ type resourcesFile struct {
 
 // ---------------------------------------------------------------- persistence
 
+const resourcesVersion = 2
+
 var (
 	resMu   sync.Mutex
 	resPath string
-	resData = resourcesFile{Version: 1, Profiles: map[string]ProfileResources{}}
+	resData = resourcesFile{Version: resourcesVersion, Profiles: map[string]ProfileResources{}}
 )
 
 func initResources(configDir string) {
 	resMu.Lock()
 	defer resMu.Unlock()
 	resPath = filepath.Join(configDir, "resources.json")
-	resData = resourcesFile{Version: 1, Profiles: map[string]ProfileResources{}}
+	resData = resourcesFile{Version: resourcesVersion, Profiles: map[string]ProfileResources{}}
 	raw, err := os.ReadFile(resPath)
 	if err != nil {
 		return
@@ -155,15 +157,42 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
-	// 旧版免流/不免流是 JS 覆写，现改为完整配置：已选中的直接换成内置 YAML
-	if ov := resData.GlobalOverride; ov != nil && (ov.Name == "免流" || ov.Name == "不免流") && !strings.EqualFold(ov.Kind, "full") {
-		for _, b := range builtinOverrides() {
-			if b.Name == ov.Name {
-				resData.GlobalOverride = &GlobalOverride{Name: ov.Name, Enabled: ov.Enabled, Kind: "full", Content: b.Content}
-				break
+	// 旧版免流/不免流是内置 JS 覆写，现改为完整配置：迁移只做一次，且必须
+	// 识别为旧版内置脚本，避免把用户自己改过（哪怕沿用了名称）的覆写替换掉。
+	if resData.Version < resourcesVersion {
+		if ov := resData.GlobalOverride; ov != nil && !strings.EqualFold(ov.Kind, "full") &&
+			strings.EqualFold(ov.Kind, "js") && isLegacyBuiltinOverride(ov.Name, ov.Content) {
+			for _, b := range builtinOverrides() {
+				if b.Name == ov.Name {
+					resData.GlobalOverride = &GlobalOverride{Name: ov.Name, Enabled: ov.Enabled, Kind: "full", Content: b.Content}
+					break
+				}
 			}
 		}
+		resData.Version = resourcesVersion
+		// 写回失败不阻塞启动；文件仍为旧版本，下次启动会重新尝试迁移。
+		if out, err := json.MarshalIndent(resData, "", "  "); err == nil {
+			_ = os.WriteFile(resPath, out, 0o600)
+		}
 	}
+}
+
+// isLegacyBuiltinOverride reports whether content is the old built-in JS
+// override (before it became a full YAML config). The check uses distinctive
+// markers instead of an exact hash so user edits like filling a subscription
+// URL still migrate, while a self-written override with the same name does not.
+func isLegacyBuiltinOverride(name, content string) bool {
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	switch name {
+	case "免流":
+		return strings.Contains(content, "Mihomo 覆写脚本") && strings.Contains(content, "const providersBase")
+	case "不免流":
+		return strings.Contains(content, `config["external-ui"] = "./dashboard"`) &&
+			strings.Contains(content, `config["find-process-mode"]`)
+	}
+	return false
 }
 
 func loadGlobalRules() []AddedRule {
@@ -937,9 +966,10 @@ func normalizeTopLevelReturn(src string) string {
 	return b.String()
 }
 
-// wrapJSConfig wraps a config script into a callable function so that both
-// `function main(config)` scripts and Mihomo Party style scripts ending with a
-// top-level `return config;` work without a SyntaxError.
+// wrapJSConfig wraps a config script into a callable function so that scripts
+// defining main(config) and scripts ending with a top-level `return config;`
+// (a common Mihomo Party habit) both compile without a SyntaxError.
+// Note: checkScript still requires an explicit main(config) definition.
 func wrapJSConfig(src string) string {
 	return "(function(config){\n" + normalizeTopLevelReturn(src) +
 		"\n; if (typeof main === 'function') return main(config); return config; })"
@@ -1036,6 +1066,8 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 			"scripts":  availableOverrideScripts(),
 		})
 	case http.MethodPut:
+		s.profileMu.Lock()
+		defer s.profileMu.Unlock()
 		var body struct {
 			Override *GlobalOverride `json:"override"`
 		}
@@ -1102,6 +1134,8 @@ func (s *appState) handleResources(w http.ResponseWriter, r *http.Request) {
 			"resources": loadProfileResources(name).normalized(),
 		})
 	case http.MethodPut:
+		s.profileMu.Lock()
+		defer s.profileMu.Unlock()
 		var body struct {
 			Profile   string           `json:"profile"`
 			Resources ProfileResources `json:"resources"`
@@ -1172,6 +1206,8 @@ func (s *appState) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
 			"disabled": disabled,
 		})
 	case http.MethodPut:
+		s.profileMu.Lock()
+		defer s.profileMu.Unlock()
 		var body struct {
 			Profile string      `json:"profile"`
 			Rules   []AddedRule `json:"rules"`

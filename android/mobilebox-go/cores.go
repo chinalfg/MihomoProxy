@@ -923,7 +923,10 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
+	runPath := filepath.Join(s.configDir, "core-run.yaml")
+
 	// eBPF/TProxy 接管不建 VPN TUN，fd<=0 时不传描述符给内核。
+	// 放在所有提前 return 的读取/校验之后，避免失败时泄漏 *os.File。
 	var tunFile *os.File
 	if fd > 0 {
 		tunFile = os.NewFile(uintptr(fd), "tun")
@@ -931,7 +934,6 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 			return errors.New("无效的 TUN 文件描述符")
 		}
 	}
-	runPath := filepath.Join(s.configDir, "core-run.yaml")
 
 	strategies := []string{"file"}
 	if runtime.GOOS == "android" {

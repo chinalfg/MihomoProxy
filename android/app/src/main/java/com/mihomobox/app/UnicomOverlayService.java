@@ -348,6 +348,7 @@ public class UnicomOverlayService extends Service {
         conn.setReadTimeout(20000);
         conn.setRequestMethod("POST");
         conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("X-API-Token", Mobilebox.token());
         conn.setDoOutput(true);
         String body = force ? "{\"force\":true}" : "{}";
         try {

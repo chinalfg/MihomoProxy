@@ -1,6 +1,15 @@
 (function () {
   "use strict";
 
+  // Android 端把本机 API 令牌放在页面 URL 的 #token= 里；其他 App 读不到这个
+  // URL，也就拿不到令牌。桌面 Python 后端不鉴权，这里为空时不带该请求头。
+  const API_TOKEN = (function () {
+    const m = /(?:^|[#&])token=([^&]+)/.exec(location.hash || '');
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+  })();
+  if (API_TOKEN) window.__MIHOMO_API_TOKEN__ = API_TOKEN;
+
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
@@ -169,6 +178,12 @@
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 15000) : null;
     try {
       const opts = Object.assign({}, options || {});
+      if (API_TOKEN) {
+        const target = String(url || '');
+        if (target.indexOf('/api/') === 0 || target.indexOf(location.origin + '/api/') === 0) {
+          opts.headers = Object.assign({}, opts.headers || {}, { 'X-API-Token': API_TOKEN });
+        }
+      }
       if (ctrl) opts.signal = ctrl.signal;
       return await fetch(url, opts);
     } catch (e) {
@@ -179,6 +194,7 @@
 
   async function api(path, options) {
     const opts = Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {});
+    if (API_TOKEN) opts.headers['X-API-Token'] = API_TOKEN;
     delete opts.timeoutMs;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), (options && options.timeoutMs) || 20000) : null;
@@ -1978,14 +1994,14 @@
     } else {
       note = overrideKindLabel(ov.kind) + '「' + ov.name + '」叠加在当前配置上，其余部分按当前配置生效。';
     }
+    const builtins = ((state.overrideData && state.overrideData.builtins) || []).map((b) => b.name);
     return '<section class="bb-card bb-override-card">' +
       '<div class="bb-profile-head"><span class="bb-profile-main">' +
         '<span class="bb-profile-name">配置方式</span>' +
         '<span class="bb-profile-sub">' + (ov ? '当前：' + esc(ov.name) + ' · ' + overrideKindLabel(ov.kind) : '当前：不使用覆写') + '</span>' +
       '</span><button class="bb-text-btn" id="editOverrideBtn"' + busy + '>编辑覆写</button></div>' +
       '<div class="segmented pill-seg bb-override-seg">' +
-        '<button data-override-sel="免流" class="' + sel('免流').trim() + '"' + busy + '>免流</button>' +
-        '<button data-override-sel="不免流" class="' + sel('不免流').trim() + '"' + busy + '>不免流</button>' +
+        builtins.map((name) => '<button data-override-sel="' + esc(name) + '" class="' + sel(name).trim() + '"' + busy + '>' + esc(name) + '</button>').join('') +
         '<button data-override-sel="none" class="' + (!ov ? 'active' : '') + '"' + busy + '>不使用覆写</button>' +
       '</div>' +
       '<div class="bb-quota-sub bb-override-note">' + esc(note) + '</div>' +

@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import threading
 
 import requests
 import uvicorn
+import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -17,18 +19,31 @@ from pydantic import BaseModel
 
 import resources
 import store
-from core_ctl import ACTIVE, BASE, CFG, CTL, SECRET, core, meta, state
+from core_ctl import ACTIVE, BASE, CFG, CTL, SECRET, STATE, core, meta, save_json, state
 
 if getattr(sys, "frozen", False):
     BUNDLE = Path(getattr(sys, "_MEIPASS", str(BASE)))
     WEB = BUNDLE / "web"
-    SEED = BUNDLE / "seed" / "config.yaml"
+    SEEDS = [BUNDLE / "seed" / "config.yaml"]
 else:
     WEB = BASE / "web"
-    SEED = BASE / "config" / "config.yaml"
-if not ACTIVE.exists() and SEED.exists():
+    # README 让用户把示例配置复制到项目根目录，旧版代码却只找 config/config.yaml。
+    # 两处都认，找不到时再用 config.example.yaml 兜底，保证首次启动能生成 active.yaml。
+    SEEDS = [
+        BASE / "config" / "config.yaml",
+        BASE / "config.yaml",
+        BASE / "config.example.yaml",
+    ]
+if not ACTIVE.exists():
     CFG.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SEED, ACTIVE)
+    for seed in SEEDS:
+        if seed.exists():
+            shutil.copyfile(seed, ACTIVE)
+            break
+    else:
+        raise RuntimeError(
+            "未找到初始配置：请先执行 cp config.example.yaml config.yaml 再启动 server.py"
+        )
 
 
 @asynccontextmanager
@@ -138,6 +153,96 @@ def egress(refresh: int = 0):
         EGRESS_CACHE["at"] = time.time()
         EGRESS_CACHE["data"] = data
     return data
+
+
+@app.get("/api/traffic-summary")
+def traffic_summary():
+    if not core.running():
+        return {"downloadTotal": 0, "uploadTotal": 0, "connections": 0}
+    conns = ctl_get("/connections") or {}
+    return {
+        "downloadTotal": conns.get("downloadTotal", 0),
+        "uploadTotal": conns.get("uploadTotal", 0),
+        "connections": len(conns.get("connections") or []),
+    }
+
+
+@app.get("/api/connections")
+def connections():
+    if not core.running():
+        return {"connections": [], "total": 0, "running": False}
+    conns = ctl_get("/connections")
+    if conns is None:
+        raise HTTPException(status_code=502, detail="读取活跃连接失败")
+    items = list(conns.get("connections") or [])
+    items.sort(key=lambda item: item.get("download") or 0, reverse=True)
+    total = len(items)
+    return {
+        "connections": items[:200],
+        "total": total,
+        "running": True,
+        "downloadTotal": conns.get("downloadTotal", 0),
+        "uploadTotal": conns.get("uploadTotal", 0),
+    }
+
+
+DEFAULT_DELAY_PROBE_URL = "https://www.gstatic.com/generate_204"
+CN_DELAY_PROBE_URL = "https://www.baidu.com"
+CN_DELAY_KEYWORDS = (
+    "百度直连", "钉钉直连", "CNS订阅", "免流订阅", "免流节点",
+    "国内出口", "直连出口", "T5",
+)
+
+
+def custom_delay_probe_url():
+    return str(state.get("delay_probe_url") or "").strip()
+
+
+def rewrite_delay_probe(proxy_path, query):
+    clean = (proxy_path or "").lstrip("/")
+    if not clean.startswith("proxies/") or not clean.endswith("/delay"):
+        return query
+    raw_name = clean[len("proxies/"):-len("/delay")]
+    name = urllib.parse.unquote(raw_name)
+    target = custom_delay_probe_url()
+    params = urllib.parse.parse_qs(query, keep_blank_values=True)
+    original = (params.get("url") or [""])[0]
+    if not target:
+        lower = name.lower()
+        if not any(keyword.lower() in lower for keyword in CN_DELAY_KEYWORDS):
+            return query
+        target = CN_DELAY_PROBE_URL
+    if target != original:
+        params["url"] = [target]
+    return urllib.parse.urlencode(params, doseq=True)
+
+
+@app.get("/api/delay-probe")
+def get_delay_probe():
+    return {
+        "url": custom_delay_probe_url(),
+        "auto_cn": CN_DELAY_PROBE_URL,
+        "auto_default": DEFAULT_DELAY_PROBE_URL,
+    }
+
+
+class DelayProbeBody(BaseModel):
+    url: str = ""
+
+
+@app.put("/api/delay-probe")
+def put_delay_probe(body: DelayProbeBody):
+    value = (body.url or "").strip()
+    if value:
+        parsed = urllib.parse.urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HTTPException(
+                status_code=400,
+                detail="测速地址需为 http:// 或 https:// 开头的完整 URL",
+            )
+    state["delay_probe_url"] = value
+    save_json(STATE, state)
+    return {"url": value}
 
 
 @app.post("/api/core/{action}")
@@ -339,6 +444,66 @@ def put_global_rules(body: GlobalRulesBody):
     }
 
 
+class OverrideBody(BaseModel):
+    override: dict | None = None
+
+
+@app.get("/api/override")
+def get_override():
+    return {
+        "override": resources.load_global_override(),
+        "builtins": resources.builtin_overrides(),
+        "scripts": resources.available_override_scripts(),
+    }
+
+
+@app.put("/api/override")
+def put_override(body: OverrideBody):
+    ov = body.override
+    if ov is not None:
+        if not isinstance(ov, dict):
+            raise HTTPException(status_code=400, detail="覆写格式错误")
+        name = str(ov.get("name") or "").strip()
+        source = str(ov.get("source") or "").strip()
+        kind = str(ov.get("kind") or "js").strip().lower()
+        if kind not in ("js", "yaml", "full"):
+            kind = "js"
+        content = str(ov.get("content") or "")
+        enabled = bool(ov.get("enabled"))
+        if enabled and content.strip():
+            if kind in ("yaml", "full"):
+                try:
+                    patch = yaml.safe_load(content)
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail="YAML 覆写格式错误: %s" % exc)
+                if not isinstance(patch, dict):
+                    raise HTTPException(status_code=400, detail="YAML 覆写需要是键值映射")
+            elif resources.quickjs is not None:
+                problem = resources.check_script(content)
+                if problem:
+                    raise HTTPException(status_code=400, detail="覆写脚本校验失败: %s" % problem)
+        ov = {
+            "name": name,
+            "enabled": enabled,
+            "kind": kind,
+            "content": content,
+        }
+        if source:
+            ov["source"] = source
+    resources.save_global_override(ov)
+    restarted = False
+    warnings = []
+    active = state.get("active")
+    if active:
+        restarted, warnings = resources.recompose_active(active)
+    return {
+        "ok": True,
+        "override": ov,
+        "restarted": restarted,
+        "warnings": warnings,
+    }
+
+
 class ScriptCheckBody(BaseModel):
     content: str = ""
 
@@ -375,8 +540,9 @@ async def mihomo_proxy(request: Request, path: str):
     prefix = "/api/mihomo/"
     suffix = raw_path.split(prefix, 1)[1] if prefix in raw_path else path
     url = CTL + "/" + suffix
-    if request.url.query:
-        url += "?" + request.url.query
+    query = rewrite_delay_probe(suffix, request.url.query)
+    if query:
+        url += "?" + query
     body = await request.body()
     headers = {"Authorization": "Bearer " + SECRET}
     content_type = request.headers.get("content-type")

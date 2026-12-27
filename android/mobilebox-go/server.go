@@ -1,6 +1,7 @@
 package mobilebox
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,9 +50,31 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"detail": msg})
 }
 
+// apiAuthorized checks the per-process token on /api/* requests so other apps
+// on the device cannot read subscriptions or change settings over loopback.
+func (s *appState) apiAuthorized(r *http.Request) bool {
+	s.mu.Lock()
+	want := s.apiToken
+	s.mu.Unlock()
+	if want == "" {
+		return true
+	}
+	got := r.Header.Get("X-API-Token")
+	if got == "" {
+		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			got = strings.TrimPrefix(auth, "Bearer ")
+		}
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
 func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	method := r.Method
+	if strings.HasPrefix(path, "/api/") && !s.apiAuthorized(r) {
+		writeErr(w, 401, "未授权：缺少或错误的 API 令牌")
+		return
+	}
 	switch {
 	case path == "/":
 		s.serveStatic(w, "index.html")

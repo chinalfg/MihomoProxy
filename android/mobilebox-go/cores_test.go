@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -239,7 +240,14 @@ func TestExternalCoreStartStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.startCore(int(devnull.Fd())); err != nil {
+	// startCore 接管传入的 fd；复制一份再关掉 devnull，避免测试持有的 *os.File
+	// 把已关闭的 fd 号在 TempDir 清理时二次关闭。
+	fd, err := syscall.Dup(int(devnull.Fd()))
+	devnull.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startCore(fd); err != nil {
 		t.Fatalf("startCore: %v", err)
 	}
 	if !s.isRunning() {

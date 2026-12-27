@@ -16,8 +16,15 @@
       .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
+  function authHeaders(extra) {
+    const headers = Object.assign({}, extra || {});
+    const token = window.__MIHOMO_API_TOKEN__ || "";
+    if (token) headers["X-API-Token"] = token;
+    return headers;
+  }
+
   let customUrl = "";
-  fetch("/api/delay-probe")
+  fetch("/api/delay-probe", { headers: authHeaders() })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => { if (d) customUrl = String(d.url || ""); })
     .catch(() => {});
@@ -68,7 +75,7 @@
         const v = String(input).trim();
         fetch("/api/delay-probe", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ url: v }),
         })
           .then(async (r) => {

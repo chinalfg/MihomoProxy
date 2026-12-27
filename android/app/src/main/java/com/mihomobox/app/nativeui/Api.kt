@@ -37,6 +37,12 @@ object Api {
 
     fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    private fun apiToken(): String = try {
+        Mobilebox.token()
+    } catch (t: Throwable) {
+        ""
+    }
+
     /** 发起请求并把响应解析为 JSONObject；空响应返回空对象。 */
     suspend fun request(
         method: String,
@@ -76,6 +82,7 @@ object Api {
                 useCaches = false
                 doOutput = true
                 setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("X-API-Token", apiToken())
                 if (size > 0) setFixedLengthStreamingMode(size)
                 else setChunkedStreamingMode(64 * 1024)
             }
@@ -122,6 +129,7 @@ object Api {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 useCaches = false
+                setRequestProperty("X-API-Token", apiToken())
                 if (body != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", contentType)

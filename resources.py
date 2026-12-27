@@ -1,5 +1,4 @@
 import json
-import time
 from pathlib import Path
 
 import requests
@@ -143,6 +142,48 @@ def save_global_rules(rules):
     data = load_file()
     data["global_rules"] = rules
     save_file(data)
+
+
+def load_global_override():
+    ov = load_file().get("global_override")
+    return ov if isinstance(ov, dict) else None
+
+
+def save_global_override(ov):
+    data = load_file()
+    if isinstance(ov, dict):
+        data["global_override"] = ov
+    else:
+        data.pop("global_override", None)
+    save_file(data)
+
+
+def builtin_overrides():
+    """桌面版不随包分发免流/不免流完整配置。"""
+    return []
+
+
+def available_override_scripts():
+    data = load_file()
+    out, seen = [], set()
+    for pr in (data.get("profiles") or {}).values():
+        if not isinstance(pr, dict):
+            continue
+        for script in pr.get("scripts") or []:
+            if not isinstance(script, dict):
+                continue
+            name = str(script.get("name") or "").strip()
+            content = str(script.get("content") or "")
+            key = (name, content)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "name": name,
+                "enabled": bool(script.get("enabled", True)),
+                "content": content,
+            })
+    return out
 
 
 def enabled_global_rules(disabled):
@@ -303,123 +344,72 @@ def default_provider_path(name, fmt):
     return "./ruleset/%s.%s" % (name, ext)
 
 
-def compose(profile_name, raw_text):
-    """Merge stored resources into the raw profile YAML.
+def merge_subscription_nodes(full_text, raw_text):
+    """Merge subscription proxies/providers into a full config.
 
-    Returns (merged_text, warnings).
+    Entries already present in the full config win. When nothing is merged the
+    full config is returned verbatim.
     """
-    res = get_resources(profile_name)
-    global_rules = enabled_global_rules(res.get("disabled_global_rules"))
-    if is_empty(res) and not global_rules:
-        return raw_text, []
     try:
-        doc = yaml.safe_load(raw_text)
-    except Exception as exc:
-        return raw_text, ["配置不是有效的 YAML，跳过配置资源: %s" % exc]
+        sub = yaml.safe_load(raw_text) if raw_text else None
+    except Exception:
+        sub = None
+    if not isinstance(sub, dict):
+        return full_text, []
+    sub_proxies = sub.get("proxies") if isinstance(sub.get("proxies"), list) else []
+    sub_providers = sub.get("proxy-providers") if isinstance(sub.get("proxy-providers"), dict) else {}
+    if not sub_proxies and not sub_providers:
+        return full_text, []
+    try:
+        doc = yaml.safe_load(full_text)
+    except Exception:
+        doc = None
     if not isinstance(doc, dict):
-        return raw_text, ["配置根节点不是键值映射，跳过配置资源"]
-    warnings = []
-
-    if res.get("rule_providers"):
-        providers = doc.get("rule-providers")
-        if not isinstance(providers, dict):
-            providers = {}
-        for rp in res["rule_providers"]:
-            definition = {"type": rp["type"], "behavior": rp["behavior"]}
-            if rp["type"] == "http":
-                definition["format"] = rp["format"]
-                definition["url"] = rp["url"]
-                definition["path"] = rp["path"] or default_provider_path(rp["name"], rp["format"])
-                if rp["interval"] > 0:
-                    definition["interval"] = rp["interval"]
-            elif rp["type"] == "file":
-                definition["format"] = rp["format"]
-                definition["path"] = rp["path"]
-            else:
-                definition["payload"] = list(rp["payload"])
-            providers[rp["name"]] = definition
-        doc["rule-providers"] = providers
-
-    if res.get("proxies"):
-        try:
-            items = parse_items("proxies", res["proxies"], "自定义代理")
-            if items:
-                doc["proxies"] = merge_named_items(doc.get("proxies"), items)
-        except HTTPException as exc:
-            warnings.append("自定义代理解析失败: %s" % exc.detail)
-
-    if res.get("proxy_groups"):
-        try:
-            items = parse_items("proxy-groups", res["proxy_groups"], "自定义代理组")
-            if items:
-                doc["proxy-groups"] = merge_named_items(doc.get("proxy-groups"), items)
-        except HTTPException as exc:
-            warnings.append("自定义代理组解析失败: %s" % exc.detail)
-
-    for i, script in enumerate(res.get("scripts") or []):
-        if not script["name"]:
-            raise HTTPException(status_code=400, detail="第 %d 个脚本缺少名称" % (i + 1))
-        if not script["content"].strip():
-            raise HTTPException(status_code=400, detail="脚本「%s」内容为空" % script["name"])
-        if quickjs is not None:
-            problem = check_script(script["content"])
-            if problem:
-                raise HTTPException(status_code=400, detail="脚本「%s」: %s" % (script["name"], problem))
-
-
-def parse_items(key, text, label):
+        return full_text, ["完整配置不是有效的 YAML，订阅节点未合并"]
+    changed = False
+    if sub_proxies:
+        existing = doc.get("proxies") if isinstance(doc.get("proxies"), list) else []
+        names = {str(item.get("name") or "") for item in existing if isinstance(item, dict)}
+        for item in sub_proxies:
+            name = str(item.get("name") or "") if isinstance(item, dict) else ""
+            if name and name not in names:
+                existing.append(item)
+                names.add(name)
+                changed = True
+        if changed:
+            doc["proxies"] = existing
+    if sub_providers:
+        providers = doc.get("proxy-providers") if isinstance(doc.get("proxy-providers"), dict) else {}
+        for name, definition in sub_providers.items():
+            if name not in providers:
+                providers[name] = definition
+                changed = True
+        doc["proxy-providers"] = providers
+    if not changed:
+        return full_text, []
     try:
-        doc = yaml.safe_load(text)
+        text = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, default_flow_style=False)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail="%s: YAML 解析失败: %s" % (label, exc))
-    if doc is None:
-        return []
-    if isinstance(doc, dict):
-        if key not in doc:
-            raise HTTPException(status_code=400, detail="%s: 需要直接写列表，或以 %s: 开头" % (label, key))
-        doc = doc[key]
-    if not isinstance(doc, list):
-        raise HTTPException(status_code=400, detail="%s: 需要是列表形式" % label)
-    for i, item in enumerate(doc):
-        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
-            raise HTTPException(status_code=400, detail="%s: 第 %d 项缺少 name" % (label, i + 1))
-    return doc
-
-
-def _item_name(item):
-    if isinstance(item, dict):
-        return str(item.get("name") or "")
-    return ""
-
-
-def merge_named_items(existing, items):
-    merged = list(existing) if isinstance(existing, list) else []
-    for item in items:
-        name = _item_name(item)
-        replaced = False
-        for i, old in enumerate(merged):
-            if _item_name(old) == name:
-                merged[i] = item
-                replaced = True
-                break
-        if not replaced:
-            merged.append(item)
-    return merged
-
-
-def default_provider_path(name, fmt):
-    ext = "mrs" if fmt == "mrs" else ("yaml" if fmt == "yaml" else "txt")
-    return "./ruleset/%s.%s" % (name, ext)
+        return full_text, ["合并订阅节点后配置无法序列化: %s" % exc]
+    return text, []
 
 
 def compose(profile_name, raw_text):
-    """Merge stored resources into the raw profile YAML.
+    """Merge stored resources and the global override into the raw profile YAML.
 
     Returns (merged_text, warnings).
     """
     res = get_resources(profile_name)
     global_rules = enabled_global_rules(res.get("disabled_global_rules"))
-    if is_empty(res) and not global_rules:
+    override = load_global_override()
+    has_override = bool(
+        isinstance(override, dict)
+        and override.get("enabled")
+        and str(override.get("content") or "").strip()
+    )
+    if has_override and str(override.get("kind") or "").lower() == "full":
+        return merge_subscription_nodes(str(override.get("content") or ""), raw_text)
+    if is_empty(res) and not global_rules and not has_override:
         return raw_text, []
     try:
         doc = yaml.safe_load(raw_text)
@@ -494,6 +484,25 @@ def compose(profile_name, raw_text):
             warnings.append("脚本「%s」执行失败: %s" % (label, problem))
             continue
         doc = merged
+
+    if has_override:
+        label = str(override.get("name") or "").strip() or "全局覆写"
+        if str(override.get("kind") or "").lower() == "yaml":
+            try:
+                patch = yaml.safe_load(override.get("content") or "")
+            except Exception as exc:
+                warnings.append("全局覆写「%s」YAML 解析失败: %s" % (label, exc))
+            else:
+                if isinstance(patch, dict):
+                    doc.update(patch)
+                else:
+                    warnings.append("全局覆写「%s」YAML 需要是键值映射" % label)
+        else:
+            merged, problem = run_js_config(str(override.get("content") or ""), doc)
+            if problem:
+                warnings.append("全局覆写「%s」执行失败: %s" % (label, problem))
+            else:
+                doc = merged
 
     try:
         text = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, default_flow_style=False)
