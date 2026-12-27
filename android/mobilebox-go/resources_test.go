@@ -54,7 +54,7 @@ func TestResourcesComposeAPI(t *testing.T) {
 
 	// GET returns what was saved
 	getReq, _ := http.NewRequest(http.MethodGet, base+"/api/resources", nil)
-	resp, err := http.DefaultClient.Do(withAuth(getReq))
+	resp, err := http.DefaultClient.Do(getReq)
 	if err != nil {
 		t.Fatalf("GET resources: %v", err)
 	}
@@ -180,7 +180,7 @@ func patchProfile(t *testing.T, base, name string, payload map[string]any) (int,
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(withAuth(req))
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("PATCH profile: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestProfileUpdateRenameAndURL(t *testing.T) {
 	impBody, _ := json.Marshal(map[string]any{"name": "second", "content": "mixed-port: 7892\n"})
 	impReq, _ := http.NewRequest(http.MethodPost, base+"/api/profiles/import", bytes.NewReader(impBody))
 	impReq.Header.Set("Content-Type", "application/json")
-	impResp, err := http.DefaultClient.Do(withAuth(impReq))
+	impResp, err := http.DefaultClient.Do(impReq)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -291,7 +291,7 @@ func putResources(t *testing.T, base, profile string, res ProfileResources) int 
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(withAuth(req))
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("PUT resources: %v", err)
 	}
@@ -349,7 +349,7 @@ func TestGlobalRulesAndLogicRule(t *testing.T) {
 	}})
 	req, _ := http.NewRequest(http.MethodPut, base+"/api/global-rules", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(withAuth(req))
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("PUT global rules: %v", err)
 	}
@@ -413,7 +413,7 @@ func TestResourcesScriptFetchAPI(t *testing.T) {
 	body, _ := json.Marshal(map[string]string{"url": srv.URL + "/dance-overlay.js"})
 	fetchReq, _ := http.NewRequest(http.MethodPost, base+"/api/resources/script/fetch", bytes.NewReader(body))
 	fetchReq.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(withAuth(fetchReq))
+	resp, err := http.DefaultClient.Do(fetchReq)
 	if err != nil {
 		t.Fatalf("POST script/fetch: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestResourcesScriptFetchAPI(t *testing.T) {
 	bad, _ := json.Marshal(map[string]string{"url": "file:///etc/passwd"})
 	badReq, _ := http.NewRequest(http.MethodPost, base+"/api/resources/script/fetch", bytes.NewReader(bad))
 	badReq.Header.Set("Content-Type", "application/json")
-	resp2, err := http.DefaultClient.Do(withAuth(badReq))
+	resp2, err := http.DefaultClient.Do(badReq)
 	if err != nil {
 		t.Fatalf("POST bad url: %v", err)
 	}

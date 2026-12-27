@@ -86,7 +86,6 @@ type appState struct {
 	server            *http.Server
 	port              int
 	secret            string
-	apiToken          string // 本机 /api/* 请求令牌，避免同机其他 App 调用
 
 	coreMu         sync.Mutex
 	running        bool
@@ -148,7 +147,6 @@ func Init(dataDir string) error {
 	st.meta = map[string]map[string]any{}
 	st.profileState = map[string]any{}
 	st.secret = randomSecret()
-	st.apiToken = randomSecret()
 	st.mu.Unlock()
 
 	for _, dir := range []string{st.configDir, st.profilesDir, st.coresDir} {
@@ -197,15 +195,6 @@ func (s *appState) callbacks() Callbacks {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cb
-}
-
-// Token returns the per-process token required by /api/* requests.
-// Android passes it to the WebView URL fragment and its native HTTP client;
-// static UI files stay readable without it.
-func Token() string {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.apiToken
 }
 
 // Port returns the port the local HTTP server is listening on.

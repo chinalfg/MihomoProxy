@@ -31,18 +31,9 @@ func openTestTun(t *testing.T) int {
 	return fd
 }
 
-func withAuth(req *http.Request) *http.Request {
-	req.Header.Set("X-API-Token", Token())
-	return req
-}
-
 func getJSON(t *testing.T, url string) map[string]any {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
-	}
-	resp, err := http.DefaultClient.Do(withAuth(req))
+	resp, err := http.Get(url)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
@@ -117,7 +108,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	mresp, err := http.DefaultClient.Do(withAuth(req))
+	mresp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("PATCH configs: %v", err)
 	}
@@ -137,54 +128,5 @@ func TestEndToEnd(t *testing.T) {
 	CoreStop()
 	if Running() {
 		t.Fatalf("core still running after stop")
-	}
-}
-
-func TestAPITokenRequired(t *testing.T) {
-	st.mu.Lock()
-	st.initialized = false
-	st.mu.Unlock()
-	if err := Init(t.TempDir()); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if Token() == "" {
-		t.Fatalf("API token is empty")
-	}
-	base := fmt.Sprintf("http://127.0.0.1:%d", Port())
-
-	// Static UI stays readable without the token.
-	resp, err := http.Get(base + "/")
-	if err != nil {
-		t.Fatalf("index: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("index without token: status=%d", resp.StatusCode)
-	}
-
-	// API without token or with a wrong token is rejected.
-	resp, err = http.Get(base + "/api/overview")
-	if err != nil {
-		t.Fatalf("overview without token: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Fatalf("overview without token: status=%d, want 401", resp.StatusCode)
-	}
-	req, _ := http.NewRequest(http.MethodGet, base+"/api/overview", nil)
-	req.Header.Set("X-API-Token", "wrong-token")
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("overview wrong token: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Fatalf("overview wrong token: status=%d, want 401", resp.StatusCode)
-	}
-
-	// Correct token works.
-	ov := getJSON(t, base+"/api/overview")
-	if _, ok := ov["running"]; !ok {
-		t.Fatalf("overview missing running: %v", ov)
 	}
 }
