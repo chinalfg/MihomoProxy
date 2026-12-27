@@ -17,9 +17,9 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
 
-        <!-- 原生壳（Compose）为启动界面 -->
+        <!-- Web 壳（WebView + 地球首页）为启动界面 -->
         <activity
-            android:name=".nativeui.NativeActivity"
+            android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:exported="true"
             android:launchMode="singleTask">
@@ -29,9 +29,9 @@
             </intent-filter>
         </activity>
 
-        <!-- 旧 WebView 界面保留，设置页「旧版界面」可跳入 -->
+        <!-- 原生壳（Compose）代码保留，无入口 -->
         <activity
-            android:name=".MainActivity"
+            android:name=".nativeui.NativeActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:exported="false"
             android:launchMode="singleTask" />

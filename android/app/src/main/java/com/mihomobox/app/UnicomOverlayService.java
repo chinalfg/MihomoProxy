@@ -37,7 +37,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 import mobilebox.Mobilebox;
-import com.mihomobox.app.nativeui.NativeActivity;
 
 /**
  * Floating-window service for the Unicom flow monitor. It runs in the
@@ -100,8 +99,7 @@ public class UnicomOverlayService extends Service {
     }
 
     private Notification buildNotification() {
-        Intent open = new Intent(this, NativeActivity.class);
-        open.putExtra("open_page", "traffic");
+        Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -217,9 +215,8 @@ public class UnicomOverlayService extends Service {
 
     private void openMain() {
         try {
-            Intent open = new Intent(this, NativeActivity.class);
-            open.putExtra("open_page", "traffic");
-            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            Intent open = new Intent(this, MainActivity.class);
+                open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             startActivity(open);
         } catch (Throwable ignored) {
         }

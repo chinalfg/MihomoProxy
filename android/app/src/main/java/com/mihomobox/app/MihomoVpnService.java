@@ -10,7 +10,6 @@ import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import mobilebox.Mobilebox;
-import com.mihomobox.app.nativeui.NativeActivity;
 
 public class MihomoVpnService extends VpnService {
     public static final String ACTION_START = "com.mihomobox.app.START";
@@ -47,7 +46,7 @@ public class MihomoVpnService extends VpnService {
     }
 
     private Notification buildNotification() {
-        Intent open = new Intent(this, NativeActivity.class);
+        Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

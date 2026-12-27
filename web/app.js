@@ -96,6 +96,7 @@
     latency: {},
     profiles: null,
     toolsTab: 'rules',
+    perApp: null, // { mode, selected:Set, apps, query, showSystem, dirty, icons:{} }
     homeConnsOpen: localStorage.getItem('mihomo-home-conns-open') !== '0',
     homeEdit: false,
     homeOrder: (function () {
@@ -487,6 +488,188 @@
       '<button data-tun-stack-type="mips" class="' + (cur === 'mips' ? 'active' : '') + '">mips</button>' +
       '<button data-tun-stack-type="gvisor" class="' + (cur === 'gvisor' ? 'active' : '') + '">gvisor</button>' +
       '</div></div>';
+  }
+
+  // 分应用代理（web 壳）：经 PerAppBridge 读写与原生页同一份
+  // PerAppProxyStore，MihomoVpnService 建 TUN 时应用，改动重启后生效。
+  function perAppBridge() {
+    return (typeof window.PerAppBridge !== 'undefined' && window.PerAppBridge) ? window.PerAppBridge : null;
+  }
+
+  function loadPerApp() {
+    if (state.perApp) return state.perApp;
+    const bridge = perAppBridge();
+    let cfg = { mode: 'all', packages: [] };
+    if (bridge) {
+      try { cfg = JSON.parse(bridge.getConfig() || '{}'); } catch (e) { /* keep default */ }
+    }
+    state.perApp = {
+      mode: cfg.mode || 'all',
+      selected: new Set(Array.isArray(cfg.packages) ? cfg.packages : []),
+      apps: null,
+      query: '',
+      showSystem: false,
+      dirty: false,
+      icons: {},
+    };
+    return state.perApp;
+  }
+
+  function savePerAppPackages() {
+    const bridge = perAppBridge();
+    const pa = state.perApp;
+    if (!bridge || !pa) return false;
+    try { return !!bridge.setPackages(JSON.stringify(Array.from(pa.selected))); } catch (e) { return false; }
+  }
+
+  function renderPerApp(box) {
+    const bridge = perAppBridge();
+    if (!bridge) {
+      box.innerHTML = '<div class="card-note" style="margin-top:0">分应用代理需要在 App 内使用，浏览器打开没有应用列表。</div>';
+      return;
+    }
+    const pa = loadPerApp();
+    const modes = [
+      ['all', '全部代理'],
+      ['allow', '仅选中走'],
+      ['deny', '选中不走'],
+    ];
+    const note = pa.mode === 'allow'
+      ? '只有勾选的应用走代理，其余直连。没勾选时等同全部代理。'
+      : pa.mode === 'deny'
+        ? '勾选的应用直连不走代理，其余全部走代理。'
+        : '所有应用都走代理，下面的勾选不生效。';
+    const running = !!(state.overview && state.overview.running);
+    box.innerHTML = '<div class="perapp">' +
+      '<div class="segmented pill-seg">' +
+      modes.map((m) => '<button data-perapp-mode="' + m[0] + '" class="' + (pa.mode === m[0] ? 'active' : '') + '">' + m[1] + '</button>').join('') +
+      '</div>' +
+      '<p class="tun-stack-note">' + note + '</p>' +
+      (running && pa.dirty
+        ? '<div class="row between" style="margin-bottom:12px"><span class="card-note" style="margin-top:0">改动重启后生效</span>' +
+          '<button class="btn primary sm" id="perAppRestart">立即重启</button></div>'
+        : '') +
+      '<div class="row gap-10 perapp-tools">' +
+        '<input class="input perapp-search" id="perAppSearch" placeholder="搜索应用" autocomplete="off" value="' + esc(pa.query) + '">' +
+        '<label class="perapp-sys"><span>系统应用</span>' +
+          '<span class="script-switch"><input type="checkbox" id="perAppSystem"' + (pa.showSystem ? ' checked' : '') + '>' +
+          '<span class="switch-track"></span></span></label>' +
+      '</div>' +
+      '<div class="row between" style="margin:10px 0 6px">' +
+        '<span class="card-note" style="margin-top:0" id="perAppCount"></span>' +
+        '<button class="btn sm" id="perAppClear">清空</button>' +
+      '</div>' +
+      '<div id="perAppList"><div class="empty">正在读取应用列表…</div></div>' +
+      '</div>';
+
+    box.querySelectorAll('[data-perapp-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.perappMode;
+        if (next === pa.mode) return;
+        let ok = false;
+        try { ok = !!bridge.setMode(next); } catch (e) { ok = false; }
+        if (!ok) { toast('保存失败'); return; }
+        pa.mode = next;
+        pa.dirty = true;
+        renderPerApp(box);
+      });
+    });
+    const search = box.querySelector('#perAppSearch');
+    if (search) search.addEventListener('input', () => { pa.query = search.value; renderPerAppList(box); });
+    const sys = box.querySelector('#perAppSystem');
+    if (sys) sys.addEventListener('change', () => { pa.showSystem = sys.checked; renderPerAppList(box); });
+    const clear = box.querySelector('#perAppClear');
+    if (clear) clear.addEventListener('click', () => {
+      if (!pa.selected.size) return;
+      pa.selected.clear();
+      if (!savePerAppPackages()) { toast('保存失败'); return; }
+      pa.dirty = true;
+      renderPerApp(box);
+    });
+    const restart = box.querySelector('#perAppRestart');
+    if (restart) restart.addEventListener('click', async () => {
+      restart.disabled = true;
+      restart.textContent = '重启中…';
+      try {
+        await api('/api/core/restart', { method: 'POST' });
+        pa.dirty = false;
+        toast('正在重启…');
+        renderPerApp(box);
+      } catch (e) {
+        toast(e.message);
+        restart.disabled = false;
+        restart.textContent = '立即重启';
+      }
+    });
+
+    if (pa.apps) {
+      renderPerAppList(box);
+    } else {
+      // listApps 是同步桥调用，推迟一帧让「正在读取」先画出来。
+      setTimeout(() => {
+        if (state.tab !== 'tools' || state.toolsTab !== 'perapp') return;
+        try { pa.apps = JSON.parse(bridge.listApps() || '[]'); } catch (e) { pa.apps = []; }
+        renderPerAppList(box);
+      }, 30);
+    }
+  }
+
+  function renderPerAppList(box) {
+    const pa = state.perApp;
+    const listBox = box.querySelector('#perAppList');
+    if (!pa || !listBox) return;
+    const count = box.querySelector('#perAppCount');
+    if (count) count.textContent = '已选 ' + pa.selected.size + ' 个';
+    const clear = box.querySelector('#perAppClear');
+    if (clear) clear.style.visibility = pa.selected.size ? 'visible' : 'hidden';
+    if (!pa.apps) return;
+    const q = pa.query.trim().toLowerCase();
+    const filtered = pa.apps.filter((app) =>
+      (pa.showSystem || !app.system || pa.selected.has(app.pkg)) &&
+      (!q || app.label.toLowerCase().indexOf(q) >= 0 || app.pkg.toLowerCase().indexOf(q) >= 0)
+    ).sort((a, b) => {
+      const sa = pa.selected.has(a.pkg) ? 0 : 1;
+      const sb = pa.selected.has(b.pkg) ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      if (!!a.system !== !!b.system) return a.system ? 1 : -1;
+      return a.label.toLowerCase() < b.label.toLowerCase() ? -1 : 1;
+    });
+    if (!filtered.length) {
+      listBox.innerHTML = '<div class="empty">没有匹配的应用</div>';
+      return;
+    }
+    const bridge = perAppBridge();
+    listBox.innerHTML = filtered.map((app) => {
+      const on = pa.selected.has(app.pkg);
+      let icon = pa.icons[app.pkg];
+      if (icon === undefined) {
+        icon = '';
+        if (bridge) { try { icon = bridge.getIcon(app.pkg) || ''; } catch (e) { icon = ''; } }
+        pa.icons[app.pkg] = icon;
+      }
+      const iconHtml = icon
+        ? '<img class="perapp-icon" src="' + icon + '" alt="">'
+        : '<span class="perapp-icon perapp-icon-fallback">' + esc(app.label.slice(0, 1)) + '</span>';
+      return '<div class="perapp-row" data-perapp-pkg="' + esc(app.pkg) + '" role="button">' +
+        iconHtml +
+        '<span class="perapp-main"><span class="perapp-name">' + esc(app.label) + '</span>' +
+        '<span class="perapp-pkg">' + esc(app.pkg) + (app.system ? ' · 系统' : '') + '</span></span>' +
+        '<input type="checkbox" class="perapp-check"' + (on ? ' checked' : '') + ' tabindex="-1">' +
+        '</div>';
+    }).join('');
+    listBox.querySelectorAll('[data-perapp-pkg]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const pkg = row.dataset.perappPkg;
+        if (pa.selected.has(pkg)) pa.selected.delete(pkg); else pa.selected.add(pkg);
+        if (!savePerAppPackages()) { toast('保存失败'); return; }
+        pa.dirty = true;
+        // 整页重绘会丢滚动位置，记下 #view 的 scrollTop 再恢复。
+        const view = el('view');
+        const top = view ? view.scrollTop : 0;
+        renderPerApp(box);
+        if (view) view.scrollTop = top;
+      });
+    });
   }
 
   function sRow(icon, color, name, desc, right) {
@@ -2431,6 +2614,7 @@
         row('params', '运行参数', '端口、局域网、IPv6、日志与 TUN 栈', 'tune') +
         row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
         row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
+        row('perapp', '分应用代理', '全部 / 仅选中走 / 选中不走，重启后生效', 'providers') +
       '</div>' +
       '<div class="bb-card bb-tool-group" style="margin-top:14px">' +
         row('cores', '内核管理', 'Dance RS / 导入 / 切换内核', 'tools') +
@@ -2485,6 +2669,8 @@
     } else if (state.toolsTab === 'params') {
       renderParams(box);
     } else if (false) {
+    } else if (state.toolsTab === 'perapp') {
+      renderPerApp(box);
     } else if (state.toolsTab === 'tunstack') {
       renderTunStackType(box);
     } else if (state.toolsTab === 'theme') {
