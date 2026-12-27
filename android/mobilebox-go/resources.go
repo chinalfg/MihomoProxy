@@ -1039,7 +1039,8 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Override *GlobalOverride `json:"override"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
+		// 完整配置可能超过 2MB（自配设为完整配置），上限与订阅导入一致 8MB
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
 			return
 		}

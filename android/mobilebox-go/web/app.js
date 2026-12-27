@@ -96,6 +96,8 @@
     proxies: null,
     latency: {},
     profiles: null,
+    overrideData: null, // GET /api/override：{override, builtins, scripts}
+    overrideBusy: false,
     toolsTab: 'rules',
     perApp: null, // { mode, selected:Set, apps, query, showSystem, dirty, icons:{} }
     homeConnsOpen: localStorage.getItem('mihomo-home-conns-open') !== '0',
@@ -1916,6 +1918,132 @@
     }
   }
 
+
+  // 配置方式：全局覆写（免流/不免流/自定义完整配置、JS/YAML 覆写）
+  // 与「不使用覆写」（当前订阅/自配原文生效）二选一，Web 版入口。
+  // 后端 composeConfig：kind=full 时完整配置生效、只合并当前订阅节点；
+  // 无覆写时当前配置原文生效；js/yaml 叠加在当前配置上。
+  function currentOverride() {
+    const ov = state.overrideData && state.overrideData.override;
+    return (ov && ov.enabled && String(ov.content || '').trim()) ? ov : null;
+  }
+
+  function overrideKindLabel(kind) {
+    return kind === 'full' ? '完整配置' : (kind === 'yaml' ? 'YAML 覆写' : 'JS 覆写');
+  }
+
+  async function loadOverride() {
+    try { state.overrideData = await api('/api/override'); } catch (e) { /* 读不到不挡订阅列表 */ }
+  }
+
+  async function setOverride(override, msg) {
+    if (state.overrideBusy) return;
+    state.overrideBusy = true;
+    renderProfiles();
+    try {
+      const res = await api('/api/override', { method: 'PUT', timeoutMs: 60000, body: JSON.stringify({ override: override }) });
+      await loadOverride();
+      const warn = res && res.warnings && res.warnings.length ? '（' + res.warnings[0] + '）' : '';
+      toast(msg + warn);
+      await loadProfiles();
+      await refreshOverview();
+    } catch (e) {
+      toast(e.message);
+      renderProfiles();
+    } finally {
+      state.overrideBusy = false;
+      renderProfiles();
+    }
+  }
+
+  function selectBuiltinOverride(name) {
+    const builtins = (state.overrideData && state.overrideData.builtins) || [];
+    const b = builtins.find((x) => x.name === name);
+    if (!b) { toast('找不到内置配置「' + name + '」，下拉刷新后重试'); return; }
+    // 当前就是该内置的改过版本时，点选不覆盖改动（编辑在「编辑覆写」里）
+    const cur = currentOverride();
+    if (cur && cur.name === name && cur.kind === 'full') { toast('已在用「' + name + '」配置'); return; }
+    setOverride({ name: b.name, enabled: true, kind: b.kind || 'full', content: b.content }, '已启用「' + name + '」配置');
+  }
+
+  function overrideCardHtml() {
+    const ov = currentOverride();
+    const busy = state.overrideBusy ? ' disabled' : '';
+    const sel = (name) => (ov && ov.name === name && ov.kind === 'full') ? ' active' : '';
+    let note;
+    if (!ov) {
+      note = '不使用覆写：当前订阅 / 自己上传的配置原文生效，规则、分组、DNS 都按配置走。';
+    } else if (ov.kind === 'full') {
+      note = '完整配置「' + ov.name + '」生效：规则、分组、DNS 按它走，当前订阅只合并节点进来（同名不覆盖）。想让自己配置原文生效，点「不使用覆写」。';
+    } else {
+      note = overrideKindLabel(ov.kind) + '「' + ov.name + '」叠加在当前配置上，其余部分按当前配置生效。';
+    }
+    return '<section class="bb-card bb-override-card">' +
+      '<div class="bb-profile-head"><span class="bb-profile-main">' +
+        '<span class="bb-profile-name">配置方式</span>' +
+        '<span class="bb-profile-sub">' + (ov ? '当前：' + esc(ov.name) + ' · ' + overrideKindLabel(ov.kind) : '当前：不使用覆写') + '</span>' +
+      '</span><button class="bb-text-btn" id="editOverrideBtn"' + busy + '>编辑覆写</button></div>' +
+      '<div class="segmented pill-seg bb-override-seg">' +
+        '<button data-override-sel="免流" class="' + sel('免流').trim() + '"' + busy + '>免流</button>' +
+        '<button data-override-sel="不免流" class="' + sel('不免流').trim() + '"' + busy + '>不免流</button>' +
+        '<button data-override-sel="none" class="' + (!ov ? 'active' : '') + '"' + busy + '>不使用覆写</button>' +
+      '</div>' +
+      '<div class="bb-quota-sub bb-override-note">' + esc(note) + '</div>' +
+    '</section>';
+  }
+
+  function openOverrideEditor() {
+    const data = state.overrideData || {};
+    const ov = data.override || null;
+    const builtins = data.builtins || [];
+    const scripts = data.scripts || [];
+    const kindOpts = [['full', '完整配置 · 直接启动'], ['yaml', 'YAML 片段'], ['js', 'JS 脚本']];
+    openModal('配置覆写',
+      '<div class="bb-note" style="padding:0 2px 8px">完整配置：它本身生效，当前订阅只合并节点；YAML/JS：叠加在当前配置上。清空内容保存 = 不使用覆写。</div>' +
+      (builtins.length ? '<div class="bb-opt-sec">内置配置（点击填入）</div><div class="bb-btn-row" style="margin:0 0 10px">' +
+        builtins.map((b, i) => '<button class="bb-pill-btn sm" data-ov-builtin="' + i + '">' + esc(b.name) + '</button>').join('') + '</div>' : '') +
+      (scripts.length ? '<div class="bb-opt-sec">已有覆写脚本（点击填入）</div><div class="bb-btn-row" style="margin:0 0 10px">' +
+        scripts.map((b, i) => '<button class="bb-pill-btn sm" data-ov-script="' + i + '">' + esc(b.name || '未命名') + '</button>').join('') + '</div>' : '') +
+      '<div class="field"><label class="field-label">名称</label>' +
+      '<input class="input" id="ovName" value="' + esc(ov ? ov.name || '' : '') + '" placeholder="例如：我的配置"></div>' +
+      '<div class="field"><label class="field-label">类型</label>' +
+      '<div class="segmented pill-seg" id="ovKindSeg">' +
+        kindOpts.map((k) => '<button data-ov-kind="' + k[0] + '" class="' + ((ov ? ov.kind : 'full') === k[0] ? 'active' : '') + '">' + k[1] + '</button>').join('') +
+      '</div></div>' +
+      '<div class="field"><label class="field-label">内容</label>' +
+      '<textarea class="textarea" id="ovContent" spellcheck="false" style="min-height:220px" placeholder="粘贴完整 YAML 配置，或 JS main(config) 脚本"></textarea></div>' +
+      '<div class="modal-actions">' +
+        '<button class="btn" id="ovClear">取消启用</button>' +
+        '<button class="btn primary" id="ovSave">保存并启用</button>' +
+      '</div>');
+    const nameEl = el('ovName'), contentEl = el('ovContent');
+    contentEl.value = ov ? ov.content || '' : '';
+    let kind = ov ? ov.kind : 'full';
+    const setKind = (k) => {
+      kind = k;
+      $$('#ovKindSeg [data-ov-kind]').forEach((b) => b.classList.toggle('active', b.dataset.ovKind === k));
+    };
+    $$('#ovKindSeg [data-ov-kind]').forEach((b) => b.addEventListener('click', () => setKind(b.dataset.ovKind)));
+    $$('[data-ov-builtin]').forEach((b) => b.addEventListener('click', () => {
+      const item = builtins[Number(b.dataset.ovBuiltin)];
+      if (!item) return;
+      nameEl.value = item.name || ''; contentEl.value = item.content || ''; setKind(item.kind || 'full');
+    }));
+    $$('[data-ov-script]').forEach((b) => b.addEventListener('click', () => {
+      const item = scripts[Number(b.dataset.ovScript)];
+      if (!item) return;
+      nameEl.value = item.name || ''; contentEl.value = item.content || ''; setKind('js');
+    }));
+    el('ovClear').addEventListener('click', async () => { closeModal(); await setOverride(null, '已取消覆写，当前配置原文生效'); });
+    el('ovSave').addEventListener('click', async () => {
+      const content = contentEl.value || '';
+      if (!content.trim()) { closeModal(); await setOverride(null, '未选覆写，当前配置原文生效'); return; }
+      const name = (nameEl.value || '').trim() || '未命名';
+      closeModal();
+      await setOverride({ name: name, enabled: true, kind: kind, content: content }, '已保存并启用「' + name + '」');
+    });
+  }
+
   function renderProfiles() {
     if (state.tab !== 'profiles') return;
     const view = el('view');
@@ -1932,7 +2060,7 @@
         '<span class="bb-sub-hint">自动识别订阅链接或 YAML 内容</span>' +
         '<span class="bb-flex"></span>' +
         '<button class="bb-text-btn" id="uploadConfigBtn">⬆ 上传配置</button>' +
-      '</div>';
+      '</div>' + overrideCardHtml();
     if (!items.length) {
       html += '<div class="bb-card bb-empty-card"><div class="empty">还没有订阅，点右上角 + 从链接导入，或从剪贴板导入。</div></div>';
     }
@@ -1949,6 +2077,7 @@
             '<span class="bb-profile-name">' + esc(p.name) + '</span>' +
             (sub ? '<span class="bb-profile-sub">' + esc(sub) + '</span>' : '') +
           '</span>' +
+          ((currentOverride() && currentOverride().kind === 'full' && currentOverride().source === 'profile:' + p.name) ? '<em class="bb-tag">完整配置</em>' : '') +
           (p.active ? '<em class="bb-tag">使用中</em>' : '') +
         '</div>';
       if (qTotal > 0) {
@@ -1975,6 +2104,7 @@
         '</div>' +
         '<div class="bb-btn-row bb-profile-actions bb-profile-actions2">' +
         '<button class="bb-text-btn" data-profile-act="extend" data-index="' + i + '">覆写 / 脚本</button>' +
+        '<button class="bb-text-btn" data-profile-act="as-full" data-index="' + i + '">设为完整配置</button>' +
         '<button class="bb-text-btn" data-profile-act="edit" data-index="' + i + '">编辑 YAML</button>' +
         (p.active ? '' : '<button class="bb-text-btn danger" data-profile-act="delete" data-index="' + i + '">删除</button>') +
         '</div></section>';
@@ -1985,11 +2115,21 @@
     if (clipBtn) clipBtn.addEventListener('click', importProfileFromClipboard);
     const uploadBtn = el('uploadConfigBtn');
     if (uploadBtn) uploadBtn.addEventListener('click', pickProfileFile);
+    $$('[data-override-sel]').forEach((btn) => btn.addEventListener('click', () => {
+      const v = btn.dataset.overrideSel;
+      if (v === 'none') {
+        if (!currentOverride()) { toast('已是不使用覆写'); return; }
+        setOverride(null, '已取消覆写，当前配置原文生效');
+      } else selectBuiltinOverride(v);
+    }));
+    const editOvBtn = el('editOverrideBtn');
+    if (editOvBtn) editOvBtn.addEventListener('click', async () => { await loadOverride(); openOverrideEditor(); });
   }
 
   async function loadProfiles() {
     try {
       state.profiles = await api('/api/profiles');
+      await loadOverride();
       // 配额兜底（provider）与刷新/手动设置走 /api/quota，读不到不打扰列表。
       try { state.quota = await api('/api/quota'); } catch (e2) { /* ignore */ }
       renderProfiles();
@@ -2552,6 +2692,12 @@
         openQuotaModal();
       } else if (act === 'edit') {
         openEditModal(p.name);
+      } else if (act === 'as-full') {
+        if (!confirm('把「' + p.name + '」设为完整配置？\n它的规则、分组、DNS 生效，当前订阅只合并节点进来。\n这是当前内容的快照：之后改这份配置或更新订阅，要再点一次同步。')) return;
+        const raw = await api('/api/profiles/' + encodeURIComponent(p.name) + '/raw');
+        if (!raw || !String(raw.content || '').trim()) { toast('这份配置是空的'); return; }
+        await setOverride({ name: p.name, enabled: true, kind: 'full', content: raw.content, source: 'profile:' + p.name },
+          '已把「' + p.name + '」设为完整配置');
       } else if (act === 'extend') {
         openExtend(p.name);
       } else if (act === 'delete') {
