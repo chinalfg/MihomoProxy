@@ -657,7 +657,7 @@ body:has(.bb-dash) .page-head{margin-bottom:6px}
 .bb-dash{height:calc(100dvh - 196px);min-height:500px;gap:8px}
 .bb-dash .ag-hero{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;padding:0}
 .bb-dash .ag-globe-wrap{flex:1;min-height:170px;width:min(340px,88vw);height:auto}
-.bb-dash #agGlobe,.bb-dash #agGlw{width:100%;height:100%}
+.bb-dash #agGlobe,.bb-dash #agGlw{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:min(340px,88vw);height:auto;aspect-ratio:660/560}
 .bb-dash .ag-netcheck{margin-top:6px;padding:7px 18px}
 .bb-dash .ag-dual{margin-top:6px}
 .bb-dash .ag-takeover{padding:10px 16px}

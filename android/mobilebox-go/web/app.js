@@ -943,6 +943,20 @@
     const frame = (now) => {
     const cv = el('agGlobe');
     if (!cv) { globeLoop = false; return; }
+    // 一屏布局下地球区高度弹性变化：canvas 必须等比缩放居中，
+    // 不能 width/height 都拉满，否则地球被纵向拉成椭圆。
+    const wrap = cv.parentElement;
+    if (wrap && wrap.clientWidth && wrap.clientHeight) {
+      const scale = Math.min(wrap.clientWidth / 660, wrap.clientHeight / 560, 340 / 660);
+      const dw = Math.round(660 * scale), dh = Math.round(560 * scale);
+      const key = dw + 'x' + dh;
+      if (wrap.dataset.globeSize !== key) {
+        wrap.dataset.globeSize = key;
+        [cv, el('agGlw')].forEach((c) => { if (c) { c.style.width = dw + 'px'; c.style.height = dh + 'px'; } });
+        const pw = el('agPower');
+        if (pw) pw.style.bottom = Math.max(2, Math.round((wrap.clientHeight - dh) / 2) + 2) + 'px';
+      }
+    }
     // 地球不自转：只靠手指拖动改变 globeRot/globeTilt（bindGlobeDrag）。
     if (!cv || !cv.getContext) return;
     initGlobeGL();
