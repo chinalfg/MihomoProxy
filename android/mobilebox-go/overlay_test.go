@@ -56,6 +56,41 @@ func TestRenderOverlayEmpty(t *testing.T) {
 	}
 }
 
+func TestRenderOverlayLiteralNewline(t *testing.T) {
+	cfg := defaultOverlay()
+	cfg.Template = `卡名\n剩: g1\n耗: c`
+	text, _ := renderOverlayText(cfg, unicomStore{Current: &unicomUsage{GeneralUsed: 500, GeneralTotal: 1024}}, telecomStore{})
+	if strings.Contains(text, `\n`) {
+		t.Errorf("literal \\n must become newline: %q", text)
+	}
+	if strings.Count(text, "\n") != 2 {
+		t.Errorf("expected 2 newlines: %q", text)
+	}
+}
+
+func TestOverlayDue(t *testing.T) {
+	now := int64(100000)
+	cases := []struct {
+		name               string
+		queriedAt, lastTry int64
+		intervalMin        int
+		force, want        bool
+	}{
+		{"force always", now, now, 5, true, true},
+		{"never queried", 0, 0, 5, false, true},
+		{"fresh data", now - 60, now - 60, 5, false, false},
+		{"stale data", now - 301, now - 301, 5, false, true},
+		{"failed 15s ago throttled", 0, now - 15, 5, false, false},
+		{"failed 61s ago retry", 0, now - 61, 5, false, true},
+		{"stale but just tried", now - 3600, now - 10, 5, false, false},
+	}
+	for _, c := range cases {
+		if got := overlayDue(now, c.queriedAt, c.lastTry, c.intervalMin, c.force); got != c.want {
+			t.Errorf("%s: overlayDue=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestDefaultOverlay(t *testing.T) {
 	cfg := defaultOverlay()
 	if cfg.FontSize <= 0 || cfg.IntervalMin <= 0 || cfg.BgColor == "" || cfg.FgColor == "" {

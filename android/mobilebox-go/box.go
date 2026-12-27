@@ -59,27 +59,31 @@ type logEntry struct {
 }
 
 type appState struct {
-	mu           sync.Mutex
-	initialized  bool
-	dataDir      string
-	configDir    string
-	profilesDir  string
-	activePath   string
-	statePath    string
-	indexPath    string
-	coresDir     string
-	coreIndex    string
-	cores        []coreEntry
-	presetMu     sync.Mutex
-	unicomMu     sync.Mutex
-	overlayMu    sync.Mutex
-	webFS        fs.FS
-	meta         map[string]map[string]any
-	profileState map[string]any
-	cb           Callbacks
-	server       *http.Server
-	port         int
-	secret       string
+	mu          sync.Mutex
+	initialized bool
+	dataDir     string
+	configDir   string
+	profilesDir string
+	activePath  string
+	statePath   string
+	indexPath   string
+	coresDir    string
+	coreIndex   string
+	cores       []coreEntry
+	presetMu    sync.Mutex
+	unicomMu    sync.Mutex
+	overlayMu   sync.Mutex
+	// 悬浮窗上次尝试查询运营商的时间（unix 秒，overlayMu 保护）：
+	// 查询失败时 QueriedAt 不更新，靠它节流，避免 15 秒轮询反复打运营商。
+	overlayTryUnicom  int64
+	overlayTryTelecom int64
+	webFS             fs.FS
+	meta              map[string]map[string]any
+	profileState      map[string]any
+	cb                Callbacks
+	server            *http.Server
+	port              int
+	secret            string
 
 	coreMu         sync.Mutex
 	running        bool

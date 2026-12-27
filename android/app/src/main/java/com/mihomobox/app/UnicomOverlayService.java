@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -35,6 +36,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import mobilebox.Mobilebox;
 
@@ -57,6 +59,7 @@ public class UnicomOverlayService extends Service {
     private TextView textView;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean firstRefresh = true;
+    private final AtomicBoolean refreshing = new AtomicBoolean(false);
 
     private int bgColor = Color.parseColor("#0B1B3A");
     private int fgColor = Color.parseColor("#35D07F");
@@ -135,8 +138,10 @@ public class UnicomOverlayService extends Service {
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "startForeground failed", t);
         }
-        if (root == null) {
-            createOverlay();
+        if (root == null && !createOverlay()) {
+            log("warning", "悬浮窗窗口创建失败");
+            stopSelf();
+            return START_NOT_STICKY;
         }
         running = true;
         firstRefresh = true;
@@ -146,7 +151,7 @@ public class UnicomOverlayService extends Service {
         return START_STICKY;
     }
 
-    private void createOverlay() {
+    private boolean createOverlay() {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         textView = new TextView(this);
@@ -156,6 +161,8 @@ public class UnicomOverlayService extends Service {
         applyStyle();
 
         int width = getResources().getDisplayMetrics().widthPixels;
+        int height = getResources().getDisplayMetrics().heightPixels;
+        SharedPreferences pos = getSharedPreferences("overlay_pos", MODE_PRIVATE);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -164,15 +171,40 @@ public class UnicomOverlayService extends Service {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        params.x = Math.max(0, width - dp(76));
-        params.y = dp(150);
+        // 恢复上次拖到的位置；没存过放右上。旧版固定 width-76dp，
+        // 文字比 76dp 宽时右边一截直接出屏。
+        params.x = pos.getInt("x", Math.max(0, width - dp(120)));
+        params.y = pos.getInt("y", dp(150));
         try {
             windowManager.addView(root, params);
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "addView failed", t);
-            return;
+            root = null;
+            textView = null;
+            return false;
         }
         attachTouch(params);
+        // 量出真实宽高后夹回屏幕内（恢复的位置可能已出屏，如转屏/换字体大小）
+        root.post(() -> clampToScreen(params, width, height));
+        return true;
+    }
+
+    private void clampToScreen(WindowManager.LayoutParams params, int width, int height) {
+        if (root == null) {
+            return;
+        }
+        int maxX = Math.max(0, width - root.getWidth());
+        int maxY = Math.max(0, height - root.getHeight());
+        int nx = Math.min(Math.max(0, params.x), maxX);
+        int ny = Math.min(Math.max(0, params.y), maxY);
+        if (nx != params.x || ny != params.y) {
+            params.x = nx;
+            params.y = ny;
+            try {
+                windowManager.updateViewLayout(root, params);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void attachTouch(final WindowManager.LayoutParams params) {
@@ -192,8 +224,12 @@ public class UnicomOverlayService extends Service {
                     case MotionEvent.ACTION_MOVE:
                         int dx = (int) event.getRawX() - down[0];
                         int dy = (int) event.getRawY() - down[1];
-                        params.x = start[0] + dx;
-                        params.y = start[1] + dy;
+                        int w = getResources().getDisplayMetrics().widthPixels;
+                        int h = getResources().getDisplayMetrics().heightPixels;
+                        params.x = Math.min(Math.max(0, start[0] + dx),
+                                Math.max(0, w - root.getWidth()));
+                        params.y = Math.min(Math.max(0, start[1] + dy),
+                                Math.max(0, h - root.getHeight()));
                         try {
                             windowManager.updateViewLayout(root, params);
                         } catch (Throwable ignored) {
@@ -204,6 +240,9 @@ public class UnicomOverlayService extends Service {
                         int uy = (int) event.getRawY() - down[1];
                         if (Math.abs(ux) < touchSlop && Math.abs(uy) < touchSlop) {
                             openMain();
+                        } else {
+                            getSharedPreferences("overlay_pos", MODE_PRIVATE)
+                                    .edit().putInt("x", params.x).putInt("y", params.y).apply();
                         }
                         return true;
                     default:
@@ -238,11 +277,19 @@ public class UnicomOverlayService extends Service {
     }
 
     private void refresh(boolean force) {
+        if (!refreshing.compareAndSet(false, true)) {
+            return;
+        }
         new Thread(() -> {
             try {
                 long port = Mobilebox.port();
                 JSONObject out = postQuery(port, force);
                 if (out == null) {
+                    handler.post(() -> {
+                        if (textView != null && "查询中…".equals(textView.getText().toString())) {
+                            textView.setText("查询失败，稍后重试");
+                        }
+                    });
                     return;
                 }
                 final String text = out.optString("text", "暂无数据");
@@ -269,6 +316,8 @@ public class UnicomOverlayService extends Service {
                 });
             } catch (Throwable t) {
                 Log.w(MihomoBoxApp.TAG, "overlay refresh failed: " + t.getMessage());
+            } finally {
+                refreshing.set(false);
             }
         }).start();
     }

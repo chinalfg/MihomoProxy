@@ -148,7 +148,9 @@ func renderOverlayText(cfg overlayConfig, st unicomStore, tc telecomStore) (stri
 		vals["df"], vals["df2"] = overlayFmt(fu), overlayFmt(ft)
 		vals["dm"] = strings.TrimSpace(tc.Balance)
 	}
-	text := cfg.Template
+	// 模板里手写的字面 \n（Web 版说明就是这么教的）也要换行，
+	// 否则悬浮窗会把 \n 原样显示在一行里。
+	text := strings.ReplaceAll(cfg.Template, `\n`, "\n")
 	keys := make([]string, 0, len(vals))
 	for k := range vals {
 		keys = append(keys, k)
@@ -258,9 +260,24 @@ func (s *appState) handleOverlayToggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.overlayPayload(cfg, st))
 }
 
+// overlayDue 判断某运营商是否该重新查询：force（悬浮窗刚启动）必查；
+// 否则数据超过 intervalMin 分钟才查，且距上次尝试至少 60 秒——
+// 查询失败时 QueriedAt 不更新，没有这道节流，15 秒轮询会反复打运营商。
+func overlayDue(now, queriedAt, lastTry int64, intervalMin int, force bool) bool {
+	if force {
+		return true
+	}
+	if queriedAt != 0 && now-queriedAt < int64(intervalMin)*60 {
+		return false
+	}
+	return now-lastTry >= 60
+}
+
 // handleOverlayQuery is called by the Android overlay service on its timer. It
-// re-queries the operator only when forced or after the configured interval,
-// then returns the rendered text plus style.
+// re-queries each operator only when forced or after the configured interval
+// (per-carrier, throttled on failure), then returns the rendered text plus
+// style. A failed operator query is not fatal: the last known data is still
+// returned so the floating window never sticks on 查询中….
 func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, 405, "Method Not Allowed")
@@ -271,32 +288,40 @@ func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
+	now := time.Now().Unix()
 	s.overlayMu.Lock()
 	cfg := s.loadOverlay()
+	tryUnicom, tryTelecom := s.overlayTryUnicom, s.overlayTryTelecom
 	s.overlayMu.Unlock()
 
 	s.unicomMu.Lock()
 	defer s.unicomMu.Unlock()
 	st := s.loadUnicom()
 
-	due := body.Force || st.QueriedAt == 0 || time.Now().Unix()-st.QueriedAt >= int64(cfg.IntervalMin)*60
-	if due && (st.Cookie != "" || (st.AppID != "" && st.Token != "")) {
+	// 联通、电信各按自己的 QueriedAt 判断到期：以前只看联通，
+	// 联通没查过时 due 恒真，电信会被 15 秒轮询反复查询。
+	if overlayDue(now, st.QueriedAt, tryUnicom, cfg.IntervalMin, body.Force) &&
+		(st.Cookie != "" || (st.AppID != "" && st.Token != "")) {
+		s.overlayMu.Lock()
+		s.overlayTryUnicom = now
+		s.overlayMu.Unlock()
 		if err := s.unicomDoQuery(&st); err != nil {
+			// 不再 502：记下错误，照常返回上次数据，
+			// 否则悬浮窗永远停在「查询中…」，电信也不查了。
 			st.LastError = err.Error()
-			s.saveUnicom(st)
-			writeErr(w, 502, err.Error())
-			return
 		}
 		s.saveUnicom(st)
 	}
-	if due {
-		tc := s.loadTelecom()
-		if tc.Phone != "" && (tc.Token != "" || tc.Password != "") {
-			if err := telecomDoQuery(&tc); err != nil {
-				tc.LastError = err.Error()
-			}
-			s.saveTelecom(tc)
+	tc := s.loadTelecom()
+	if overlayDue(now, tc.QueriedAt, tryTelecom, cfg.IntervalMin, body.Force) &&
+		tc.Phone != "" && (tc.Token != "" || tc.Password != "") {
+		s.overlayMu.Lock()
+		s.overlayTryTelecom = now
+		s.overlayMu.Unlock()
+		if err := telecomDoQuery(&tc); err != nil {
+			tc.LastError = err.Error()
 		}
+		s.saveTelecom(tc)
 	}
 	writeJSON(w, 200, s.overlayPayload(cfg, st))
 }
