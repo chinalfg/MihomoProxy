@@ -878,6 +878,21 @@ func (s *appState) listProfiles() map[string]any {
 			if v, ok := info["updated_at"].(string); ok {
 				item["updated_at"] = v
 			}
+			// 配额随订阅条目一起下发（导入时已存 subscription-userinfo），
+			// 前端直接显示在该条订阅里，不再单独成卡。手动配额优先。
+			if manual, _ := info["manual_quota"].(map[string]any); manual != nil &&
+				int64Or(manual["total"], 0) > 0 {
+				item["quota_used"] = int64Or(manual["used"], 0)
+				item["quota_total"] = int64Or(manual["total"], 0)
+				item["quota_expire"] = int64Or(manual["expire"], 0)
+				item["quota_from"] = "manual"
+			} else if sub, _ := info["subscription"].(map[string]any); sub != nil &&
+				int64Or(sub["total"], 0) > 0 {
+				item["quota_used"] = int64Or(sub["upload"], 0) + int64Or(sub["download"], 0)
+				item["quota_total"] = int64Or(sub["total"], 0)
+				item["quota_expire"] = int64Or(sub["expire"], 0)
+				item["quota_from"] = "subscription"
+			}
 		}
 		items = append(items, item)
 	}

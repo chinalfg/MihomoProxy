@@ -110,7 +110,6 @@ val GlassBorder: Color
     }
 val SoftColor: Color get() = LiveTheme.palette.primarySoft
 val BorderColor: Color get() = LiveTheme.palette.border
-const val LOGO_B64 = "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"
 val PageBg: Color
     get() = LiveTheme.palette.let {
         // 有背景图时页面根背景半透明，让根部背景图透出来
@@ -473,9 +472,15 @@ fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui
 
 /** 灰色框分段行：左标签 + 右等宽胶囊按钮（选中白色高亮+主题色字，无蓝色）。 */
 @Composable
-private fun SegRow(label: String, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+private fun SegRow(
+    label: String,
+    // 标签宽默认 64dp（运行模式/接管方式四字）；配置只有两字，
+    // 传窄宽贴近胶囊，免得标签后面留一大块白
+    labelWidth: androidx.compose.ui.unit.Dp = 64.dp,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 15.sp, color = TextMain, maxLines = 1, modifier = Modifier.width(64.dp))
+        Text(label, fontSize = 15.sp, color = TextMain, maxLines = 1, modifier = Modifier.width(labelWidth))
         Spacer(Modifier.width(10.dp))
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
@@ -487,43 +492,64 @@ private fun SegBtn(
     selected: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    // statusPill=true 时用顶部「运行中/已停止」绿色胶囊样式：
+    // 选中绿底白字，未选中灰底灰字，无描边、无前置圆点
+    statusPill: Boolean = false,
+    // compact=true 时再缩到「运行中」小胶囊大小（配置行）；运行模式/接管方式只换样式、保持大胶囊
+    compact: Boolean = statusPill,
     onEdit: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val dark = LiveTheme.palette.dark
     Row(
         modifier
-            .height(38.dp)
+            .height(if (compact) 20.dp else 38.dp)
             .clip(RoundedCornerShape(50))
             .background(
                 when {
+                    statusPill && selected -> Color(0xFF16A34A)
+                    statusPill -> SoftColor
                     selected -> LiveTheme.palette.card.copy(alpha = 0.9f)
                     dark -> Color.White.copy(alpha = 0.08f)
                     else -> Color.White.copy(alpha = 0.35f)
                 },
             )
-            .border(1.dp, if (selected) GlassBorder else GlassBorder.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .then(
+                if (statusPill) Modifier
+                else Modifier.border(1.dp, if (selected) GlassBorder else GlassBorder.copy(alpha = 0.6f), RoundedCornerShape(50))
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = if (compact) 8.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         Text(
-            label, fontSize = 15.sp, maxLines = 1,
-            color = if (selected) TealDark else TextMain,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            label,
+            fontSize = if (compact) 11.sp else 15.sp, maxLines = 1,
+            color = when {
+                statusPill && selected -> Color.White
+                statusPill -> TextSub
+                selected -> TealDark
+                else -> TextMain
+            },
+            fontWeight = if (selected || statusPill) FontWeight.Bold else FontWeight.Normal,
         )
         if (onEdit != null) {
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(if (compact) 3.dp else 4.dp))
             Box(
-                Modifier.size(24.dp).clip(CircleShape)
+                Modifier.size(if (compact) 16.dp else 24.dp).clip(CircleShape)
                     .clickable(enabled = enabled, onClick = onEdit),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Filled.Edit, contentDescription = "编辑配置",
-                    tint = if (selected) TealDark else TextSub,
-                    modifier = Modifier.size(13.dp),
+                    tint = when {
+                        statusPill && selected -> Color.White
+                        statusPill -> TextSub
+                        selected -> TealDark
+                        else -> TextSub
+                    },
+                    modifier = Modifier.size(if (compact) 11.dp else 13.dp),
                 )
             }
         }
@@ -671,42 +697,50 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 头像：旧版 web APP_LOGO 同一张图，base64 内嵌
-            val logo = remember {
-                try {
-                    // 头像 base64 内嵌（推送通道不支持二进制文件，不能放 assets）
-                    val bytes = android.util.Base64.decode(LOGO_B64, android.util.Base64.DEFAULT)
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                } catch (e: Exception) {
-                    null
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                    Spacer(Modifier.width(8.dp))
+                    // 原 PRE 位置改状态胶囊：运行中绿底、已停止灰底，点按启停
+                    // （与花瓣开关共用 togglePower，busy 时禁用）
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (state.running) Color(0xFF16A34A) else SoftColor)
+                            .clickable(enabled = !busy) { togglePower() }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            if (state.running) "运行中" else "已停止",
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            color = if (state.running) Color.White else TextSub,
+                            maxLines = 1,
+                        )
+                    }
                 }
-            }
-            if (logo != null) {
-                Image(
-                    bitmap = logo,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-                Spacer(Modifier.width(10.dp))
-            }
-            Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(SoftColor)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text("PRE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealDark)
-            }
-            Spacer(Modifier.weight(1f))
-            if (state.running) {
-                val mem = state.overview?.optLong("mem_mib", 0) ?: 0
-                val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
-                Text("内存 $mem MB · CPU ${cpu.toInt()}%", fontSize = 12.sp, color = TextSub, maxLines = 1)
+                // 内核行只在开启后显示：Mihomo Proxy 标题下面
+                // 「内核运行状态 · 内核名/版本」全名不截断，同 mihomo_box 主页副标题；
+                // 不开启不显示
+                if (state.running) {
+                    val coreName = state.coreName
+                    val versionLabel = state.version.trim().let { v ->
+                        when {
+                            v.isBlank() -> ""
+                            v.startsWith(coreName, ignoreCase = true) &&
+                                v.length > coreName.length &&
+                                v[coreName.length] == ' ' ->
+                                v.drop(coreName.length).trim()
+                            v.startsWith("dance-rs ", ignoreCase = true) ->
+                                v.drop("dance-rs ".length).trim()
+                            else -> v
+                        }
+                    }
+                    val coreLabel = coreName + if (versionLabel.isNotBlank()) " $versionLabel" else ""
+                    Text(
+                        "内核运行状态 · $coreLabel",
+                        color = TextSub, fontSize = 12.sp, softWrap = true,
+                    )
+                }
             }
         }
 
@@ -747,11 +781,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
         val currentOv = overrideData?.optJSONObject("override")
-        // 状态卡：状态胶囊 + 配置(免流/不免流) +
-        // 运行时长/组织 + 右侧花瓣电源开关，透明毛玻璃底（同其他卡）
-        val egressInfo = egress?.optJSONObject(if (state.running) "proxied" else "direct")
-        val exitOrg = egressInfo?.optString("org", "")?.ifBlank { "—" } ?: "—"
-        Column(
+        // 状态卡：左列三行（配置/运行时长/内存CPU）与右侧花瓣电源开关
+        // 同高 92dp、上下撑满分布，不留空缝；透明毛玻璃底（同其他卡）
+        Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
@@ -759,95 +791,70 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 .background(CardColor)
                 .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
                 .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 状态行与配置行同款：左标签 + 右等宽胶囊，选中白色高亮；
-            // 点另一态即启停（与花瓣开关共用 togglePower），点当前态无动作
-            SegRow("状态") {
-                SegBtn(
-                    "运行中",
-                    selected = state.running,
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy,
-                ) { if (!state.running) togglePower() }
-                SegBtn(
-                    "已停止",
-                    selected = !state.running,
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy,
-                ) { if (state.running) togglePower() }
-            }
-            Spacer(Modifier.height(10.dp))
-            SegRow("配置") {
-                // 免流在上、不免流在下；胶囊与「运行中」同宽同高（右半留空对齐）
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (label in listOf("免流", "不免流")) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SegBtn(
-                                label,
-                                selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
-                                modifier = Modifier.weight(1f),
-                                enabled = !overrideBusy,
-                                onEdit = {
-                                    AppScope.launch {
-                                        try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
-                                        editOverrideLabel = label
-                                    }
-                                },
-                            ) { selectBuiltin(label) }
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
+            Column(
+                Modifier.weight(1f).height(92.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+            // 状态已移到顶部标题旁（原 PRE 胶囊），卡里只留配置行
+            SegRow("配置", labelWidth = 34.dp) {
+                // 免流、不免流同一行，不免流在免流后面；
+                // 标签收窄贴近胶囊，两胶囊固定 80dp 等宽、不再撑满
+                // （撑满太长），高度仍是运行中胶囊的 20dp
+                for (label in listOf("免流", "不免流")) {
+                    SegBtn(
+                        label,
+                        modifier = Modifier.width(80.dp),
+                        selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
+                        enabled = !overrideBusy,
+                        statusPill = true,
+                        onEdit = {
+                            AppScope.launch {
+                                try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
+                                editOverrideLabel = label
+                            }
+                        },
+                    ) { selectBuiltin(label) }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Row {
-                        Column {
-                            Text("运行时长", fontSize = 13.sp, color = TextSub, maxLines = 1)
-                            Spacer(Modifier.height(3.dp))
+                    // 运行时长：标签用顶部「运行中」那种胶囊
+                    // （运行绿底白字、停止灰底灰字，同大小），后面时间加粗
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (state.running) Color(0xFF16A34A) else SoftColor)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
                             Text(
-                                fmtUptime(uptimeSec),
-                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                                color = TextMain, maxLines = 1,
+                                "运行时长",
+                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                color = if (state.running) Color.White else TextSub,
+                                maxLines = 1,
                             )
                         }
-                        Spacer(Modifier.width(28.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("组织", fontSize = 13.sp, color = TextSub, maxLines = 1)
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                exitOrg,
-                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                                color = TextMain, maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            fmtUptime(uptimeSec),
+                            color = TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1,
+                        )
                     }
-                    // 内核名/版本保留在状态卡（原卡顶右侧，状态行改胶囊后移到此处）
-                    val coreName = state.coreName
-                    val versionLabel = state.version.trim().let { v ->
-                        when {
-                            v.isBlank() -> ""
-                            v.startsWith(coreName, ignoreCase = true) &&
-                                v.length > coreName.length &&
-                                v[coreName.length] == ' ' ->
-                                v.drop(coreName.length).trim()
-                            v.startsWith("dance-rs ", ignoreCase = true) ->
-                                v.drop("dance-rs ".length).trim()
-                            else -> v
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
+                    // 内核名/版本已移到顶部 Mihomo Proxy 标题下面，
+                    // 状态卡里只留内存/CPU；停止时占位显示 --，三行高度不变不留缝
+                    val mem = state.overview?.optLong("mem_mib", 0) ?: 0
+                    val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
                     Text(
-                        coreName + if (versionLabel.isNotBlank()) " $versionLabel" else "",
+                        if (state.running) "内存 $mem MB · CPU ${cpu.toInt()}%"
+                        else "内存 -- MB · CPU --%",
                         color = TextSub, fontSize = 12.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
         // 大电源开关：FlClash 仪表盘 Bloom 样式——停止是主题色圆，启动后
-        // 展开成 9 瓣花边（cookie9）+ 中间白圆盘，电源图标变主题色
+        // 展开成 9 瓣花边（cookie9）且外圈变绿（与运行中胶囊同色）+
+        // 中间白圆盘，电源图标变绿
         Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
             val bloom by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (state.running) 1f else 0f,
@@ -882,7 +889,13 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                     }
                     path.close()
-                    drawPath(path, color = Teal)
+                    // 开启后花瓣外圈变绿，随展开动画从主题色渐变过去
+                    drawPath(
+                        path,
+                        color = androidx.compose.ui.graphics.lerp(
+                            Teal, Color(0xFF16A34A), prog.coerceIn(0f, 1f),
+                        ),
+                    )
                     // 白圆盘延迟 40ms 展开
                     val disc = ((prog * 540f - 40f) / 500f).coerceIn(0f, 1f)
                     if (disc > 0f) {
@@ -900,7 +913,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     }
                     if (!busy) {
                         val glyph = androidx.compose.ui.graphics.lerp(
-                            Color.White, Teal, (disc / 0.6f).coerceIn(0f, 1f),
+                            Color.White, Color(0xFF16A34A), (disc / 0.6f).coerceIn(0f, 1f),
                         )
                         val gr = base * 0.26f / 2f + 4.dp.toPx()
                         val stroke = 3.5.dp.toPx()
@@ -933,8 +946,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 }
             }
         }
-
-            }
         }
 
         // 灰色框两行：运行模式 / 接管方式(TUN/eBPF/TProxy)；配置行已移到状态卡
@@ -994,7 +1005,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         ) {
             SegRow("运行模式") {
                 for (m in listOf("rule", "global", "direct")) {
-                    SegBtn(modeLabel(m), selected = state.mode == m, modifier = Modifier.weight(1f)) {
+                    SegBtn(modeLabel(m), selected = state.mode == m, modifier = Modifier.weight(1f), statusPill = true, compact = false) {
                         switchMode(m)
                     }
                 }
@@ -1005,6 +1016,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         label,
                         selected = choice == tunStack,
                         modifier = Modifier.weight(1f),
+                        statusPill = true,
+                        compact = false,
                     ) {
                         switchStack(choice)
                     }

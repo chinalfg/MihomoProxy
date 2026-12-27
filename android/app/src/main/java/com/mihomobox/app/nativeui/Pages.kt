@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -66,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,6 +79,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // ---------------------------------------------------------------- 代理页
 
@@ -684,6 +689,12 @@ private data class Profile(
     val active: Boolean,
     val sourceUrl: String,
     val updatedAt: String,
+    // 配额随条目下发（导入时存的 subscription-userinfo / 手动值），
+    // 直接显示在该条订阅里，不单独成框；total=0 表示没获取到。
+    val quotaUsed: Long = 0L,
+    val quotaTotal: Long = 0L,
+    val quotaExpire: Long = 0L,
+    val quotaFrom: String = "",
 )
 
 @Composable
@@ -696,6 +707,23 @@ fun ProfilesPage(state: AppState) {
     var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
     var busyName by remember { mutableStateOf<String?>(null) }
+    // 通用流量配额：条目自带（导入即存）直接显示在订阅里；/api/quota
+    // 只作当前启用配置的兜底（provider 配额）与刷新/手动设置。
+    var quota by remember { mutableStateOf<JSONObject?>(null) }
+    var quotaBusy by remember { mutableStateOf(false) }
+    var showQuotaManual by remember { mutableStateOf(false) }
+    var manualUsed by remember { mutableStateOf("") }
+    var manualTotal by remember { mutableStateOf("") }
+    var manualExpire by remember { mutableStateOf("") }
+
+    suspend fun loadQuota() {
+        try {
+            quota = Api.request("GET", "/api/quota")
+        } catch (e: Exception) {
+            // 配额读不到不打扰订阅列表，卡片显示未获取到
+            if (quota == null) quota = JSONObject()
+        }
+    }
 
     suspend fun load() {
         try {
@@ -711,6 +739,10 @@ fun ProfilesPage(state: AppState) {
                             active = p.optBoolean("active"),
                             sourceUrl = p.optString("source_url", ""),
                             updatedAt = p.optString("updated_at", ""),
+                            quotaUsed = p.optLong("quota_used"),
+                            quotaTotal = p.optLong("quota_total"),
+                            quotaExpire = p.optLong("quota_expire"),
+                            quotaFrom = p.optString("quota_from", ""),
                         )
                     )
                 }
@@ -720,6 +752,7 @@ fun ProfilesPage(state: AppState) {
             showErrorToast(context, e)
             if (profiles == null) profiles = emptyList()
         }
+        loadQuota()
     }
 
     val configPicker = rememberConfigFilePicker { scope.launch { load() } }
@@ -901,6 +934,115 @@ fun ProfilesPage(state: AppState) {
         )
     }
 
+    if (showQuotaManual) {
+        AlertDialog(
+            onDismissRequest = { if (!quotaBusy) showQuotaManual = false },
+            title = { Text("手动设置配额") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = manualUsed,
+                        onValueChange = { manualUsed = it },
+                        label = { Text("已用流量 (GB)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = manualTotal,
+                        onValueChange = { manualTotal = it },
+                        label = { Text("总流量 (GB)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = manualExpire,
+                        onValueChange = { manualExpire = it },
+                        label = { Text("到期日期 (yyyy-MM-dd，可空)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (quota?.optString("from") == "manual") {
+                        TextButton(
+                            enabled = !quotaBusy,
+                            onClick = {
+                                quotaBusy = true
+                                scope.launch {
+                                    try {
+                                        Api.request(
+                                            "POST", "/api/quota/manual",
+                                            JSONObject().put("clear", true),
+                                        )
+                                        showQuotaManual = false
+                                        load()
+                                    } catch (e: Exception) {
+                                        showErrorToast(context, e)
+                                    } finally {
+                                        quotaBusy = false
+                                    }
+                                }
+                            },
+                        ) { Text("清除手动配额", color = Color(0xFFC62828)) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !quotaBusy,
+                    onClick = {
+                        val usedGb = manualUsed.trim().toDoubleOrNull() ?: 0.0
+                        val totalGb = manualTotal.trim().toDoubleOrNull() ?: 0.0
+                        if (totalGb <= 0) {
+                            Toast.makeText(context, "总流量必须大于 0", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        var expireSec = 0L
+                        val expireText = manualExpire.trim()
+                        if (expireText.isNotEmpty()) {
+                            try {
+                                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                fmt.isLenient = false
+                                expireSec = (fmt.parse(expireText)?.time ?: 0L) / 1000
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context, "到期日期格式不对（yyyy-MM-dd）", Toast.LENGTH_SHORT,
+                                ).show()
+                                return@TextButton
+                            }
+                        }
+                        quotaBusy = true
+                        scope.launch {
+                            try {
+                                val gb = 1024.0 * 1024.0 * 1024.0
+                                Api.request(
+                                    "POST", "/api/quota/manual",
+                                    JSONObject()
+                                        .put("used", usedGb * gb)
+                                        .put("total", totalGb * gb)
+                                        .put("expire", expireSec),
+                                )
+                                showQuotaManual = false
+                                load()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            } finally {
+                                quotaBusy = false
+                            }
+                        }
+                    },
+                ) { Text(if (quotaBusy) "保存中…" else "保存", color = TealDark) }
+            },
+            dismissButton = {
+                TextButton(enabled = !quotaBusy, onClick = { showQuotaManual = false }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("订阅", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
@@ -965,7 +1107,76 @@ fun ProfilesPage(state: AppState) {
                                 }
                             }
                         }
+                        // 配额直接显示在本条订阅里（导入后即有），不单独成框；
+                        // 条目没存到时，启用中的用 /api/quota 兜底（provider）。
+                        val qFallback = if (p.active &&
+                            quota?.optBoolean("available") == true
+                        ) quota else null
+                        val qTotal = if (p.quotaTotal > 0) p.quotaTotal
+                            else qFallback?.optLong("total") ?: 0L
+                        val qUsed = if (p.quotaTotal > 0) p.quotaUsed
+                            else qFallback?.optLong("used") ?: 0L
+                        val qExpire = if (p.quotaTotal > 0) p.quotaExpire
+                            else qFallback?.optLong("expire") ?: 0L
                         Spacer(Modifier.height(10.dp))
+                        if (qTotal > 0) {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    fmtBytes(qUsed), fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold, color = TextMain,
+                                )
+                                Text(
+                                    " / " + fmtBytes(qTotal),
+                                    fontSize = 13.sp, color = TextSub,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    String.format(
+                                        Locale.US, "已用 %.1f%%",
+                                        qUsed.toDouble() * 100.0 / qTotal.toDouble(),
+                                    ),
+                                    fontSize = 12.sp, color = TextSub,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                Modifier.fillMaxWidth().height(6.dp)
+                                    .clip(RoundedCornerShape(50)).background(SoftColor)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(
+                                            (qUsed.toFloat() / qTotal.toFloat())
+                                                .coerceIn(0f, 1f)
+                                        )
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Teal)
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val qParts = mutableListOf(
+                                "剩余 " + fmtBytes((qTotal - qUsed).coerceAtLeast(0L))
+                            )
+                            if (qExpire > 0) {
+                                qParts.add(
+                                    "到期 " + SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                        .format(Date(qExpire * 1000))
+                                )
+                            }
+                            if (p.quotaFrom == "manual") qParts.add("手动设置")
+                            Text(
+                                qParts.joinToString(" · "),
+                                fontSize = 12.sp, color = TextSub,
+                            )
+                        } else if (p.sourceUrl.isNotBlank() || p.active) {
+                            Text(
+                                if (p.active) "未获取到配额，可刷新或手动设置"
+                                else "未获取到配额，更新订阅后显示",
+                                fontSize = 12.sp, color = TextSub,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (!p.active) {
                                 Button(
@@ -1018,6 +1229,53 @@ fun ProfilesPage(state: AppState) {
                                     },
                                 ) { Text("更新订阅", color = TealDark) }
                             }
+                            if (p.active) {
+                                TextButton(
+                                    enabled = !quotaBusy,
+                                    onClick = {
+                                        quotaBusy = true
+                                        scope.launch {
+                                            try {
+                                                Api.request(
+                                                    "POST", "/api/quota/refresh",
+                                                    JSONObject(), 30_000,
+                                                )
+                                                Toast.makeText(
+                                                    context, "配额已刷新",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            } catch (e: Exception) {
+                                                showErrorToast(context, e)
+                                            } finally {
+                                                quotaBusy = false
+                                                load()
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        if (quotaBusy) "刷新中…" else "刷新配额",
+                                        color = TealDark,
+                                    )
+                                }
+                                TextButton(
+                                    enabled = !quotaBusy,
+                                    onClick = {
+                                        val gb = 1024.0 * 1024.0 * 1024.0
+                                        manualUsed = if (qTotal > 0)
+                                            String.format(Locale.US, "%.2f", qUsed / gb)
+                                        else ""
+                                        manualTotal = if (qTotal > 0)
+                                            String.format(Locale.US, "%.2f", qTotal / gb)
+                                        else ""
+                                        manualExpire = if (qExpire > 0)
+                                            SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                                .format(Date(qExpire * 1000))
+                                        else ""
+                                        showQuotaManual = true
+                                    },
+                                ) { Text("手动设置", color = TealDark) }
+                            }
                         }
                             if (!p.active) {
                                 TextButton(
@@ -1056,6 +1314,7 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     // TUN 栈（设置-通用）：mips / gvisor，null=未拉到先不亮
     var tunStackType by remember { mutableStateOf<String?>(null) }
     var tunStackBusy by remember { mutableStateOf(false) }
+    var tunStackOpen by remember { mutableStateOf(false) } // TUN 栈折叠，默认收起
 
     suspend fun loadCores() {
         try {
@@ -1366,14 +1625,12 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
         }
         item {
             WhiteCard {
-                // 运行参数/DNS/嗅探/主题/关于均走原生页面
+                // 运行参数/DNS/嗅探均走原生页面；主题/关于放 TUN 栈下面
                 listOf(
                     "运行参数" to "端口、局域网、IPv6、日志与 TUN 栈",
                     "DNS 设置" to "Fake-IP、上游 DNS、域名策略",
                     "域名嗅探" to "从连接中嗅探 TLS / HTTP / QUIC 域名",
                     "分应用代理" to "选应用走 / 不走代理",
-                    "主题" to "背景图、透明度、深浅色",
-                    "关于" to "版本与免责声明",
                 ).forEach { (title, desc) ->
                     Row(
                         Modifier
@@ -1390,55 +1647,93 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
                     }
                 }
                 HorizontalDivider(color = SoftColor, modifier = Modifier.padding(vertical = 6.dp))
+                // TUN 栈折叠行：点行展开/收起，收起时右侧显示当前栈
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { tunStackOpen = !tunStackOpen }
+                        .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("TUN 栈", color = TextMain)
                         Text("接管方式为 TUN 时生效，切换后重启内核", fontSize = 12.sp, color = TextSub)
                     }
-                    listOf("mips", "gvisor").forEach { opt ->
-                        val selected = tunStackType == opt
-                        Box(
-                            Modifier
-                                .padding(start = 8.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) Teal else SoftColor)
-                                .clickable(enabled = !tunStackBusy && !selected) {
-                                    tunStackBusy = true
-                                    scope.launch {
-                                        try {
-                                            val res = Api.request(
-                                                "PUT", "/api/tun-stack",
-                                                JSONObject().put("tun_stack", opt),
-                                            )
-                                            tunStackType =
-                                                res.optString("tun_stack", opt).ifBlank { opt }
-                                            Toast.makeText(
-                                                context,
-                                                if (res.optBoolean("restarted")) {
-                                                    "TUN 栈已切换为 $opt，内核重启中"
-                                                } else {
-                                                    "TUN 栈已切换为 $opt"
-                                                },
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        } catch (e: Exception) {
-                                            showErrorToast(context, e)
-                                        } finally {
-                                            tunStackBusy = false
+                    Text(tunStackType ?: "--", fontSize = 13.sp, color = TextSub)
+                    Text(
+                        if (tunStackOpen) "▾" else "›",
+                        color = TextSub,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+                if (tunStackOpen) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        listOf("mips", "gvisor").forEach { opt ->
+                            val selected = tunStackType == opt
+                            Box(
+                                Modifier
+                                    .padding(start = 8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) Teal else SoftColor)
+                                    .clickable(enabled = !tunStackBusy && !selected) {
+                                        tunStackBusy = true
+                                        scope.launch {
+                                            try {
+                                                val res = Api.request(
+                                                    "PUT", "/api/tun-stack",
+                                                    JSONObject().put("tun_stack", opt),
+                                                )
+                                                tunStackType =
+                                                    res.optString("tun_stack", opt).ifBlank { opt }
+                                                Toast.makeText(
+                                                    context,
+                                                    if (res.optBoolean("restarted")) {
+                                                        "TUN 栈已切换为 $opt，内核重启中"
+                                                    } else {
+                                                        "TUN 栈已切换为 $opt"
+                                                    },
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            } catch (e: Exception) {
+                                                showErrorToast(context, e)
+                                            } finally {
+                                                tunStackBusy = false
+                                            }
                                         }
                                     }
-                                }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                opt,
-                                fontSize = 13.sp,
-                                color = if (selected) Color.White else TextMain,
-                            )
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    opt,
+                                    fontSize = 13.sp,
+                                    color = if (selected) Color.White else TextMain,
+                                )
+                            }
                         }
+                    }
+                }
+                HorizontalDivider(color = SoftColor, modifier = Modifier.padding(vertical = 6.dp))
+                // 主题/关于放通用卡最下面（TUN 栈之下，与 web 壳顺序一致）
+                listOf(
+                    "主题" to "背景图、透明度、深浅色",
+                    "关于" to "版本与免责声明",
+                ).forEach { (title, desc) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpen(title) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(title, color = TextMain)
+                            Text(desc, fontSize = 12.sp, color = TextSub)
+                        }
+                        Text("›", color = TextSub)
                     }
                 }
             }

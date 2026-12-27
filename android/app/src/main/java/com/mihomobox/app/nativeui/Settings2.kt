@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
-import com.mihomobox.app.TakeoverModeStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -80,11 +79,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 
 // ================================================================ 主题状态
 //
@@ -589,7 +584,6 @@ private fun InputDialog(
 
 // ================================================================ 内核设置页
 // 运行参数（旧版 renderParams）/ DNS 设置 / 域名嗅探（旧版 renderKernelPanel），
-// 另含旧版已有的内存模式、释放内存、通用流量配额（接口见文件头任务说明）。
 
 private data class ParamsState(
     val mixedPort: Int?,
@@ -634,19 +628,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     LaunchedEffect(state.overview) {
         if (params == null) params = parseParams(state.overview)
     }
-    var tunStack by remember { mutableStateOf<String?>(null) }
     var delayTimeout by remember { mutableStateOf(5000) }
     var portDialog by remember { mutableStateOf<Pair<String, String>?>(null) } // key to 标题
     var showLogLevel by remember { mutableStateOf(false) }
     var showDelayDialog by remember { mutableStateOf(false) }
     var showResetParams by remember { mutableStateOf(false) }
-
-    // ---- 内存模式 / 配额
-    var memMode by remember { mutableStateOf<String?>(null) }
-    var memNote by remember { mutableStateOf<String?>(null) }
-    var quota by remember { mutableStateOf<JSONObject?>(null) }
-    var quotaLoaded by remember { mutableStateOf(false) }
-    var showQuotaDialog by remember { mutableStateOf(false) }
 
     // ---- DNS / 嗅探（GET /api/kernel-settings；保存按 tab 只提交本页字段，后端合并保存）
     var ksBase by remember { mutableStateOf<JSONObject?>(null) }
@@ -715,16 +701,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         }
     }
 
-    suspend fun loadQuota() {
-        try {
-            quota = Api.request("GET", "/api/quota")
-        } catch (e: Exception) {
-            // 配额读不到时卡片显示未获取，与旧版一致不弹错
-        } finally {
-            quotaLoaded = true
-        }
-    }
-
     suspend fun refreshOverviewDelayed() {
         delay(2500)
         try {
@@ -737,19 +713,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     LaunchedEffect(Unit) {
         ThemeStore.init(context)
         delayTimeout = ThemeStore.delayTimeoutMs()
-        try {
-            val stack = Api.request("GET", "/api/tun-stack").optString("stack", "tun")
-            tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-            TakeoverModeStore.setMode(context, tunStack)
-        } catch (e: Exception) {
-            // 保持未知显示
-        }
-        try {
-            memMode = Api.request("GET", "/api/memory-mode").optString("mode", "").ifBlank { null }
-        } catch (e: Exception) {
-            memMode = null
-        }
-        loadQuota()
         loadKernelSettings()
     }
 
@@ -949,230 +912,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     }
                 }
 
-                SectionTitle(p, "接管方式")
-                S2Card(p) {
-                    Segmented(
-                        p,
-                        listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy"),
-                        selected = tunStack,
-                        enabled = busy == null,
-                    ) { next ->
-                        busy = "tun-stack"
-                        scope.launch {
-                            try {
-                                val res = Api.request(
-                                    "PUT", "/api/tun-stack", JSONObject().put("stack", next)
-                                )
-                                tunStack = res.optString("stack", next).ifBlank { next }
-                                TakeoverModeStore.setMode(context, tunStack)
-                                val suffix = if (res.optBoolean("restarted")) "，内核重启中" else ""
-                                toast(
-                                    context,
-                                    "接管方式已切换为 " +
-                                        TakeoverModeStore.label(tunStack) + suffix,
-                                )
-                                refreshOverviewDelayed()
-                            } catch (e: Exception) {
-                                toast(context, friendlyError(e), long = true)
-                            } finally {
-                                busy = null
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    NoteText(
-                        p,
-                        "TUN 走系统 VPN；eBPF/TProxy 不建 VPN，需要 root（eBPF 重定向 / iptables 规则），" +
-                            "没 root 时流量不会被接管。切换后会自动重启内核。",
-                    )
-                }
-
-                SectionTitle(p, "内存")
-                S2Card(p) {
-                    Text("内存模式", color = p.text, maxLines = 1)
-                    Spacer(Modifier.height(10.dp))
-                    Segmented(
-                        p,
-                        listOf("off" to "关闭", "balanced" to "均衡", "low" to "省内存"),
-                        selected = memMode,
-                        enabled = busy == null,
-                    ) { next ->
-                        busy = "mem-mode"
-                        scope.launch {
-                            try {
-                                val res = Api.request(
-                                    "PUT", "/api/memory-mode", JSONObject().put("mode", next)
-                                )
-                                memMode = res.optString("mode", next).ifBlank { next }
-                                val label = when (memMode) {
-                                    "off" -> "关闭"
-                                    "balanced" -> "均衡"
-                                    "low" -> "省内存"
-                                    else -> memMode
-                                }
-                                toast(context, "内存模式已切换为 $label")
-                                try {
-                                    state.overview = Api.request("GET", "/api/overview")
-                                } catch (e: Exception) {
-                                    // 轮询会补上
-                                }
-                            } catch (e: Exception) {
-                                toast(context, friendlyError(e), long = true)
-                            } finally {
-                                busy = null
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PrimaryButton(
-                            p,
-                            if (busy == "mem-release") "释放中…" else "释放空闲内存",
-                            enabled = busy == null,
-                        ) {
-                            busy = "mem-release"
-                            scope.launch {
-                                try {
-                                    val res = Api.request("POST", "/api/memory/release")
-                                    memNote = if (res.has("rss_mib") && !res.isNull("rss_mib")) {
-                                        "已释放，当前 ${res.optLong("rss_mib")} MiB"
-                                    } else {
-                                        "已释放，完成"
-                                    }
-                                    toast(context, "已释放空闲内存")
-                                    try {
-                                        state.overview = Api.request("GET", "/api/overview")
-                                    } catch (e: Exception) {
-                                        // 轮询会补上
-                                    }
-                                } catch (e: Exception) {
-                                    toast(context, friendlyError(e), long = true)
-                                } finally {
-                                    busy = null
-                                }
-                            }
-                        }
-                        val note = memNote
-                        if (note != null) {
-                            Spacer(Modifier.width(12.dp))
-                            Text(note, fontSize = 13.sp, color = p.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-
-                SectionTitle(p, "通用流量配额")
-                S2Card(p) {
-                    val q = quota
-                    when {
-                        !quotaLoaded -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(color = p.primary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("正在读取配额…", color = p.sub)
-                        }
-                        q == null || !q.optBoolean("available") || q.optDouble("total") <= 0.0 -> {
-                            Text("未获取到配额", color = p.text, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(6.dp))
-                            NoteText(
-                                p,
-                                if (q != null && q.optString("source_url").isNotBlank()) {
-                                    "点刷新可从订阅读取流量信息，或点手动设置填写配额"
-                                } else {
-                                    "当前配置没有订阅链接，可手动设置配额，或导入带 subscription-userinfo 的订阅"
-                                },
-                            )
-                        }
-                        else -> {
-                            val used = q.optDouble("used")
-                            val total = q.optDouble("total")
-                            val pct = (used / total * 100).coerceIn(0.0, 100.0)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    fmtBytes(used),
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = p.text,
-                                    maxLines = 1,
-                                )
-                                Text(" / ${fmtBytes(total)}", color = p.sub, maxLines = 1)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(p.border)
-                            ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth((pct / 100).toFloat().coerceIn(0f, 1f))
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            if (pct >= 85) Color(0xFFE5484D) else p.primary
-                                        )
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            val remain = (total - used).coerceAtLeast(0.0)
-                            Text(
-                                "已用 ${String.format(Locale.CHINA, "%.1f", pct)}% · 剩余 ${fmtBytes(remain)}",
-                                fontSize = 13.sp,
-                                color = p.sub,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val expire = q.optLong("expire")
-                            if (expire > 0) {
-                                Text(
-                                    "到期 " + SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
-                                        .format(Date(expire * 1000)),
-                                    fontSize = 13.sp,
-                                    color = p.sub,
-                                    maxLines = 1,
-                                )
-                            }
-                            val fromLabel = when (q.optString("from")) {
-                                "manual" -> "手动设置"
-                                "subscription" -> "订阅流量信息"
-                                "provider" -> "内核 Provider"
-                                else -> "未知"
-                            }
-                            val updatedAt = q.optString("updated_at", "")
-                            NoteText(
-                                p,
-                                "来源：$fromLabel" +
-                                    if (updatedAt.isNotBlank()) " · 更新于 $updatedAt" else "",
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PrimaryButton(
-                            p,
-                            if (busy == "quota-refresh") "刷新中…" else "刷新配额",
-                            enabled = busy == null,
-                        ) {
-                            busy = "quota-refresh"
-                            scope.launch {
-                                try {
-                                    Api.request("POST", "/api/quota/refresh")
-                                    loadQuota()
-                                    toast(context, "配额已刷新")
-                                } catch (e: Exception) {
-                                    toast(context, friendlyError(e), long = true)
-                                    loadQuota()
-                                } finally {
-                                    busy = null
-                                }
-                            }
-                        }
-                        TextButton(
-                            onClick = { showQuotaDialog = true },
-                            enabled = busy == null,
-                        ) { Text("手动设置", color = p.primary) }
-                    }
-                }
             }
 
             "dns", "sniffer" -> {
@@ -1396,156 +1135,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
             },
         )
     }
-    if (showQuotaDialog) {
-        QuotaDialog(
-            p = p,
-            quota = quota,
-            busy = busy == "quota-manual",
-            onDismiss = { if (busy == null) showQuotaDialog = false },
-            onSave = { usedBytes, totalBytes, expire ->
-                if (busy != null) return@QuotaDialog
-                busy = "quota-manual"
-                scope.launch {
-                    try {
-                        Api.request(
-                            "POST", "/api/quota/manual",
-                            JSONObject()
-                                .put("used", usedBytes)
-                                .put("total", totalBytes)
-                                .put("expire", expire),
-                        )
-                        showQuotaDialog = false
-                        toast(context, "配额已保存")
-                        loadQuota()
-                    } catch (e: Exception) {
-                        toast(context, friendlyError(e), long = true)
-                    } finally {
-                        busy = null
-                    }
-                }
-            },
-            onClear = {
-                if (busy != null) return@QuotaDialog
-                busy = "quota-manual"
-                scope.launch {
-                    try {
-                        Api.request(
-                            "POST", "/api/quota/manual", JSONObject().put("clear", true)
-                        )
-                        showQuotaDialog = false
-                        toast(context, "已清除手动配额")
-                        loadQuota()
-                    } catch (e: Exception) {
-                        toast(context, friendlyError(e), long = true)
-                    } finally {
-                        busy = null
-                    }
-                }
-            },
-        )
-    }
-}
 
-/** 手动配额弹窗（旧版 openQuotaModal：已用/总流量 GB + 到期日期）。 */
-@Composable
-fun QuotaDialog(
-    p: ThemePalette,
-    quota: JSONObject?,
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (usedBytes: Long, totalBytes: Long, expire: Long) -> Unit,
-    onClear: () -> Unit,
-) {
-    val context = LocalContext.current
-    val gb = 1073741824.0
-    val isManual = quota?.optString("from") == "manual"
-    var usedText by remember {
-        mutableStateOf(
-            if (isManual) {
-                String.format(Locale.CHINA, "%.2f", (quota?.optDouble("used") ?: 0.0) / gb)
-            } else {
-                ""
-            }
-        )
-    }
-    var totalText by remember {
-        mutableStateOf(
-            if (isManual) {
-                String.format(Locale.CHINA, "%.2f", (quota?.optDouble("total") ?: 0.0) / gb)
-            } else {
-                ""
-            }
-        )
-    }
-    var expireText by remember {
-        mutableStateOf(
-            quota?.optLong("expire")?.takeIf { it > 0 }?.let {
-                SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(it * 1000))
-            } ?: ""
-        )
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = p.card.copy(alpha = 0.92f),
-        titleContentColor = p.text,
-        textContentColor = p.text,
-        title = { Text("设置通用流量配额") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                S2TextField(
-                    p, "已用流量（GB）", usedText, { usedText = it },
-                    keyboardType = KeyboardType.Decimal, placeholder = "例如 7.42",
-                )
-                S2TextField(
-                    p, "总流量（GB）", totalText, { totalText = it },
-                    keyboardType = KeyboardType.Decimal, placeholder = "例如 10",
-                )
-                S2TextField(
-                    p, "到期日期（可选，如 2026-12-31）", expireText, { expireText = it },
-                    placeholder = "2026-12-31",
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy,
-                onClick = {
-                    val usedGb = usedText.trim().toDoubleOrNull() ?: 0.0
-                    val totalGb = totalText.trim().toDoubleOrNull() ?: 0.0
-                    if (totalGb <= 0) {
-                        toast(context, "总流量必须大于 0")
-                        return@TextButton
-                    }
-                    val dateVal = expireText.trim()
-                    val expire = if (dateVal.isEmpty()) {
-                        0L
-                    } else {
-                        try {
-                            // 旧版：到期日当天 23:59:59 的秒级时间戳
-                            (SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
-                                .parse("$dateVal 23:59:59")?.time ?: 0L) / 1000
-                        } catch (e: Exception) {
-                            toast(context, "到期日期格式应为 2026-12-31")
-                            return@TextButton
-                        }
-                    }
-                    onSave((usedGb * gb).roundToLong(), (totalGb * gb).roundToLong(), expire)
-                },
-            ) { Text(if (busy) "保存中…" else "保存", color = p.primary) }
-        },
-        dismissButton = {
-            Row {
-                if (isManual) {
-                    TextButton(enabled = !busy, onClick = onClear) {
-                        Text("清除手动配额", color = Color(0xFFE5484D))
-                    }
-                }
-                TextButton(enabled = !busy, onClick = onDismiss) {
-                    Text("取消", color = p.sub)
-                }
-            }
-        },
-    )
 }
 
 // ================================================================ 主题页
