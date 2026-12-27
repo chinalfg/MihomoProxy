@@ -29,6 +29,8 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private boolean backCallbackRegistered = false;
     private static int renderGoneCount = 0;
+    private int pageCheckSeq = 0;
+    private Runnable pageCheckTimeout = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -249,6 +251,48 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
+        ensurePageAlive();
+    }
+
+    /**
+     * 「退出时最小化」走 moveTaskToBack，Activity 留在后台但 WebView 的渲染内容
+     * 可能被系统回收（最近任务里只剩浅色背景）。页面原本只在 onCreate 加载一次，
+     * 切回来就会一直白屏。这里用轻量 DOM 探针确认页面还在，否则重载本机首页。
+     */
+    private void ensurePageAlive() {
+        if (!MihomoBoxApp.initOk || webView == null) return;
+        final String target;
+        try {
+            target = "http://127.0.0.1:" + Mobilebox.port() + "/";
+        } catch (Throwable t) {
+            return;
+        }
+        String cur = null;
+        try {
+            cur = webView.getUrl();
+        } catch (Throwable ignored) {
+        }
+        if (cur == null || !cur.startsWith(target)) {
+            webView.loadUrl(target);
+            return;
+        }
+        final WebView wv = webView;
+        final int seq = ++pageCheckSeq;
+        if (pageCheckTimeout != null) wv.removeCallbacks(pageCheckTimeout);
+        // 渲染进程已冻结时 evaluateJavascript 可能永不回调，超时兜底同样重载
+        pageCheckTimeout = () -> {
+            if (seq == pageCheckSeq && webView == wv) wv.loadUrl(target);
+        };
+        wv.postDelayed(pageCheckTimeout, 800);
+        wv.evaluateJavascript(
+                "(function(){var v=document.getElementById('view'),t=document.getElementById('tabbar');"
+                        + "return (v&&t&&t.children.length>0)?'1':'0';})()",
+                value -> {
+                    if (seq != pageCheckSeq || webView != wv) return;
+                    wv.removeCallbacks(pageCheckTimeout);
+                    pageCheckTimeout = null;
+                    if (!"1".equals(value)) wv.loadUrl(target);
+                });
     }
 
     @Override
@@ -274,6 +318,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pageCheckSeq++;
+        if (pageCheckTimeout != null) {
+            if (webView != null) webView.removeCallbacks(pageCheckTimeout);
+            pageCheckTimeout = null;
+        }
         if (filePathCallback != null) {
             filePathCallback.onReceiveValue(null);
             filePathCallback = null;
