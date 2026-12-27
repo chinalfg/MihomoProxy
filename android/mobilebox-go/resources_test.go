@@ -519,3 +519,55 @@ func TestLegacyOverrideMigration(t *testing.T) {
 		t.Fatalf("stored version=%d, want %d", stored.Version, resourcesVersion)
 	}
 }
+
+func TestLegacyOverrideMigrationIgnoresVersionGate(t *testing.T) {
+	// 旧版曾把 version 写成 2 却留下旧内置 JS（或 kind 为空/YAML）：
+	// 只要内容仍被识别为旧内置脚本，就必须迁移，否则内置配置不会按预期生效。
+	cases := []struct {
+		name string
+		kind string
+	}{
+		{"js", "js"},
+		{"empty", ""},
+		{"yaml", "yaml"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			legacy := "// Mihomo 覆写脚本（2026-12-25 全量版）\nfunction main(config) {\n  const providersBase = {};\n  return config;\n}\n"
+			payload, _ := json.Marshal(map[string]any{
+				"version":  resourcesVersion,
+				"profiles": map[string]any{},
+				"global_override": map[string]any{
+					"name": "免流", "enabled": true, "kind": tc.kind, "content": legacy,
+				},
+			})
+			if err := os.WriteFile(filepath.Join(dir, "resources.json"), payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			initResources(dir)
+			ov := loadGlobalOverride()
+			if ov == nil || ov.Kind != "full" || !strings.Contains(ov.Content, "mixed-port") {
+				t.Fatalf("legacy builtin was not migrated: %+v", ov)
+			}
+		})
+	}
+
+	// 同名 YAML 覆写（不是旧内置 JS）绝不能被替换。
+	dir := t.TempDir()
+	payload, _ := json.Marshal(map[string]any{
+		"version":  resourcesVersion,
+		"profiles": map[string]any{},
+		"global_override": map[string]any{
+			"name": "免流", "enabled": true, "kind": "yaml", "content": "mixed-port: 7899\n",
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "resources.json"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initResources(dir)
+	ov := loadGlobalOverride()
+	if ov == nil || ov.Kind != "yaml" || !strings.Contains(ov.Content, "7899") {
+		t.Fatalf("yaml override was clobbered: %+v", ov)
+	}
+}

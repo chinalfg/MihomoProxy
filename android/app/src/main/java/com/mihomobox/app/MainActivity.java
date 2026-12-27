@@ -31,6 +31,8 @@ public class MainActivity extends Activity {
     private static int renderGoneCount = 0;
     private int pageCheckSeq = 0;
     private Runnable pageCheckTimeout = null;
+    private boolean wentBackground = false;
+    private long lastReloadAt = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -251,7 +253,11 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
-        ensurePageAlive();
+        // 仅在从后台切回时检查；首次启动页面还在加载，探测会误判并触发二次加载
+        if (wentBackground) {
+            wentBackground = false;
+            ensurePageAlive();
+        }
     }
 
     /**
@@ -261,44 +267,69 @@ public class MainActivity extends Activity {
      */
     private void ensurePageAlive() {
         if (!MihomoBoxApp.initOk || webView == null) return;
+        final WebView wv = webView;
         final String target;
         try {
             target = "http://127.0.0.1:" + Mobilebox.port() + "/";
         } catch (Throwable t) {
             return;
         }
+        // 页面还在加载（授权弹窗返回、首次打开等）时不要探测或重载，免得白屏翻倍
+        try {
+            if (wv.getProgress() < 100) return;
+        } catch (Throwable ignored) {
+        }
         String cur = null;
         try {
-            cur = webView.getUrl();
+            cur = wv.getUrl();
         } catch (Throwable ignored) {
         }
         if (cur == null || !cur.startsWith(target)) {
-            webView.loadUrl(target);
+            reloadPage(wv, target);
             return;
         }
-        final WebView wv = webView;
         final int seq = ++pageCheckSeq;
         if (pageCheckTimeout != null) wv.removeCallbacks(pageCheckTimeout);
         // 渲染进程已冻结时 evaluateJavascript 可能永不回调，超时兜底同样重载
         pageCheckTimeout = () -> {
-            if (seq == pageCheckSeq && webView == wv) wv.loadUrl(target);
+            if (seq == pageCheckSeq && webView == wv) reloadPage(wv, target);
         };
-        wv.postDelayed(pageCheckTimeout, 800);
+        wv.postDelayed(pageCheckTimeout, 1200);
         wv.evaluateJavascript(
                 "(function(){var v=document.getElementById('view'),t=document.getElementById('tabbar');"
-                        + "return (v&&t&&t.children.length>0)?'1':'0';})()",
+                        + "return (v&&t&&t.children.length>0)?1:0;})()",
                 value -> {
                     if (seq != pageCheckSeq || webView != wv) return;
                     wv.removeCallbacks(pageCheckTimeout);
                     pageCheckTimeout = null;
-                    if (!"1".equals(value)) wv.loadUrl(target);
+                    // 结果为 JSON 编码（字符串会带引号），去掉引号再比较
+                    boolean alive = value != null && "1".equals(value.replace("\"", "").trim());
+                    if (!alive) reloadPage(wv, target);
                 });
+    }
+
+    private void reloadPage(WebView wv, String target) {
+        try {
+            if (wv.getProgress() < 100) return;
+        } catch (Throwable ignored) {
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastReloadAt < 3000) return;
+        lastReloadAt = now;
+        try {
+            wv.loadUrl(target);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        releaseCoreMemory();
+        wentBackground = true;
+        // 不在这里做全量 GC/归还内存：每次退后台都停顿时长不定，还会让切回时
+        // Go 堆重新向系统申请页面，表现为切回卡顿。真正的内存压力由下面
+        // onTrimMemory(TRIM_MEMORY_UI_HIDDEN 及以上) 触发释放。
     }
 
     @Override

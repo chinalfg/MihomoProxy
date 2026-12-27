@@ -157,20 +157,23 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
-	// 旧版免流/不免流是内置 JS 覆写，现改为完整配置：迁移只做一次，且必须
-	// 识别为旧版内置脚本，避免把用户自己改过（哪怕沿用了名称）的覆写替换掉。
-	if resData.Version < resourcesVersion {
-		if ov := resData.GlobalOverride; ov != nil && !strings.EqualFold(ov.Kind, "full") &&
-			strings.EqualFold(ov.Kind, "js") && isLegacyBuiltinOverride(ov.Name, ov.Content) {
-			for _, b := range builtinOverrides() {
-				if b.Name == ov.Name {
-					resData.GlobalOverride = &GlobalOverride{Name: ov.Name, Enabled: ov.Enabled, Kind: "full", Content: b.Content}
-					break
-				}
+	// 旧版免流/不免流是内置 JS 覆写，现改为完整配置：只要当前存的仍被识别为
+	// 旧版内置脚本就迁移（按内容识别、幂等）。不依赖 Version 门控——旧版程序
+	// 可能已写过更高 Version 却留下旧 JS，必须能在后续启动时恢复成内置完整配置。
+	if ov := resData.GlobalOverride; ov != nil && !strings.EqualFold(ov.Kind, "full") &&
+		isLegacyBuiltinOverride(ov.Name, ov.Content) {
+		for _, b := range builtinOverrides() {
+			if b.Name == ov.Name {
+				resData.GlobalOverride = &GlobalOverride{Name: ov.Name, Enabled: ov.Enabled, Kind: "full", Content: b.Content}
+				break
 			}
 		}
 		resData.Version = resourcesVersion
-		// 写回失败不阻塞启动；文件仍为旧版本，下次启动会重新尝试迁移。
+		if out, err := json.MarshalIndent(resData, "", "  "); err == nil {
+			_ = os.WriteFile(resPath, out, 0o600)
+		}
+	} else if resData.Version < resourcesVersion {
+		resData.Version = resourcesVersion
 		if out, err := json.MarshalIndent(resData, "", "  "); err == nil {
 			_ = os.WriteFile(resPath, out, 0o600)
 		}
@@ -179,18 +182,25 @@ func initResources(configDir string) {
 
 // isLegacyBuiltinOverride reports whether content is the old built-in JS
 // override (before it became a full YAML config). The check uses distinctive
-// markers instead of an exact hash so user edits like filling a subscription
-// URL still migrate, while a self-written override with the same name does not.
+// markers plus a JS shape check so user edits (e.g. filling a subscription URL)
+// still migrate, while YAML overrides or self-written scripts never do.
 func isLegacyBuiltinOverride(name, content string) bool {
 	if strings.TrimSpace(content) == "" {
 		return false
 	}
+	// 旧内置覆写是 JS 脚本：YAML 覆写（哪怕同名）绝不能被替换。
+	if !strings.Contains(content, "function main(") && !strings.Contains(content, "main(config)") &&
+		!strings.Contains(content, "main =") {
+		return false
+	}
 	switch name {
 	case "免流":
-		return strings.Contains(content, "Mihomo 覆写脚本") && strings.Contains(content, "const providersBase")
+		return strings.Contains(content, "Mihomo 覆写脚本") ||
+			strings.Contains(content, "const providersBase") ||
+			(strings.Contains(content, "DNS_Hijack") && strings.Contains(content, "直连出口"))
 	case "不免流":
-		return strings.Contains(content, `config["external-ui"] = "./dashboard"`) &&
-			strings.Contains(content, `config["find-process-mode"]`)
+		return strings.Contains(content, "external-ui") &&
+			strings.Contains(content, "find-process-mode")
 	}
 	return false
 }
