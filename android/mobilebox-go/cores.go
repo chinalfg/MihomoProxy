@@ -900,9 +900,13 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
-	tunFile := os.NewFile(uintptr(fd), "tun")
-	if tunFile == nil {
-		return errors.New("无效的 TUN 文件描述符")
+	// eBPF/TProxy 接管不建 VPN TUN，fd<=0 时不传描述符给内核。
+	var tunFile *os.File
+	if fd > 0 {
+		tunFile = os.NewFile(uintptr(fd), "tun")
+		if tunFile == nil {
+			return errors.New("无效的 TUN 文件描述符")
+		}
 	}
 	runPath := filepath.Join(s.configDir, "core-run.yaml")
 
@@ -942,7 +946,9 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 		go s.awaitExternalCore(cmd, done)
 		return s.waitExternalReady(done, last)
 	}
-	_ = tunFile.Close()
+	if tunFile != nil {
+		_ = tunFile.Close()
+	}
 	if lastErr == nil {
 		lastErr = errors.New("无法启动外部内核")
 	}
@@ -961,12 +967,13 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 			return nil, nil, cleanup, fmt.Errorf("准备内存内核失败: %w", err)
 		}
 		cleanup = func() { _ = memFile.Close() }
-		files = append(files, memFile, tunFile)
-	} else {
+		files = append(files, memFile)
+	}
+	if tunFile != nil {
 		files = append(files, tunFile)
 	}
 	childFD := 3 + len(files) - 1
-	patched, err := patchConfigWith(raw, childFD, s.tunStack(), patchOptions{
+	patched, err := patchConfigWith(raw, childFD, s.takeoverMode(), patchOptions{
 		controller: fmt.Sprintf("%s:%d", ctlHost, ctlPort),
 		secret:     s.secret,
 		mode:       s.savedMode(),

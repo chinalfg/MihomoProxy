@@ -50,7 +50,7 @@ func (s *appState) runCoreAction(action string) {
 		} else {
 			switch action {
 			case "start":
-				if fd := s.lastFDNumber(); fd > 0 {
+				if fd := s.lastFDNumber(); fd > 0 || s.takeoverMode() != "tun" {
 					err = s.startCore(fd)
 				} else {
 					err = errors.New("当前环境没有可用的 VPN 通道")
@@ -58,7 +58,7 @@ func (s *appState) runCoreAction(action string) {
 			case "stop":
 				s.stopCore()
 			case "restart":
-				if fd := s.lastFDNumber(); fd > 0 {
+				if fd := s.lastFDNumber(); fd > 0 || s.takeoverMode() != "tun" {
 					err = s.restartCore(fd)
 				}
 			}

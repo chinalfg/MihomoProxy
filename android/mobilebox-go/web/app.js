@@ -460,15 +460,20 @@
       '<div class="head-actions">' + actions + '</div>';
   }
 
+  function takeoverLabel(v) {
+    return v === 'ebpf' ? 'eBPF' : (v === 'tproxy' ? 'TProxy' : 'TUN');
+  }
+
   function tunStackCard() {
-    const cur = state.tunStack || 'gvisor';
+    const cur = state.tunStack || 'tun';
     return '<div class="tun-stack">' +
-      '<div class="tun-stack-head"><h4>TUN 栈</h4>' +
-      '<span class="pill blue">' + (cur === 'mips' ? 'Mips' : 'gVisor') + '</span></div>' +
-      '<p class="tun-stack-note">gVisor 兼容稳定；Mips 是内核默认的高性能栈，内存占用更低、吞吐更高。切换后会自动重启内核生效。</p>' +
+      '<div class="tun-stack-head"><h4>接管方式</h4>' +
+      '<span class="pill blue">' + takeoverLabel(cur) + '</span></div>' +
+      '<p class="tun-stack-note">TUN 走系统 VPN；eBPF/TProxy 不建 VPN，需要 root，没 root 时流量不会被接管。切换后会自动重启内核生效。</p>' +
       '<div class="segmented pill-seg">' +
-      '<button data-tun-stack="gvisor" class="' + (cur === 'gvisor' ? 'active' : '') + '">gVisor</button>' +
-      '<button data-tun-stack="mips" class="' + (cur === 'mips' ? 'active' : '') + '">Mips</button>' +
+      '<button data-tun-stack="tun" class="' + (cur === 'tun' ? 'active' : '') + '">TUN</button>' +
+      '<button data-tun-stack="ebpf" class="' + (cur === 'ebpf' ? 'active' : '') + '">eBPF</button>' +
+      '<button data-tun-stack="tproxy" class="' + (cur === 'tproxy' ? 'active' : '') + '">TProxy</button>' +
       '</div></div>';
   }
 
@@ -565,7 +570,7 @@
     const mode = cfg.mode || 'rule';
     const acc = state.homeAcc;
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
-    const stackLabel = state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN');
+    const stackLabel = state.tunStack ? takeoverLabel(state.tunStack) : (tun.stack || 'TUN');
     const mem = ov.running ? (ov.mem_mib || 0) + ' MB' : '—';
     const shortcuts = [
       ['unicom', '流量监控', 'globe', 'c-blue'],
@@ -837,7 +842,7 @@
     set('tileUptime', fmtUptime(ov.uptime));
     set('tilePort', String(cfg['mixed-port'] || cfg.port || '—'));
     const tun = cfg.tun && typeof cfg.tun === 'object' ? cfg.tun : {};
-    const stack = state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || 'TUN');
+    const stack = state.tunStack ? takeoverLabel(state.tunStack) : (tun.stack || 'TUN');
     set('tileStack', String(stack).toUpperCase());
     set('tileModeChip', modeLabel(cfg.mode || 'rule'));
     set('modeChip', modeLabel(cfg.mode || 'rule'));
@@ -847,7 +852,7 @@
     set('agCoreText', coreStatusText(ov));
     set('agStackText', String(stack).toLowerCase());
     const agTun = el('agTunBtn');
-    if (agTun) agTun.dataset.tunStack = state.tunStack === 'mips' ? 'gvisor' : 'mips';
+    if (agTun) agTun.dataset.tunStack = state.tunStack === 'tun' ? 'ebpf' : (state.tunStack === 'ebpf' ? 'tproxy' : 'tun');
     set('agNodeName', currentNodeName());
     set('agModePill', modeLabel(cfg.mode || 'rule') + ' ▾');
     set('agNodeSub', '连接 ' + (ov.connections || 0));
@@ -2532,7 +2537,7 @@
       [svg('globe'), 'IPv6', cfg['ipv6'] ? '开启' : '关闭', 'ipv6'],
       [svg('rules'), '日志等级', cfg['log-level'] || '—', 'log-level'],
       [svg('chip'), 'TUN 模式', tun.enable ? '开启' : '关闭', ''],
-      [svg('doc'), 'TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—'), 'tun-stack'],
+      [svg('doc'), '接管方式', state.tunStack ? takeoverLabel(state.tunStack) : (tun.stack || '—'), 'tun-stack'],
     ];
     let html = '<div class="bb-param-list">';
     rows.forEach((r) => {
@@ -3148,7 +3153,7 @@
       ['IPv6', cfg['ipv6'] ? '开启' : '关闭', 'ipv6'],
       ['日志等级', cfg['log-level'] || '—', 'log-level'],
       ['TUN 模式', tun.enable ? '开启' : '关闭', ''],
-      ['TUN 栈', state.tunStack ? (state.tunStack === 'mips' ? 'Mips' : 'gVisor') : (tun.stack || '—'), 'tun-stack'],
+      ['接管方式', state.tunStack ? takeoverLabel(state.tunStack) : (tun.stack || '—'), 'tun-stack'],
     ];
     let html = '<div class="stack">';
     html += '<div class="empty">暂无设置项</div></div>';
@@ -3203,7 +3208,7 @@
   async function loadTunStack() {
     try {
       const ts = await api('/api/tun-stack');
-      state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
+      state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
     } catch (e) {
       state.tunStack = null;
     }
@@ -3279,7 +3284,7 @@
   async function loadTunStack() {
     try {
       const ts = await api('/api/tun-stack');
-      state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
+      state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
     } catch (e) {
       state.tunStack = null;
     }
@@ -3321,7 +3326,7 @@
         await refreshOverview();
         try {
           const ts = await api('/api/tun-stack');
-          state.tunStack = ts && ts.stack === 'mips' ? 'mips' : (ts && ts.stack ? 'gvisor' : null);
+          state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
         } catch (e) {
           state.tunStack = null;
         }
@@ -3456,7 +3461,7 @@
         const res = await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) });
         state.tunStack = res && res.stack ? res.stack : next;
         const suffix = res && res.restarted ? '，内核重启中' : '';
-        toast('TUN 栈已切换为 ' + (state.tunStack === 'mips' ? 'Mips' : 'gVisor') + suffix);
+        toast('接管方式已切换为 ' + takeoverLabel(state.tunStack) + suffix);
         await refreshOverview();
         if (state.tab === 'home') render();
         else if (state.tab === 'tools' && state.toolsTab === 'settings') renderTools();
@@ -3764,9 +3769,10 @@
       return;
     }
     if (target.closest('#mkTunCard')) {
-      openModal('切换 TUN Stack', '<div class="mk-sheet">' +
-        '<button class="mk-sheet-row" data-tun-stack="gvisor">gVisor</button>' +
-        '<button class="mk-sheet-row" data-tun-stack="mips">MIPS</button>' +
+      openModal('切换接管方式', '<div class="mk-sheet">' +
+        '<button class="mk-sheet-row" data-tun-stack="tun">TUN</button>' +
+        '<button class="mk-sheet-row" data-tun-stack="ebpf">eBPF</button>' +
+        '<button class="mk-sheet-row" data-tun-stack="tproxy">TProxy</button>' +
         '</div><button class="mk-sheet-cancel" id="mkSheetCancel">取消</button>');
       return;
     }
@@ -3939,7 +3945,7 @@
       let val;
       if (key === 'allow-lan' || key === 'ipv6') val = !cfg[key];
       else if (key === 'log-level') { const lv = ['debug','info','warning','error','silent']; val = lv[(lv.indexOf(cfg[key] || 'info') + 1) % lv.length]; }
-      else if (key === 'tun-stack') { const next = state.tunStack === 'mips' ? 'gvisor' : 'mips'; try { await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) }); state.tunStack = next; toast('TUN 栈已切换，内核重启中'); renderTools(); } catch (e) { toast(e.message); } return; }
+      else if (key === 'tun-stack') { const next = state.tunStack === 'tun' ? 'ebpf' : (state.tunStack === 'ebpf' ? 'tproxy' : 'tun'); try { await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) }); state.tunStack = next; toast('接管方式已切换为 ' + takeoverLabel(next) + '，内核重启中'); renderTools(); } catch (e) { toast(e.message); } return; }
       else { const input = prompt('输入新端口（0-65535，保存后重启内核）', String(cfg[key] || '')); if (input === null) return; val = Number(input); if (!Number.isInteger(val) || val < 0 || val > 65535) { toast('端口无效'); return; } }
       try { await api('/api/mihomo/configs', { method: 'PATCH', body: JSON.stringify({ [key]: val }) }); toast('已保存，内核重启中'); setTimeout(async () => { await refreshOverview(); renderTools(); }, 2500); } catch (e) { toast(e.message); }
       return;

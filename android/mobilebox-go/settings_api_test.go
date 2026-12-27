@@ -10,34 +10,74 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestPatchConfigTunStack(t *testing.T) {
-	raw := []byte("mixed-port: 7890\ntun:\n  enable: true\n  stack: system\n")
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"", "gvisor"},
-		{"gvisor", "gvisor"},
-		{"mips", "mips"},
-		{"MIPS", "mips"},
-		{"unknown", "gvisor"},
-	}
-	for _, c := range cases {
-		out, err := patchConfig(raw, 42, c.in)
+func TestPatchConfigTakeoverMode(t *testing.T) {
+	raw := []byte("mixed-port: 7890\ntproxy-port: 7893\nebpf:\n  enable: true\ntun:\n  enable: true\n  stack: system\n")
+	// TUN（含旧 mips/gvisor/未知值归一）：栈固定 mips、带 fd、关 eBPF/TProxy
+	for _, in := range []string{"", "tun", "mips", "gvisor", "MIPS", "unknown"} {
+		out, err := patchConfig(raw, 42, in)
 		if err != nil {
-			t.Fatalf("patchConfig(%q): %v", c.in, err)
+			t.Fatalf("patchConfig(%q): %v", in, err)
 		}
 		var doc map[string]any
 		if err := yaml.Unmarshal(out, &doc); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		tun, _ := doc["tun"].(map[string]any)
-		if got := tun["stack"]; got != c.want {
-			t.Fatalf("stack(%q) = %v, want %s", c.in, got, c.want)
+		if tun["stack"] != "mips" || tun["enable"] != true {
+			t.Fatalf("tun(%q) = %v, want enable+mips", in, tun)
 		}
 		if fd, _ := tun["file-descriptor"].(int); fd != 42 {
 			t.Fatalf("file-descriptor = %v, want 42", tun["file-descriptor"])
 		}
+		if doc["tproxy-port"] != 0 {
+			t.Fatalf("tproxy-port(%q) = %v, want 0", in, doc["tproxy-port"])
+		}
+		if ebpf, _ := doc["ebpf"].(map[string]any); ebpf["enable"] != false {
+			t.Fatalf("ebpf(%q) = %v, want disabled", in, ebpf)
+		}
+	}
+	// eBPF：tun.stack=ebpf 触发重定向、无 fd、tproxy 入站 7893
+	out, err := patchConfig(raw, 0, "ebpf")
+	if err != nil {
+		t.Fatalf("patchConfig(ebpf): %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	tun, _ := doc["tun"].(map[string]any)
+	if tun["stack"] != "ebpf" || tun["enable"] != true {
+		t.Fatalf("ebpf tun = %v, want enable+stack ebpf", tun)
+	}
+	if _, ok := tun["file-descriptor"]; ok {
+		t.Fatalf("ebpf must not carry file-descriptor: %v", tun)
+	}
+	if ebpf, _ := doc["ebpf"].(map[string]any); ebpf["enable"] != true {
+		t.Fatalf("ebpf = %v, want enabled", ebpf)
+	}
+	if doc["tproxy-port"] != 7893 {
+		t.Fatalf("tproxy-port = %v, want 7893", doc["tproxy-port"])
+	}
+	// TProxy：关 TUN、关 eBPF、只起透明入站
+	out, err = patchConfig(raw, 0, "tproxy")
+	if err != nil {
+		t.Fatalf("patchConfig(tproxy): %v", err)
+	}
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	tun, _ = doc["tun"].(map[string]any)
+	if tun["enable"] != false {
+		t.Fatalf("tproxy tun = %v, want disabled", tun)
+	}
+	if _, ok := tun["file-descriptor"]; ok {
+		t.Fatalf("tproxy must not carry file-descriptor: %v", tun)
+	}
+	if ebpf, _ := doc["ebpf"].(map[string]any); ebpf["enable"] != false {
+		t.Fatalf("ebpf = %v, want disabled", ebpf)
+	}
+	if doc["tproxy-port"] != 7893 {
+		t.Fatalf("tproxy-port = %v, want 7893", doc["tproxy-port"])
 	}
 }
 
@@ -45,7 +85,7 @@ func TestHandleTunStack(t *testing.T) {
 	s := &appState{profileState: map[string]any{}}
 	rec := httptest.NewRecorder()
 	s.handleTunStack(rec, httptest.NewRequest(http.MethodGet, "/api/tun-stack", nil))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"gvisor"`) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"tun"`) {
 		t.Fatalf("GET default: %d %s", rec.Code, rec.Body.String())
 	}
 	// bad stack rejected
@@ -54,19 +94,27 @@ func TestHandleTunStack(t *testing.T) {
 	if rec.Code != 400 {
 		t.Fatalf("PUT invalid: %d", rec.Code)
 	}
-	// mips accepted & persisted in profileState
+	// ebpf accepted & persisted in profileState
 	rec = httptest.NewRecorder()
-	s.handleTunStack(rec, httptest.NewRequest(http.MethodPut, "/api/tun-stack", strings.NewReader(`{"stack":"mips"}`)))
+	s.handleTunStack(rec, httptest.NewRequest(http.MethodPut, "/api/tun-stack", strings.NewReader(`{"stack":"ebpf"}`)))
 	if rec.Code != 200 {
-		t.Fatalf("PUT mips: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT ebpf: %d %s", rec.Code, rec.Body.String())
 	}
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["stack"] != "mips" {
-		t.Fatalf("PUT mips body: %s", rec.Body.String())
+	if out["stack"] != "ebpf" {
+		t.Fatalf("PUT ebpf body: %s", rec.Body.String())
 	}
-	if got := s.tunStack(); got != "mips" {
-		t.Fatalf("tunStack() = %s, want mips", got)
+	if got := s.takeoverMode(); got != "ebpf" {
+		t.Fatalf("takeoverMode() = %s, want ebpf", got)
+	}
+	// legacy mips/gvisor normalize to tun
+	for _, legacy := range []string{"mips", "gvisor"} {
+		rec = httptest.NewRecorder()
+		s.handleTunStack(rec, httptest.NewRequest(http.MethodPut, "/api/tun-stack", strings.NewReader(`{"stack":"`+legacy+`"}`)))
+		if rec.Code != 200 || s.takeoverMode() != "tun" {
+			t.Fatalf("PUT %s: %d mode=%s", legacy, rec.Code, s.takeoverMode())
+		}
 	}
 }
 

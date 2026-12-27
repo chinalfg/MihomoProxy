@@ -54,6 +54,14 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.serveStatic(w, strings.TrimPrefix(path, "/static/"))
 	case path == "/api/overview" && method == http.MethodGet:
 		writeJSON(w, 200, s.overview())
+	case path == "/api/traffic-summary" && method == http.MethodGet:
+		// 首页实时流量：不走 overview 的 10 秒缓存，直接读内核累计量
+		conns := s.ctlGetConnSummary()
+		writeJSON(w, 200, map[string]any{
+			"downloadTotal": conns.downloadTotal,
+			"uploadTotal":   conns.uploadTotal,
+			"connections":   conns.count,
+		})
 	case path == "/api/egress" && method == http.MethodGet:
 		refresh := r.URL.Query().Get("refresh") == "1"
 		writeJSON(w, 200, s.egress(refresh))

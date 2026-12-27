@@ -90,6 +90,21 @@ public class MihomoVpnService extends VpnService {
     }
 
     private void startTunnel() throws Exception {
+        String mode = TakeoverModeStore.getMode(this);
+        if (!TakeoverModeStore.MODE_TUN.equals(mode)) {
+            // eBPF/TProxy 接管不建 VPN TUN：建了流量会进无人读取的 TUN 黑洞。
+            // 内核按配置起 eBPF 重定向 / TProxy 入站（需要 root，失败看日志）。
+            log("info", "接管方式 " + TakeoverModeStore.label(mode)
+                    + "，不建立 VPN，直接启动内核（需要 root）");
+            try {
+                Mobilebox.coreStart(0L);
+            } catch (Throwable t) {
+                Log.e(MihomoBoxApp.TAG, "coreStart failed", t);
+                throw new IllegalStateException("内核启动失败: " + t.getMessage());
+            }
+            log("info", "内核已启动");
+            return;
+        }
         log("info", "正在建立 TUN 接口");
         Builder builder = new Builder();
         builder.addAddress("172.19.0.1", 30);

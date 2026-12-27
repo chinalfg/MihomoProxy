@@ -1,7 +1,7 @@
 // Package mobilebox embeds the mihomo core and the Mihomo Box HTTP API so the
 // Android application can run everything in a single process. The VpnService
-// creates a TUN file descriptor and hands it to CoreStart; mihomo then serves
-// the TUN with its selected stack (gVisor by default, Mips optional) while this
+// creates a TUN file descriptor and hands it to CoreStart in TUN takeover
+// mode; eBPF/TProxy modes start the core without a TUN fd. This
 // package serves the web UI on
 // 127.0.0.1.
 package mobilebox
@@ -324,7 +324,7 @@ func (s *appState) startCore(fd int) error {
 	if s.running {
 		return nil
 	}
-	if fd <= 0 {
+	if fd <= 0 && s.takeoverMode() == "tun" {
 		return errors.New("无效的 TUN 文件描述符")
 	}
 	entry, ok := s.selectedCore()
@@ -368,21 +368,28 @@ func (s *appState) restartCore(fd int) error {
 	return s.startCore(fd)
 }
 
-func normalizeTunStack(v any) string {
+// normalizeTakeoverMode maps the persisted choice to a takeover mode:
+// "tun" (system VPN TUN), "ebpf" (eBPF redirect into the TProxy inbound) or
+// "tproxy" (TProxy inbound only, traffic redirected by iptables). Legacy
+// TUN-stack values ("mips"/"gvisor") and anything unknown mean TUN.
+func normalizeTakeoverMode(v any) string {
 	raw, _ := v.(string)
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "mips":
-		return "mips"
+	case "ebpf":
+		return "ebpf"
+	case "tproxy":
+		return "tproxy"
 	default:
-		return "gvisor"
+		return "tun"
 	}
 }
 
-// tunStack returns the persisted TUN stack choice ("gvisor" or "mips").
-func (s *appState) tunStack() string {
+// takeoverMode returns the persisted takeover mode. The profileState key
+// keeps its legacy name "tun_stack" so old saves migrate in place.
+func (s *appState) takeoverMode() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return normalizeTunStack(s.profileState["tun_stack"])
+	return normalizeTakeoverMode(s.profileState["tun_stack"])
 }
 
 type patchOptions struct {
@@ -395,10 +402,11 @@ type patchOptions struct {
 	kernel     map[string]any
 }
 
-// patchConfig injects Android TUN fields into the active profile without
-// touching the stored YAML.
-func patchConfig(raw []byte, fd int, stack string) ([]byte, error) {
-	return patchConfigWith(raw, fd, stack, patchOptions{})
+// patchConfig injects the takeover fields for the given mode ("tun",
+// "ebpf" or "tproxy"; legacy stack names mean TUN) into the active profile
+// without touching the stored YAML.
+func patchConfig(raw []byte, fd int, mode string) ([]byte, error) {
+	return patchConfigWith(raw, fd, mode, patchOptions{})
 }
 
 // kernelGroupConfigured reports whether one kernel-settings group (DNS or
@@ -530,7 +538,7 @@ func applyKernelSniffer(doc map[string]any, ks map[string]any) {
 
 // patchConfigWith is patchConfig plus optional controller/mode fields used
 // when the profile is handed to an external core process.
-func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byte, error) {
+func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("YAML 解析失败: %w", err)
@@ -587,22 +595,46 @@ func patchConfigWith(raw []byte, fd int, stack string, opts patchOptions) ([]byt
 
 	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
 	applyCustomHostProviders(doc["proxy-providers"], opts.host, opts.syncSNI)
+	// 接管方式三选一，互斥下发，配置里原有的其它接管字段一律关掉，
+	// 否则选了 eBPF 还残留 tproxy/ebpf 旧值会双重接管。
 	tun, _ := doc["tun"].(map[string]any)
 	if tun == nil {
 		tun = map[string]any{}
 	}
-	tun["enable"] = true
-	tun["stack"] = normalizeTunStack(stack)
-	tun["file-descriptor"] = fd
-	tun["auto-route"] = false
-	tun["auto-detect-interface"] = false
-	tun["inet4-address"] = []any{tunAddr4}
-	tun["inet6-address"] = []any{tunAddr6}
-	if _, ok := tun["dns-hijack"]; !ok {
-		tun["dns-hijack"] = []any{"any:53"}
-	}
-	if _, ok := tun["mtu"]; !ok {
-		tun["mtu"] = 9000
+	switch normalizeTakeoverMode(mode) {
+	case "ebpf":
+		// 内核认 tun.stack=ebpf（等价 ebpf.enable）：cgroup 重定向把流量
+		// 送进 tproxy 入站。不能带 file-descriptor，否则内核还会 attach
+		// VPN TUN 双重接管。需要 root + cgroup v2，加载失败内核只告警。
+		tun["enable"] = true
+		tun["stack"] = "ebpf"
+		delete(tun, "file-descriptor")
+		doc["ebpf"] = map[string]any{"enable": true}
+		doc["tproxy-port"] = 7893
+	case "tproxy":
+		// 只起透明入站，流量靠 iptables TPROXY/REDIRECT 送进来（需 root
+		// 规则，App 不代设）。TUN 关掉，不建 VPN。
+		tun["enable"] = false
+		delete(tun, "stack")
+		delete(tun, "file-descriptor")
+		doc["ebpf"] = map[string]any{"enable": false}
+		doc["tproxy-port"] = 7893
+	default: // tun：系统 VPN TUN，栈固定 mips（Dance RS 默认高性能栈）
+		tun["enable"] = true
+		tun["stack"] = "mips"
+		tun["file-descriptor"] = fd
+		tun["auto-route"] = false
+		tun["auto-detect-interface"] = false
+		tun["inet4-address"] = []any{tunAddr4}
+		tun["inet6-address"] = []any{tunAddr6}
+		if _, ok := tun["dns-hijack"]; !ok {
+			tun["dns-hijack"] = []any{"any:53"}
+		}
+		if _, ok := tun["mtu"]; !ok {
+			tun["mtu"] = 9000
+		}
+		doc["ebpf"] = map[string]any{"enable": false}
+		doc["tproxy-port"] = 0
 	}
 	doc["tun"] = tun
 	return yaml.Marshal(doc)

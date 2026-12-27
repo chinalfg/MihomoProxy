@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import com.mihomobox.app.TakeoverModeStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -737,7 +738,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         ThemeStore.init(context)
         delayTimeout = ThemeStore.delayTimeoutMs()
         try {
-            tunStack = Api.request("GET", "/api/tun-stack").optString("stack", "gvisor")
+            val stack = Api.request("GET", "/api/tun-stack").optString("stack", "tun")
+            tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
+            TakeoverModeStore.setMode(context, tunStack)
         } catch (e: Exception) {
             // 保持未知显示
         }
@@ -946,11 +949,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     }
                 }
 
-                SectionTitle(p, "TUN 栈")
+                SectionTitle(p, "接管方式")
                 S2Card(p) {
                     Segmented(
                         p,
-                        listOf("gvisor" to "gVisor", "mips" to "Mips"),
+                        listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy"),
                         selected = tunStack,
                         enabled = busy == null,
                     ) { next ->
@@ -961,11 +964,12 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                                     "PUT", "/api/tun-stack", JSONObject().put("stack", next)
                                 )
                                 tunStack = res.optString("stack", next).ifBlank { next }
+                                TakeoverModeStore.setMode(context, tunStack)
                                 val suffix = if (res.optBoolean("restarted")) "，内核重启中" else ""
                                 toast(
                                     context,
-                                    "TUN 栈已切换为 " +
-                                        (if (tunStack == "mips") "Mips" else "gVisor") + suffix,
+                                    "接管方式已切换为 " +
+                                        TakeoverModeStore.label(tunStack) + suffix,
                                 )
                                 refreshOverviewDelayed()
                             } catch (e: Exception) {
@@ -978,7 +982,8 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     Spacer(Modifier.height(10.dp))
                     NoteText(
                         p,
-                        "Dance RS 固定 smoltcp，切换仅对 mihomo 内核生效。切换后会自动重启内核。",
+                        "TUN 走系统 VPN；eBPF/TProxy 不建 VPN，需要 root（eBPF 重定向 / iptables 规则），" +
+                            "没 root 时流量不会被接管。切换后会自动重启内核。",
                     )
                 }
 

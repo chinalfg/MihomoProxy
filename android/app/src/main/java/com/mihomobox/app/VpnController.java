@@ -25,7 +25,9 @@ public class VpnController implements Callbacks {
 
     @Override
     public void startVPN() throws Exception {
-        Intent prepare = VpnService.prepare(app);
+        // eBPF/TProxy 接管不建 VPN，不需要 VPN 权限。
+        boolean needVpn = TakeoverModeStore.MODE_TUN.equals(TakeoverModeStore.getMode(app));
+        Intent prepare = needVpn ? VpnService.prepare(app) : null;
         if (prepare != null) {
             log("warning", "VPN 权限尚未授予，请在应用弹窗中允许");
             throw new IllegalStateException("尚未授予 VPN 权限：请在应用弹窗中点击「允许」，或重新打开应用后再试");

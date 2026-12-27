@@ -9,13 +9,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// handleTunStack serves GET/PUT /api/tun-stack so the web UI can pick the TUN
-// stack without editing YAML. Changing the stack restarts a running core so
-// the new stack takes effect immediately.
+// handleTunStack serves GET/PUT /api/tun-stack so the UI can pick the
+// takeover mode (tun/ebpf/tproxy) without editing YAML. The endpoint and
+// the "stack" field keep their legacy names; legacy values mips/gvisor are
+// accepted and mean TUN. Changing the mode restarts a running core (via
+// RestartVPN, which re-decides whether to establish the VPN TUN).
 func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, map[string]any{"stack": s.tunStack()})
+		writeJSON(w, 200, map[string]any{"stack": s.takeoverMode()})
 	case http.MethodPut:
 		var body struct {
 			Stack string `json:"stack"`
@@ -25,8 +27,12 @@ func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stack := strings.ToLower(strings.TrimSpace(body.Stack))
-		if stack != "gvisor" && stack != "mips" {
-			writeErr(w, 400, "不支持的 TUN 栈（仅支持 gvisor / mips）")
+		switch stack {
+		case "tun", "ebpf", "tproxy":
+		case "mips", "gvisor": // 旧版 TUN 栈选项，归一为 TUN 接管
+			stack = "tun"
+		default:
+			writeErr(w, 400, "不支持的接管方式（仅支持 TUN / eBPF / TProxy）")
 			return
 		}
 		s.mu.Lock()
@@ -38,10 +44,10 @@ func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 		s.saveState()
 		s.mu.Unlock()
 		restarted := false
-		if normalizeTunStack(prev) != stack {
+		if normalizeTakeoverMode(prev) != stack {
 			restarted = s.triggerRestart()
 		}
-		s.appendLog("info", "[app] tun stack -> "+stack)
+		s.appendLog("info", "[app] takeover mode -> "+stack)
 		writeJSON(w, 200, map[string]any{"stack": stack, "restarted": restarted})
 	default:
 		writeErr(w, 405, "Method Not Allowed")
