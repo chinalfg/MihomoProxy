@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -130,7 +132,30 @@ var ctlHTTPClient = &http.Client{
 	},
 }
 
+// 内核控制接口短暂的熔断窗口：控制接口被内核（如加载大量 provider）卡住时，
+// 每次页面轮询都等满 3 秒会占满 WebView 的并发连接，导致日志/流量监控等
+// 独立接口也排队超时。失败后 3 秒内直接快速返回，让页面保持可用并在之后
+// 自动重试恢复。
+var ctlDownUntil atomic.Int64
+
+const ctlRetryAfter = 3 * time.Second
+
+func ctlDown() bool {
+	return time.Now().UnixNano() < ctlDownUntil.Load()
+}
+
+func markCtlDown() {
+	ctlDownUntil.Store(time.Now().Add(ctlRetryAfter).UnixNano())
+}
+
+func markCtlUp() {
+	ctlDownUntil.Store(0)
+}
+
 func (s *appState) ctlGet(path string) map[string]any {
+	if ctlDown() {
+		return nil
+	}
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d%s", ctlHost, ctlPort, path), nil)
 	if err != nil {
 		return nil
@@ -138,6 +163,7 @@ func (s *appState) ctlGet(path string) map[string]any {
 	req.Header.Set("Authorization", "Bearer "+s.secret)
 	resp, err := ctlHTTPClient.Do(req)
 	if err != nil {
+		markCtlDown()
 		return nil
 	}
 	defer resp.Body.Close()
@@ -146,8 +172,10 @@ func (s *appState) ctlGet(path string) map[string]any {
 	}
 	var out map[string]any
 	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		markCtlDown()
 		return nil
 	}
+	markCtlUp()
 	return out
 }
 
@@ -162,6 +190,9 @@ type connSummary struct {
 // a tiny typed struct avoids allocating metadata maps on every poll.
 func (s *appState) ctlGetConnSummary() connSummary {
 	var zero connSummary
+	if ctlDown() {
+		return zero
+	}
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d/connections", ctlHost, ctlPort), nil)
 	if err != nil {
 		return zero
@@ -169,6 +200,7 @@ func (s *appState) ctlGetConnSummary() connSummary {
 	req.Header.Set("Authorization", "Bearer "+s.secret)
 	resp, err := ctlHTTPClient.Do(req)
 	if err != nil {
+		markCtlDown()
 		return zero
 	}
 	defer resp.Body.Close()
@@ -181,8 +213,10 @@ func (s *appState) ctlGetConnSummary() connSummary {
 		Connections   []struct{} `json:"connections"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		markCtlDown()
 		return zero
 	}
+	markCtlUp()
 	return connSummary{downloadTotal: out.DownloadTotal, uploadTotal: out.UploadTotal, count: len(out.Connections)}
 }
 
@@ -243,6 +277,10 @@ func (s *appState) handleConnections(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"connections": []any{}, "total": 0, "running": false})
 		return
 	}
+	if ctlDown() {
+		writeErr(w, 503, "内核控制接口响应超时，请稍后重试")
+		return
+	}
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d/connections", ctlHost, ctlPort), nil)
 	if err != nil {
 		writeErr(w, 502, "内核接口请求失败: "+err.Error())
@@ -251,6 +289,7 @@ func (s *appState) handleConnections(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+s.secret)
 	resp, err := ctlHTTPClient.Do(req)
 	if err != nil {
+		markCtlDown()
 		writeErr(w, 502, "读取活跃连接超时或失败: "+err.Error())
 		return
 	}
@@ -265,9 +304,11 @@ func (s *appState) handleConnections(w http.ResponseWriter, r *http.Request) {
 		Connections   []connItem `json:"connections"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		markCtlDown()
 		writeErr(w, 502, "解析活跃连接失败: "+err.Error())
 		return
 	}
+	markCtlUp()
 	sort.Slice(out.Connections, func(i, j int) bool {
 		return out.Connections[i].Download > out.Connections[j].Download
 	})
@@ -356,12 +397,17 @@ func (s *appState) connSummaryCached() connSummary {
 }
 
 func (s *appState) overview() map[string]any {
-	configs := s.ctlGetCached("/configs")
+	var configs, version map[string]any
+	var conns connSummary
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); configs = s.ctlGetCached("/configs") }()
+	go func() { defer wg.Done(); conns = s.connSummaryCached() }()
+	go func() { defer wg.Done(); version = s.ctlGetCached("/version") }()
+	wg.Wait()
 	if configs == nil {
 		configs = map[string]any{}
 	}
-	conns := s.connSummaryCached()
-	version := s.ctlGetCached("/version")
 	if version == nil {
 		version = map[string]any{}
 	}

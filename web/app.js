@@ -1304,7 +1304,7 @@
   // 首页「活跃连接」卡片点击后，在底部弹层里展示实时会话列表。
   function openConnsModal() {
     openModal('活跃连接',
-      '<div class="bb-note" id="sessionNote">当前配置：—</div>' +
+      '<div class="bb-note" id="sessionNote">当前配置：' + esc((state.overview && state.overview.active) || '—') + '</div>' +
       '<div id="homeConns" class="home-conns"><div class="empty">正在读取会话…</div></div>' +
       '<div class="bb-btn-row"><button class="bb-pill-btn sm" id="homeConnsAll">' + (state.homeConnsAll ? '收起' : '查看全部') + '</button></div>'
     );
@@ -1323,6 +1323,8 @@
       const list = ((data && data.connections) || []).slice()
         .sort((a, b) => (b.download || 0) - (a.download || 0));
       const total = data && typeof data.total === 'number' ? data.total : list.length;
+      const sn = el('sessionNote');
+      if (sn) sn.textContent = '当前配置：' + ((state.overview && state.overview.active) || '—');
       const box2 = el('homeConns'); if (!box2) return;
       if (el('tileConns')) el('tileConns').textContent = String(total);
       if (el('tileConns2')) el('tileConns2').textContent = String(total);
@@ -1439,7 +1441,7 @@
     if (state.overview && !state.overview.running) return; // 停止时 updateHome 已归零
     trafficBusy = true;
     try {
-      const data = await api('/api/traffic-summary');
+      const data = await api('/api/traffic-summary', { timeoutMs: 5000 });
       const now = Date.now();
       const down = data.downloadTotal || 0;
       const up = data.uploadTotal || 0;
@@ -1468,7 +1470,7 @@
     if (overviewBusy) return;
     overviewBusy = true;
     try {
-      const ov = await api('/api/overview');
+      const ov = await api('/api/overview', { timeoutMs: 10000 });
       updateSpeeds(ov);
       state.overview = ov;
       updateHeaderSub();
@@ -1605,7 +1607,7 @@
     if (btn) btn.classList.add('spin');
     try {
       if (force) await api('/api/quota/refresh', { method: 'POST', timeoutMs: 60000 });
-      state.quota = await api('/api/quota');
+      state.quota = await api('/api/quota', { timeoutMs: 8000 });
       updateQuota();
     } catch (e) {
       if (force) toast(e.message);
@@ -1622,7 +1624,7 @@
     const btn = el('refreshNet');
     if (btn) btn.classList.add('spin');
     try {
-      const data = await api('/api/egress' + (force ? '?refresh=1' : ''));
+      const data = await api('/api/egress' + (force ? '?refresh=1' : ''), { timeoutMs: 12000 });
       state.egress = data;
       renderEgress();
     } catch (e) {
@@ -1816,9 +1818,9 @@
     view.innerHTML = html;
   }
 
-  async function loadProxies() {
+  async function loadProxies(timeoutMs) {
     try {
-      const data = await api('/api/mihomo/proxies');
+      const data = await api('/api/mihomo/proxies', { timeoutMs: timeoutMs || 15000 });
       state.proxies = data;
       if (state.tab === 'proxies') renderProxies();
       if (state.tab === 'home') updateHome();
@@ -3167,6 +3169,7 @@
         '<button class="btn sm" id="clearLogView">清空视图</button></div>' +
         '<div class="log-list" id="logList"></div>';
       renderLogs();
+      loadLogs(false);
       const btn = el('clearLogView');
       if (btn) btn.addEventListener('click', () => { state.logs = []; renderLogs(); });
     } else if (state.toolsTab === 'unicom') {
@@ -3910,7 +3913,7 @@
     logsBusy = true;
     try {
       const lastId = state.logs.length ? state.logs[state.logs.length - 1].id : 0;
-      const data = await api('/api/logs?after=' + (append ? lastId : 0));
+      const data = await api('/api/logs?after=' + (append ? lastId : 0), { timeoutMs: 6000 });
       const items = (data && data.logs) || [];
       if (append) {
         const known = new Set(state.logs.map((l) => l.id));
@@ -4045,7 +4048,7 @@
   render();
     if (tab === 'home') {
       refreshOverview();
-      loadProxies();
+      loadProxies(7000);
       if (!state.egress) loadEgress(false);
       loadQuota(false);
       loadTunStack();
@@ -4436,6 +4439,7 @@
         '<button class="btn sm" id="clearLogView">清空视图</button></div>' +
         '<div class="log-list" id="logList"></div>');
       renderLogs();
+      loadLogs(false);
       const cb = el('clearLogView');
       if (cb) cb.addEventListener('click', () => { state.logs = []; renderLogs(); });
       return;

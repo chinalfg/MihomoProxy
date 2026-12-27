@@ -325,6 +325,10 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "内核未运行")
 		return
 	}
+	if r.Method == http.MethodGet && ctlDown() {
+		writeErr(w, 503, "内核控制接口响应超时，请稍后重试")
+		return
+	}
 	req, err := http.NewRequest(r.Method, target, bytes.NewReader(body))
 	if err != nil {
 		writeErr(w, 502, "内核接口请求失败: "+err.Error())
@@ -334,12 +338,28 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	resp, err := (&http.Client{Timeout: 25 * time.Second}).Do(req)
+	// 首页加载会请求 /proxies；内核控制接口卡顿时别让它长时间占住连接。
+	proxyList := r.Method == http.MethodGet && strings.Trim(strings.TrimSuffix(suffix, "/"), "/") == "proxies"
+	timeout := 25 * time.Second
+	if proxyList {
+		timeout = 8 * time.Second
+	}
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
+		if proxyList {
+			markCtlDown()
+		}
 		writeErr(w, 502, "内核接口请求失败: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
+	if proxyList {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			markCtlUp()
+		} else {
+			markCtlDown()
+		}
+	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}

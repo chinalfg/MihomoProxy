@@ -192,20 +192,26 @@ func (s *appState) handleUnicomQuery(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 405, "Method Not Allowed")
 		return
 	}
+	// 网络查询期间不持 unicomMu：否则页面的 GET /api/unicom 会跟着卡住，
+	// 运营商接口慢时整页一直「正在读取…」。
 	s.unicomMu.Lock()
-	defer s.unicomMu.Unlock()
 	st := s.loadUnicom()
+	s.unicomMu.Unlock()
 	if st.Cookie == "" && (st.AppID == "" || st.Token == "") {
 		writeErr(w, 400, "请先在线获取 Cookie，或填写并保存 AppID 与 token_online")
 		return
 	}
 	if err := s.unicomDoQuery(&st); err != nil {
 		st.LastError = err.Error()
+		s.unicomMu.Lock()
 		s.saveUnicom(st)
+		s.unicomMu.Unlock()
 		writeErr(w, 502, err.Error())
 		return
 	}
+	s.unicomMu.Lock()
 	s.saveUnicom(st)
+	s.unicomMu.Unlock()
 	writeJSON(w, 200, s.unicomPayload(st))
 }
 

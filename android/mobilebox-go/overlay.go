@@ -306,9 +306,11 @@ func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 	tryUnicom, tryTelecom := s.overlayTryUnicom, s.overlayTryTelecom
 	s.overlayMu.Unlock()
 
+	// 查询可能要十几秒，期间不要让 /api/unicom、/api/overlay 的读取请求
+	// 一起堵在 unicomMu 上；只在读写文件时短暂加锁。
 	s.unicomMu.Lock()
-	defer s.unicomMu.Unlock()
 	st := s.loadUnicom()
+	s.unicomMu.Unlock()
 
 	// 联通、电信各按自己的 QueriedAt 判断到期：以前只看联通，
 	// 联通没查过时 due 恒真，电信会被 15 秒轮询反复查询。
@@ -322,9 +324,13 @@ func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 			// 否则悬浮窗永远停在「查询中…」，电信也不查了。
 			st.LastError = err.Error()
 		}
+		s.unicomMu.Lock()
 		s.saveUnicom(st)
+		s.unicomMu.Unlock()
 	}
+	s.unicomMu.Lock()
 	tc := s.loadTelecom()
+	s.unicomMu.Unlock()
 	if overlayDue(now, tc.QueriedAt, tryTelecom, cfg.IntervalMin, body.Force) &&
 		tc.Phone != "" && (tc.Token != "" || tc.Password != "") {
 		s.overlayMu.Lock()
@@ -333,7 +339,9 @@ func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 		if err := telecomDoQuery(&tc); err != nil {
 			tc.LastError = err.Error()
 		}
+		s.unicomMu.Lock()
 		s.saveTelecom(tc)
+		s.unicomMu.Unlock()
 	}
 	writeJSON(w, 200, s.overlayPayload(cfg, st))
 }

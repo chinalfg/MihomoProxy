@@ -151,20 +151,25 @@ func (s *appState) handleTelecomQuery(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 405, "Method Not Allowed")
 		return
 	}
+	// 网络查询期间不持 unicomMu，避免 GET /api/telecom 被慢查询堵住。
 	s.unicomMu.Lock()
-	defer s.unicomMu.Unlock()
 	st := s.loadTelecom()
+	s.unicomMu.Unlock()
 	if st.Phone == "" || (st.Password == "" && st.Token == "") {
 		writeErr(w, 400, "请先填写电信手机号与服务密码，或短信登录")
 		return
 	}
 	if err := telecomDoQuery(&st); err != nil {
 		st.LastError = err.Error()
+		s.unicomMu.Lock()
 		s.saveTelecom(st)
+		s.unicomMu.Unlock()
 		writeErr(w, 502, err.Error())
 		return
 	}
+	s.unicomMu.Lock()
 	s.saveTelecom(st)
+	s.unicomMu.Unlock()
 	writeJSON(w, 200, telecomPayload(st))
 }
 

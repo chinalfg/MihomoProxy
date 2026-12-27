@@ -749,6 +749,13 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	for k, v := range opts.overrides {
 		doc[k] = v
 	}
+	// 内置完整配置默认 log-level: silent/空会让日志页永远抓不到内核输出；
+	// 用户自己通过设置改过日志等级则保留。
+	if _, set := opts.overrides["log-level"]; !set {
+		if lv, _ := doc["log-level"].(string); strings.TrimSpace(lv) == "" || strings.EqualFold(strings.TrimSpace(lv), "silent") {
+			doc["log-level"] = "info"
+		}
+	}
 	applyKernelSettings(doc, opts.kernel)
 	if on, _ := doc["allow-lan"].(bool); on {
 		// allow-lan 开了但 bind-address 仍是 127.0.0.1 时局域网连不进来，
