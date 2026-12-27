@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 )
 
 func (s *appState) fetchWithInfo(rawURL string) (string, *userInfo, error) {
+	if u, err := url.Parse(rawURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", nil, errors.New("订阅链接仅支持 http/https")
+	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
@@ -25,9 +29,12 @@ func (s *appState) fetchWithInfo(rawURL string) (string, *userInfo, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil, fmt.Errorf("下载订阅失败: HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
 	if err != nil {
 		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
+	}
+	if len(body) > 8<<20 {
+		return "", nil, errors.New("订阅内容超过 8MB，已拒绝导入")
 	}
 	return string(body), parseUserInfo(resp.Header.Get("subscription-userinfo")), nil
 }
@@ -42,7 +49,7 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 		URL     string `json:"url"`
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&body); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
@@ -69,6 +76,8 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (string, error) {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
 	if strings.TrimSpace(rawName) == "" {
 		rawName = "订阅-" + time.Now().Format("0102-1504")
 	}
@@ -96,18 +105,24 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (
 	}
 	s.meta[name] = entry
 	s.saveMeta()
-	if s.activeName() == "" {
+	needActivate := s.activeNameLocked() == ""
+	s.mu.Unlock()
+	if needActivate {
+		// compose 可能跑脚本数秒，不能持 s.mu 堵住所有接口
 		if raw, err := os.ReadFile(path); err == nil {
 			merged, warnings := composeConfig(name, raw)
 			_ = os.WriteFile(s.activePath, merged, 0o600)
-			s.profileState["active"] = name
-			s.saveState()
+			s.mu.Lock()
+			if s.activeNameLocked() == "" {
+				s.profileState["active"] = name
+				s.saveState()
+			}
+			s.mu.Unlock()
 			for _, wmsg := range warnings {
 				s.appendLog("warning", wmsg)
 			}
 		}
 	}
-	s.mu.Unlock()
 	return name, nil
 }
 
@@ -165,6 +180,8 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 // updateProfile renames a profile and/or updates its subscription URL. Renaming
 // carries over metadata, per-profile resources and the active selection.
 func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (map[string]any, error) {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
 		return nil, err
@@ -197,7 +214,7 @@ func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (ma
 			}
 			s.meta[target] = entry
 			delete(s.meta, name)
-			wasActive := s.activeName() == name
+			wasActive := s.activeNameLocked() == name
 			if wasActive {
 				s.profileState["active"] = target
 				s.saveState()
@@ -235,19 +252,23 @@ func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (ma
 }
 
 func (s *appState) removeProfile(rawName string) error {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.activeName() == name {
+	if s.activeNameLocked() == name {
 		return errors.New("不能删除正在使用的配置")
 	}
 	if _, err := os.Stat(path); err != nil {
 		return errors.New("配置不存在")
 	}
-	_ = os.Remove(path)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	delete(s.meta, name)
 	forgetProfileResources(name)
 	s.saveMeta()
@@ -255,6 +276,8 @@ func (s *appState) removeProfile(rawName string) error {
 }
 
 func (s *appState) activateProfile(rawName string) error {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
 		return err
@@ -282,6 +305,8 @@ func (s *appState) activateProfile(rawName string) error {
 }
 
 func (s *appState) refreshProfile(rawName string) error {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
 		return err
@@ -316,7 +341,7 @@ func (s *appState) refreshProfile(rawName string) error {
 		s.meta[name]["subscription"] = userInfoMap(info)
 	}
 	s.saveMeta()
-	active := s.activeName() == name
+	active := s.activeNameLocked() == name
 	s.mu.Unlock()
 	if active {
 		merged, warnings := composeConfig(name, []byte(content))
@@ -346,6 +371,8 @@ func (s *appState) handleRawGet(w http.ResponseWriter, rawName string) {
 }
 
 func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName string) {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
 		writeErr(w, 400, err.Error())

@@ -417,7 +417,11 @@ func telecomQueryV2(st *telecomStore) error {
 		"account": telecomTrans(st.Phone), "billingCycle": time.Now().Format("200601"),
 		"queryFlag": "0", "shopId": "20004", "clientType": "1",
 	})
-	if err == nil {
+	if err != nil {
+		// 流量包查询失败不能当 0 流量写成功：会显示 0 且悬浮窗不再重试
+		return fmt.Errorf("电信流量查询失败: %v", err)
+	}
+	{
 		data := telecomMap(rdPkg["data"])
 		off := telecomMap(data["productOFFRatable"])
 		pkgs, _ := off["ratableResourcePackages"].([]any)

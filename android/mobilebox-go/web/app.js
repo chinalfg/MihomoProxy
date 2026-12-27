@@ -78,7 +78,7 @@
   }
 
   async function importProfile(payload) {
-    await api('/api/profiles/import', { method: 'POST', body: JSON.stringify(payload) });
+    await api('/api/profiles/import', { method: 'POST', timeoutMs: 60000, body: JSON.stringify(payload) });
   }
 
   const state = {
@@ -161,10 +161,25 @@
     homeLogPaused: false,
   };
 
+  // 直连外网 fetch 带超时，避免按钮永久卡在"检查中/导入中"
+  async function fetchTimeout(url, options, timeoutMs) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 15000) : null;
+    try {
+      const opts = Object.assign({}, options || {});
+      if (ctrl) opts.signal = ctrl.signal;
+      return await fetch(url, opts);
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || /aborted/i.test(e.message || ''))) throw new Error('请求超时，请稍后再试');
+      throw e;
+    } finally { if (timer) clearTimeout(timer); }
+  }
+
   async function api(path, options) {
     const opts = Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {});
+    delete opts.timeoutMs;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), (options && options.timeoutMs) || 20000) : null;
     try {
       if (ctrl) opts.signal = ctrl.signal;
       const res = await fetch(path, opts);
@@ -454,12 +469,17 @@
     if (p.textContent !== sub) p.textContent = sub;
   }
 
+  let lastHeaderKey = '';
   function renderHeader() {
+    // 模式下拉打开时不重建顶栏，否则轮询每 2 秒把菜单关掉
+    const menu = el('homeModeMenu');
+    if (menu && !menu.hidden && state.tab === 'home' && !state.subpage) return;
     if (state.subpage) {
       const sub = SUBPAGES[state.subpage] || ['', ''];
       let subTitle = sub[1];
       if (state.subpage === 'resources' && state.resProfile) subTitle = '当前配置 · ' + state.resProfile;
       if (state.subpage === 'extend' && state.resProfile) subTitle = '配置 · ' + state.resProfile;
+      lastHeaderKey = '';
       $('#pageHead').innerHTML =
         '<div class="head-with-back">' +
           '<button class="round-btn" data-head="back" title="返回">' + svg('back') + '</button>' +
@@ -493,6 +513,12 @@
           '<span>' + m[1] + '</span><span class="home-mode-check">✓</span></button>').join('') +
         '</span></span>'
       : '';
+    const headerKey = [state.tab, curHomeMode, headSub || ''].join('|');
+    if (headerKey === lastHeaderKey && el('homeModePill') === (state.tab === 'home' ? el('homeModePill') : null) && $('#pageHead').innerHTML) {
+      // 内容没变不重建，避免打断下拉/动画；但切 tab 时 tab 已在 key 里
+      if (state.tab !== 'home' || el('homeModePill')) return;
+    }
+    lastHeaderKey = headerKey;
     $('#pageHead').innerHTML =
       '<div class="bb-title-wrap"><div><div class="bb-title-row"><h1 class="page-title' + (state.tab === 'home' ? ' bb-pkg' : '') + '">' + (titles[state.tab] || APP_TITLE) + '</h1>' + homeMode + '</div>' +
       (headSub ? '<p class="page-sub home-core-sub">' + esc(headSub) + '</p>' : '') + '</div></div>' +
@@ -686,7 +712,7 @@
         pa.icons[app.pkg] = icon;
       }
       const iconHtml = icon
-        ? '<img class="perapp-icon" src="' + icon + '" alt="">'
+        ? '<img class="perapp-icon" src="' + esc(icon) + '" alt="">'
         : '<span class="perapp-icon perapp-icon-fallback">' + esc(app.label.slice(0, 1)) + '</span>';
       return '<div class="perapp-row" data-perapp-pkg="' + esc(app.pkg) + '" role="button">' +
         iconHtml +
@@ -708,13 +734,6 @@
         if (view) view.scrollTop = top;
       });
     });
-  }
-
-  function sRow(icon, color, name, desc, right) {
-    return '<div class="s-row"><span class="s-ic" style="background:' + color + '">' + icon + '</span>' +
-      '<span class="s-main"><span class="s-name">' + name + '</span>' +
-      (desc ? '<span class="s-desc">' + desc + '</span>' : '') + '</span>' +
-      '<span class="s-right">' + (right || '') + '</span></div>';
   }
 
   function sRow(icon, color, name, desc, right) {
@@ -1163,19 +1182,24 @@
     loadHomeConns();
   }
 
+  let connsBusy = false;
   async function loadHomeConns() {
+    if (connsBusy) return;
     if (state.tab !== 'home' && state.tab !== 'tools') return;
     const box = el('homeConns');
     if (!box) return;
+    connsBusy = true;
     try {
-      const data = await api('/api/mihomo/connections');
+      const data = await api('/api/connections', { timeoutMs: 8000 });
       const list = ((data && data.connections) || []).slice()
         .sort((a, b) => (b.download || 0) - (a.download || 0));
-      if (el('tileConns')) el('tileConns').textContent = String(list.length);
-      if (el('tileConns2')) el('tileConns2').textContent = String(list.length);
-      if (!list.length) { box.innerHTML = '<div class="empty">当前没有活动连接</div>'; return; }
+      const total = data && typeof data.total === 'number' ? data.total : list.length;
+      const box2 = el('homeConns'); if (!box2) return;
+      if (el('tileConns')) el('tileConns').textContent = String(total);
+      if (el('tileConns2')) el('tileConns2').textContent = String(total);
+      if (!list.length) { box2.innerHTML = '<div class="empty">当前没有活动连接</div>'; return; }
       const shown = state.homeConnsAll ? list : list.slice(0, 8);
-      box.innerHTML = shown.map((c) => {
+      box2.innerHTML = shown.map((c) => {
         const meta = c.metadata || {};
         const host = (meta.host || meta.destinationIP || '—') + (meta.destinationPort ? ':' + meta.destinationPort : '');
         const chain = (c.chains || []).slice().reverse().join(' › ');
@@ -1212,9 +1236,12 @@
           '</div></div>';
         }
         return html;
-      }).join('') + (!state.homeConnsAll && list.length > 8 ? '<div class="card-note">还有 ' + (list.length - 8) + ' 个，点「查看全部」</div>' : '');
+      }).join('') + (!state.homeConnsAll && total > 8 ? '<div class="card-note">共 ' + total + ' 个，点「查看全部」</div>' : '');
     } catch (e) {
-      box.innerHTML = '<div class="empty">会话读取失败</div>';
+      const cur = el('homeConns');
+      if (cur) cur.innerHTML = '<div class="empty">会话读取失败：' + esc(e.message || e) + '</div>';
+    } finally {
+      connsBusy = false;
     }
   }
 
@@ -1439,7 +1466,7 @@
       state.hostOverride = d;
       updateHomeHost();
       return d;
-    }).catch(() => state.hostOverride);
+    }).catch(() => { state.hostLoaded = false; return state.hostOverride; });
   }
 
   async function loadQuota(force) {
@@ -1448,7 +1475,7 @@
     const btn = el('quotaRefresh');
     if (btn) btn.classList.add('spin');
     try {
-      if (force) await api('/api/quota/refresh', { method: 'POST' });
+      if (force) await api('/api/quota/refresh', { method: 'POST', timeoutMs: 60000 });
       state.quota = await api('/api/quota');
       updateQuota();
     } catch (e) {
@@ -1470,7 +1497,10 @@
       state.egress = data;
       renderEgress();
     } catch (e) {
-      renderEgress();
+      state.egress = null;
+      const dEl = el('egressDirect'); const pEl = el('egressProxied');
+      if (dEl) dEl.textContent = '获取失败，点网络检测重试';
+      if (pEl) pEl.textContent = '获取失败';
     } finally {
       state.egressLoading = false;
       if (btn) btn.classList.remove('spin');
@@ -1670,9 +1700,12 @@
     }
   }
 
+  let selectNodeBusy = false;
   async function selectNode(gi, ni) {
+    if (selectNodeBusy) return;
     const g = state.proxyGroups[gi];
     if (!g) return;
+    selectNodeBusy = true;
     const node = g.all[ni];
     try {
       await api('/api/mihomo/proxies/' + encodeURIComponent(g.name), {
@@ -1680,9 +1713,12 @@
         body: JSON.stringify({ name: node }),
       });
       toast('已切换到 ' + node);
+      state.egress = null; // 节点变了，国外出口作废，下次进首页重查
       await loadProxies();
     } catch (e) {
       toast(e.message);
+    } finally {
+      selectNodeBusy = false;
     }
   }
 
@@ -1710,7 +1746,7 @@
           try { timeoutMs = Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; } catch (e) {}
           const url = '/api/mihomo/proxies/' + encodeURIComponent(node) +
             '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
-          const out = await api(url);
+          const out = await api(url, { timeoutMs: timeoutMs + 3000 });
           delay = out && out.delay ? out.delay : 0;
         } catch (e) {
           delay = 0;
@@ -1732,7 +1768,10 @@
     }
   }
 
+  let setModeBusy = false;
   async function setMode(mode) {
+    if (setModeBusy) return;
+    setModeBusy = true;
     try {
       await api('/api/mihomo/configs', { method: 'PATCH', body: JSON.stringify({ mode: mode }) });
       if (state.overview && state.overview.running) {
@@ -1740,10 +1779,13 @@
       }
       if (state.overview && state.overview.configs) state.overview.configs.mode = mode;
       toast('代理模式已切换为 ' + modeLabel(mode)); closeModal(); if (state.tab === 'home') render();
+      state.egress = null;
       renderProxies();
       updateHome();
     } catch (e) {
       toast(e.message);
+    } finally {
+      setModeBusy = false;
     }
   }
 
@@ -1842,7 +1884,6 @@
     }
     $('#modal').classList.remove('show');
     $('#modalBody').innerHTML = '';
-    window.scrollTo(0, 0);
   }
 
   function choiceRow(id, icon, title, desc) {
@@ -2122,11 +2163,11 @@
       label.classList.add('disabled');
     }
     try {
-      const res = await fetch('/api/cores/import?name=' + encodeURIComponent(file.name || 'core'), {
+      const res = await fetchTimeout('/api/cores/import?name=' + encodeURIComponent(file.name || 'core'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: file,
-      });
+      }, 120000);
       const text = await res.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
@@ -2252,7 +2293,7 @@
       const btn = $('#hmQuotaRefresh');
       btn.disabled = true;
       try {
-        await api('/api/quota/refresh', { method: 'POST' });
+        await api('/api/quota/refresh', { method: 'POST', timeoutMs: 60000 });
         state.quota = await api('/api/quota');
         toast('配额已刷新');
       } catch (e) {
@@ -2359,9 +2400,12 @@
     }
   }
 
+  let profileActionBusy = false;
   async function handleProfileAction(act, index) {
+    if (profileActionBusy) return;
     const p = state.profiles && state.profiles.profiles ? state.profiles.profiles[index] : null;
     if (!p) return;
+    profileActionBusy = true;
     try {
       if (act === 'activate') {
         await api('/api/profiles/' + encodeURIComponent(p.name) + '/activate', { method: 'POST' });
@@ -2369,12 +2413,12 @@
         await loadProfiles();
         await refreshOverview();
       } else if (act === 'refresh') {
-        await api('/api/profiles/' + encodeURIComponent(p.name) + '/refresh', { method: 'POST' });
+        await api('/api/profiles/' + encodeURIComponent(p.name) + '/refresh', { method: 'POST', timeoutMs: 60000 });
         toast('订阅已更新');
         await loadProfiles();
         await refreshOverview();
       } else if (act === 'quota-refresh') {
-        await api('/api/quota/refresh', { method: 'POST' });
+        await api('/api/quota/refresh', { method: 'POST', timeoutMs: 60000 });
         toast('配额已刷新');
         await loadProfiles();
       } else if (act === 'quota-manual') {
@@ -2391,6 +2435,8 @@
       }
     } catch (e) {
       toast(e.message);
+    } finally {
+      profileActionBusy = false;
     }
   }
 
@@ -2767,7 +2813,9 @@
       ['更新时间', p.updated_at || '—'],
       ['订阅链接', p.source_url || '手动配置'],
     ];
-    let html = '<div class="tool-list">';
+    let html = '<div class="tool-list">' + rows.map((r) =>
+      '<div class="rule-item"><span class="rule-type">' + esc(r[0]) + '</span>' +
+      '<span class="rule-payload">' + esc(r[1] == null ? '—' : r[1]) + '</span></div>').join('');
     html += '</div><div class="modal-actions"><button class="btn" id="piOk">关闭</button></div>';
     openModal('配置详情', html);
     $('#piOk').addEventListener('click', closeModal);
@@ -2799,11 +2847,9 @@
         row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
         row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
         row('perapp', '分应用代理', '全部 / 仅选中走 / 选中不走，重启后生效', 'providers') +
-      '</div>' +
-      '<div class="bb-card bb-tool-group" style="margin-top:14px">' +
         row('cores', '内核管理', 'Dance RS / 导入 / 切换内核', 'tools') +
       '</div>' +
-      '<div class="bb-sec-title">通用</div>' +
+      '<div class="bb-sec-title">常规</div>' +
       '<div class="bb-card bb-tool-group">' +
         row('tunstack', 'TUN 栈', 'mips / gvisor，接管方式为 TUN 时生效', 'tune') +
         row('theme', '主题', '背景图、透明度、深浅色', 'moon') +
@@ -2893,7 +2939,7 @@
       btn.disabled = true;
       if (note) note.textContent = '正在检查…';
       try {
-        const res = await fetch('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest');
+        const res = await fetchTimeout('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest', null, 15000);
         if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
         const rel = await res.json();
         const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
@@ -3010,7 +3056,7 @@
           const v = line.slice(i + 1).split(',').map((x) => x.trim()).filter(Boolean);
           if (k && v.length) policy[k] = v;
         });
-        payload = Object.assign({}, state.kernelSettings, {
+        payload = {
           dns_enable: chk('#ksDnsEnable'),
           dns_mode: q('#ksDnsMode').value,
           fake_ip_range: q('#ksRange4').value.trim(),
@@ -3020,22 +3066,21 @@
           fake_ip_filter: lines('#ksFilter'),
           respect_rules: chk('#ksRespect'),
           nameserver_policy: policy,
-        });
+        };
       } else {
-        payload = Object.assign({}, state.kernelSettings, {
+        payload = {
           sniffer_enable: chk('#ksSnEnable'),
           sniffer_override: chk('#ksSnOverride'),
           sniff_tls: chk('#ksSnTls'),
           sniff_http: chk('#ksSnHttp'),
           sniff_quic: chk('#ksSnQuic'),
-        });
+        };
       }
-      payload.configured = true;
       saveBtn.disabled = true;
       saveBtn.textContent = '保存中…';
       try {
         const res = await api('/api/kernel-settings', { method: 'PUT', body: JSON.stringify(payload) });
-        state.kernelSettings = payload;
+        state.kernelSettings = Object.assign({}, state.kernelSettings, payload);
         toast(res && res.restarted ? '已保存，内核重启中' : '已保存');
         setTimeout(async () => { await refreshOverview(); if (state.tab === 'tools') renderTools(); }, 2200);
       } catch (e) {
@@ -3047,7 +3092,7 @@
     if (resetBtn) resetBtn.addEventListener('click', async () => {
       resetBtn.disabled = true;
       try {
-        const res = await api('/api/kernel-settings', { method: 'PUT', body: JSON.stringify({ reset: true }) });
+        const res = await api('/api/kernel-settings', { method: 'PUT', body: JSON.stringify(kind === 'dns' ? { dns_configured: false } : { sniffer_configured: false }) });
         state.kernelSettings = null;
         toast(res && res.restarted ? '已恢复跟随配置，内核重启中' : '已恢复跟随配置');
         if (state.tab === 'tools') renderTools();
@@ -3204,7 +3249,7 @@
     if (sendBtn) sendBtn.addEventListener('click', async () => {
       sendBtn.disabled = true; sendBtn.textContent = '发送中…';
       try {
-        await api('/api/telecom/sms/send', { method: 'POST', body: JSON.stringify({ phone: el('tcPhone').value.trim() }) });
+        await api('/api/telecom/sms/send', { method: 'POST', timeoutMs: 90000, body: JSON.stringify({ phone: el('tcPhone').value.trim() }) });
         toast('验证码已发送');
       } catch (e) { toast(e.message); }
       sendBtn.disabled = false; sendBtn.textContent = '发送验证码';
@@ -3213,7 +3258,7 @@
     if (smsBtn) smsBtn.addEventListener('click', async () => {
       smsBtn.disabled = true; smsBtn.textContent = '登录中…';
       try {
-        state.telecom = await api('/api/telecom/sms/login', { method: 'POST', body: JSON.stringify({
+        state.telecom = await api('/api/telecom/sms/login', { method: 'POST', timeoutMs: 90000, body: JSON.stringify({
           phone: el('tcPhone').value.trim(), code: el('tcCode').value.trim() }) });
         toast('登录并查询完成');
       } catch (e) {
@@ -3378,7 +3423,7 @@
       if (!confirm('重置后「本次 / 首次查询的流量」基准会清空，确定吗？')) return;
       try {
         state.unicom = await api('/api/unicom/reset', { method: 'POST' });
-        renderTools();
+        render();
         toast('已重置流量基准');
       } catch (e) { toast(e.message); }
     });
@@ -3561,9 +3606,14 @@
     box.innerHTML = html;
   }
 
+  function logBoxNearBottom(box) {
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  }
+
   function renderLogs() {
     const box = el('logList');
     if (!box) return;
+    const follow = logBoxNearBottom(box);
     if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
     box.innerHTML = state.logs.slice(-300).map((l) => {
       const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
@@ -3571,10 +3621,14 @@
         '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
         '<span class="log-msg">' + esc(l.msg) + '</span></div>';
     }).join('');
-    box.scrollTop = box.scrollHeight;
+    if (follow) box.scrollTop = box.scrollHeight;
   }
 
+  let logsBusy = false;
   async function loadLogs(append) {
+    if (logsBusy) return;
+    if (!el('logList') && !el('homeLogs')) return; // 没日志 DOM 不白拉
+    logsBusy = true;
     try {
       const lastId = state.logs.length ? state.logs[state.logs.length - 1].id : 0;
       const data = await api('/api/logs?after=' + (append ? lastId : 0));
@@ -3590,89 +3644,15 @@
       if (state.tab === 'home' && !state.homeLogPaused) renderHomeLogs();
     } catch (e) {
       // 忽略
-    }
-  }
-
-  function renderHomeLogs() {
-    const box = el('homeLogs');
-    if (!box) return;
-    if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
-    box.innerHTML = state.logs.slice(-80).map((l) => {
-      const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
-      return '<div class="log-line"><span class="log-time">' + esc(l.time) + '</span>' +
-        '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
-        '<span class="log-msg">' + esc(l.msg) + '</span></div>';
-    }).join('');
-    box.scrollTop = box.scrollHeight;
-  }
-
-  async function loadTunStack() {
-    try {
-      const ts = await api('/api/tun-stack');
-      state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
-      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'gvisor' : 'mips';
-    } catch (e) {
-      state.tunStack = null;
-    }
-    if (state.tab === 'home') { render(); }
-  }
-
-  async function checkKernelUpdate() {
-    const note = el('kernelUpdateNote');
-    const btn = el('kernelUpdateBtn');
-    if (btn) btn.disabled = true;
-    if (note) note.textContent = '正在检查…';
-    try {
-      const res = await fetch('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest');
-      if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
-      const rel = await res.json();
-      const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
-      if (note) {
-        note.innerHTML = '最新版 ' + esc(rel.tag_name || '') +
-          (apk ? ' · <a href="' + esc(apk.browser_download_url) + '" target="_blank" rel="noopener">下载 APK</a>' : ' · 无 APK 附件');
-      }
-    } catch (e) {
-      if (note) note.textContent = e.message;
     } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  function renderLogs() {
-    const box = el('logList');
-    if (!box) return;
-    if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
-    box.innerHTML = state.logs.slice(-300).map((l) => {
-      const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
-      return '<div class="log-line"><span class="log-time">' + esc(l.time) + '</span>' +
-        '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
-        '<span class="log-msg">' + esc(l.msg) + '</span></div>';
-    }).join('');
-    box.scrollTop = box.scrollHeight;
-  }
-
-  async function loadLogs(append) {
-    try {
-      const lastId = state.logs.length ? state.logs[state.logs.length - 1].id : 0;
-      const data = await api('/api/logs?after=' + (append ? lastId : 0));
-      const items = (data && data.logs) || [];
-      if (append) {
-        const known = new Set(state.logs.map((l) => l.id));
-        items.forEach((l) => { if (!known.has(l.id)) state.logs.push(l); });
-        if (state.logs.length > 500) state.logs = state.logs.slice(-500);
-      } else {
-        state.logs = items;
-      }
-      if (el('logList')) renderLogs();
-      if (state.tab === 'home' && !state.homeLogPaused) renderHomeLogs();
-    } catch (e) {
-      // 忽略
+      logsBusy = false;
     }
   }
 
   function renderHomeLogs() {
     const box = el('homeLogs');
     if (!box) return;
+    const follow = logBoxNearBottom(box);
     if (!state.logs.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
     box.innerHTML = state.logs.slice(-80).map((l) => {
       const lv = ['debug', 'info', 'warning', 'error'].includes(l.level) ? l.level : 'info';
@@ -3680,7 +3660,7 @@
         '<span class="log-level ' + lv + '">' + esc(lv.toUpperCase()) + '</span>' +
         '<span class="log-msg">' + esc(l.msg) + '</span></div>';
     }).join('');
-    box.scrollTop = box.scrollHeight;
+    if (follow) box.scrollTop = box.scrollHeight;
   }
 
   async function loadTunStack() {
@@ -3700,7 +3680,7 @@
     if (btn) btn.disabled = true;
     if (note) note.textContent = '正在检查…';
     try {
-      const res = await fetch('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest');
+      const res = await fetchTimeout('https://api.github.com/repos/chinalfg/MihomoProxy/releases/latest', null, 15000);
       if (!res.ok) throw new Error('检查失败 (' + res.status + ')');
       const rel = await res.json();
       const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
@@ -4498,6 +4478,7 @@
       const q = state.resProfile ? '?profile=' + encodeURIComponent(state.resProfile) : '';
       const data = await api('/api/resources' + q);
       state.resources = data.resources || {};
+      state.resourcesSaved = JSON.parse(JSON.stringify(state.resources));
       if (data.profile) state.resProfile = data.profile;
       if (state.subpage) { renderHeader(); renderSubpage(); }
     } catch (e) {
@@ -4818,6 +4799,7 @@
       return true;
     } catch (e) {
       toast(e.message);
+      renderSubpage();
       return false;
     }
   }
@@ -4876,6 +4858,7 @@
         body: JSON.stringify({ profile: state.resProfile, resources: state.resources }),
       });
       state.resources = out.resources || state.resources;
+      state.resourcesSaved = JSON.parse(JSON.stringify(state.resources));
       state.proxyRes = state.resources;
       state.iconCache = {};
       if (out.warnings && out.warnings.length) toast(out.warnings.join('；'));
@@ -4883,7 +4866,13 @@
       renderSubpage();
       return true;
     } catch (e) {
+      // 保存失败回滚到上次成功状态，界面不能显示假的已切换/已删除
+      if (state.resourcesSaved) {
+        state.resources = JSON.parse(JSON.stringify(state.resourcesSaved));
+        state.proxyRes = state.resources;
+      }
       toast(e.message);
+      renderSubpage();
       return false;
     }
   }
@@ -5341,7 +5330,7 @@
       btn.disabled = true;
       btn.textContent = '获取中…';
       try {
-        const data = await api('/api/resources/icons/fetch', { method: 'POST', body: JSON.stringify({ url: url }) });
+        const data = await api('/api/resources/icons/fetch', { method: 'POST', timeoutMs: 90000, body: JSON.stringify({ url: url }) });
         (state.resources.icon_sets || (state.resources.icon_sets = [])).push({
           name: data.name || '图标集',
           url: url,

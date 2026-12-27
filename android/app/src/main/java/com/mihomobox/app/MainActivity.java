@@ -13,6 +13,9 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebViewClient;
 
 import android.widget.Toast;
@@ -24,6 +27,7 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER = 1002;
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private boolean backCallbackRegistered = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,7 +60,41 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         webView.addJavascriptInterface(new OverlayBridge(this), "OverlayBridge");
         webView.addJavascriptInterface(new PerAppBridge(this), "PerAppBridge");
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                // 只放行本机 UI，外链走系统浏览器：否则外链页困在 WebView 里
+                // 还能用 JS 桥，返回键又退不出来只能杀进程。
+                if (url != null && "127.0.0.1".equals(url.getHost())) return false;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, url));
+                } catch (Throwable ignored) {
+                }
+                return true;
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // 渲染进程被杀时重建页面，别让整个 App 跟着崩
+                Toast.makeText(MainActivity.this, "页面已恢复", Toast.LENGTH_SHORT).show();
+                recreate();
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request != null && request.isForMainFrame()) {
+                    Toast.makeText(MainActivity.this, "本地服务未就绪，请重开应用", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Throwable ignored) {
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -76,7 +114,7 @@ public class MainActivity extends Activity {
                 }
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 try {
-                    startActivityForResult(Intent.createChooser(intent, "选择内核文件"), FILE_CHOOSER);
+                    startActivityForResult(Intent.createChooser(intent, "选择文件"), FILE_CHOOSER);
                 } catch (Throwable t) {
                     Log.e(MihomoBoxApp.TAG, "file chooser failed", t);
                     filePathCallback = null;
@@ -88,6 +126,15 @@ public class MainActivity extends Activity {
         });
         webView.setBackgroundColor(Color.parseColor("#EEF0F5"));
 
+        if (!MihomoBoxApp.initOk) {
+            // init 失败时端口可能是别人占的，绝不能盲目加载并给它 JS 桥
+            webView.loadDataWithBaseURL(null,
+                    "<html><body style='font-family:sans-serif;padding:24px'>"
+                    + "<h3>初始化失败</h3><p>" + MihomoBoxApp.initError + "</p>"
+                    + "<p>请杀掉应用后重开；仍失败请查看日志。</p></body></html>",
+                    "text/html", "utf-8", null);
+            return;
+        }
         try {
             long port = Mobilebox.port();
             webView.loadUrl("http://127.0.0.1:" + port + "/");
@@ -100,6 +147,17 @@ public class MainActivity extends Activity {
     }
 
     private void requestVpnPermission() {
+        // 通知权限（Android 13+）：不申请前台服务通知不显示
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1003);
+            }
+        } catch (Throwable ignored) {
+        }
+        // eBPF/TProxy 不建 VPN，不弹 VPN 授权
+        if (!TakeoverModeStore.MODE_TUN.equals(TakeoverModeStore.getMode(this))) return;
         try {
             Intent intent = VpnService.prepare(this);
             if (intent != null) {
@@ -116,8 +174,13 @@ public class MainActivity extends Activity {
         if (requestCode == FILE_CHOOSER) {
             if (filePathCallback != null) {
                 Uri[] result = null;
-                if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                    result = new Uri[]{data.getData()};
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getData() != null) {
+                        result = new Uri[]{data.getData()};
+                    } else if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                        // 部分文件管理器单选也只回 ClipData
+                        result = new Uri[]{data.getClipData().getItemAt(0).getUri()};
+                    }
                 }
                 filePathCallback.onReceiveValue(result);
                 filePathCallback = null;
@@ -137,6 +200,21 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         moveTaskToBack(true);
+    }
+
+    // targetSdk 36 预测性返回：onBackPressed 不再派发，注册回调保持退后台行为
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!backCallbackRegistered && android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        () -> moveTaskToBack(true));
+                backCallbackRegistered = true;
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -162,7 +240,19 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.removeJavascriptInterface("OverlayBridge");
+                webView.removeJavascriptInterface("PerAppBridge");
+                android.view.ViewGroup parent = (android.view.ViewGroup) webView.getParent();
+                if (parent != null) parent.removeView(webView);
+            } catch (Throwable ignored) {
+            }
             webView.destroy();
             webView = null;
         }

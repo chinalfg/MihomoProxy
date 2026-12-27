@@ -3,6 +3,7 @@ package mobilebox
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,7 +90,7 @@ func (s *appState) saveOverlay(cfg overlayConfig) {
 		return
 	}
 	_ = os.MkdirAll(s.configDir, 0o700)
-	_ = os.WriteFile(s.overlayFile(), raw, 0o600)
+	s.writeFileAtomic(s.overlayFile(), raw)
 }
 
 func overlayFmt(mb float64) string {
@@ -193,15 +194,26 @@ func (s *appState) handleOverlay(w http.ResponseWriter, r *http.Request) {
 		s.unicomMu.Unlock()
 		writeJSON(w, 200, s.overlayPayload(cfg, st))
 	case http.MethodPut:
-		var body overlayConfig
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		// 指针字段区分"未提交"与"提交 0"：只切运营商时不能把
+		// 边距/弧度清成 0（旧版 padding/radius 缺省 0 也写入）。
+		var body struct {
+			FontSize    *float64 `json:"font_size"`
+			Template    string   `json:"template"`
+			Carrier     string   `json:"carrier"`
+			Padding     *float64 `json:"padding"`
+			Radius      *float64 `json:"radius"`
+			BgColor     string   `json:"bg_color"`
+			FgColor     string   `json:"fg_color"`
+			IntervalMin *int     `json:"interval_min"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
 			return
 		}
 		s.overlayMu.Lock()
 		cfg := s.loadOverlay()
-		if body.FontSize > 0 {
-			cfg.FontSize = body.FontSize
+		if body.FontSize != nil && *body.FontSize >= 4 && *body.FontSize <= 40 {
+			cfg.FontSize = *body.FontSize
 		}
 		if body.Carrier == "unicom" || body.Carrier == "telecom" {
 			cfg.Carrier = body.Carrier
@@ -209,11 +221,11 @@ func (s *appState) handleOverlay(w http.ResponseWriter, r *http.Request) {
 		if v := strings.TrimSpace(body.Template); v != "" {
 			cfg.Template = v
 		}
-		if body.Padding >= 0 && body.Padding <= 100 {
-			cfg.Padding = body.Padding
+		if body.Padding != nil && *body.Padding >= 0 && *body.Padding <= 60 {
+			cfg.Padding = *body.Padding
 		}
-		if body.Radius >= 0 && body.Radius <= 100 {
-			cfg.Radius = body.Radius
+		if body.Radius != nil && *body.Radius >= 0 && *body.Radius <= 60 {
+			cfg.Radius = *body.Radius
 		}
 		if v := strings.TrimSpace(body.BgColor); v != "" {
 			cfg.BgColor = v
@@ -221,8 +233,8 @@ func (s *appState) handleOverlay(w http.ResponseWriter, r *http.Request) {
 		if v := strings.TrimSpace(body.FgColor); v != "" {
 			cfg.FgColor = v
 		}
-		if body.IntervalMin >= 1 && body.IntervalMin <= 1440 {
-			cfg.IntervalMin = body.IntervalMin
+		if body.IntervalMin != nil && *body.IntervalMin >= 1 && *body.IntervalMin <= 1440 {
+			cfg.IntervalMin = *body.IntervalMin
 		}
 		s.saveOverlay(cfg)
 		s.overlayMu.Unlock()

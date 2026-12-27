@@ -24,7 +24,12 @@ func (s *appState) listen() error {
 		}
 		s.mu.Lock()
 		s.port = port
-		s.server = &http.Server{Handler: http.HandlerFunc(s.route)}
+		s.server = &http.Server{
+			Handler:           http.HandlerFunc(s.route),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			// 不设 WriteTimeout：订阅导入/运营商查询等长操作合法耗时数十秒
+		}
 		s.mu.Unlock()
 		go func(l net.Listener, srv *http.Server) {
 			_ = srv.Serve(l)
@@ -62,6 +67,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 			"uploadTotal":   conns.uploadTotal,
 			"connections":   conns.count,
 		})
+	case path == "/api/connections" && method == http.MethodGet:
+		s.handleConnections(w, r)
 	case path == "/api/egress" && method == http.MethodGet:
 		refresh := r.URL.Query().Get("refresh") == "1"
 		writeJSON(w, 200, s.egress(refresh))

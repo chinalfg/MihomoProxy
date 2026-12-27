@@ -113,7 +113,7 @@ func (s *appState) saveCoresLocked() {
 	}
 	raw, err := json.MarshalIndent(persisted, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(s.coreIndex, raw, 0o600)
+		s.writeFileAtomic(s.coreIndex, raw)
 	}
 }
 
@@ -337,7 +337,7 @@ func (s *appState) handleCoreCurrent(w http.ResponseWriter, r *http.Request) {
 	s.saveState()
 	s.mu.Unlock()
 	restarted := false
-	if prev != id {
+	if prev != id && s.isRunning() {
 		restarted = true
 		// 重启 VPN/内核可能耗时数秒，放到后台执行，避免 HTTP 请求阻塞 WebView UI。
 		go s.triggerRestart()
@@ -385,7 +385,7 @@ func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id s
 	s.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(s.coresDir, id))
 	restarted := false
-	if wasCurrent {
+	if wasCurrent && s.isRunning() {
 		restarted = true
 		go s.triggerRestart()
 	}
@@ -662,6 +662,24 @@ var coreVersionPattern = regexp.MustCompile(`(?i)(dance[ ._-]?rs|mihomo|clash[ .
 // that carry a commit hash instead of a semantic version.
 var coreTagPattern = regexp.MustCompile(`(?i)(mihomo|clash[ ._-]?meta|clash|alpha-smart)-[0-9a-f]{7,16}(?:[-+][0-9A-Za-z._-]+)?`)
 
+type limitedWriter struct {
+	w *bytes.Buffer
+	n int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.n <= 0 {
+		return len(p), nil // 丢弃超限输出，但不让子进程因管道阻塞
+	}
+	if len(p) > l.n {
+		_, _ = l.w.Write(p[:l.n])
+		l.n = 0
+		return len(p), nil
+	}
+	l.n -= len(p)
+	return l.w.Write(p)
+}
+
 func probeCoreVersion(path string) string {
 	if line := runCoreVersion(path); line != "" {
 		return line
@@ -676,7 +694,12 @@ func runCoreVersion(path string) string {
 		cmd := exec.CommandContext(ctx, name, args...)
 		// Rust cores need libc++_shared.so next to the binary (same as start).
 		cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Dir(path))
-		out, _ := cmd.CombinedOutput()
+		// 输出封顶 64KB：坏内核在超时内狂输出不能把内存打爆
+		var buf bytes.Buffer
+		cmd.Stdout = &limitedWriter{w: &buf, n: 64 << 10}
+		cmd.Stderr = cmd.Stdout
+		_ = cmd.Run()
+		out := buf.Bytes()
 		line := firstNonEmptyLine(string(out))
 		if strings.Contains(line, "CANNOT LINK") {
 			return ""
@@ -1113,6 +1136,11 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) erro
 			return errors.New("外部内核启动超时（控制接口未就绪）")
 		}
 		time.Sleep(150 * time.Millisecond)
+	}
+	select {
+	case <-done:
+		return errors.New("外部内核启动失败（进程提前退出，请查看实时日志）")
+	default:
 	}
 	s.setRunning(true)
 	s.startedAt = time.Now()

@@ -90,17 +90,21 @@ public class PerAppBridge {
             String self = context.getPackageName();
             JSONArray out = new JSONArray();
             List<ApplicationInfo> infos = pm.getInstalledApplications(0);
+            // label 预取一遍缓存：排序比较器里反复取 label 是数千次 PackageManager 调用
+            java.util.Map<String, String> labels = new java.util.HashMap<>();
+            for (ApplicationInfo info : infos) labels.put(info.packageName, labelOf(pm, info));
             // 非系统应用在前，再按名称排，和原生页一致。
             Collections.sort(infos, (a, b) -> {
                 boolean as = (a.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
                 boolean bs = (b.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
                 if (as != bs) return as ? 1 : -1;
-                return labelOf(pm, a).compareToIgnoreCase(labelOf(pm, b));
+                return labels.getOrDefault(a.packageName, a.packageName)
+                        .compareToIgnoreCase(labels.getOrDefault(b.packageName, b.packageName));
             });
             for (ApplicationInfo info : infos) {
                 if (self.equals(info.packageName)) continue;
                 JSONObject obj = new JSONObject();
-                obj.put("label", labelOf(pm, info));
+                obj.put("label", labels.getOrDefault(info.packageName, info.packageName));
                 obj.put("pkg", info.packageName);
                 obj.put("system", (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
                 out.put(obj);

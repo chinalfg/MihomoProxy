@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,10 @@ func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 		return
 	}
 	if !s.coreActionBusy.CompareAndSwap(false, true) {
+		// 忙时排队而不是丢弃：启动中点停止，旧版直接吞掉停止指令
+		s.pendingMu.Lock()
+		s.pendingAction = action
+		s.pendingMu.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true, "pending": true, "running": s.isRunning()})
 		return
 	}
@@ -69,6 +74,14 @@ func (s *appState) runCoreAction(action string) {
 		}
 		if s.restartPending.CompareAndSwap(true, false) && s.isRunning() {
 			action = "restart"
+			continue
+		}
+		s.pendingMu.Lock()
+		next := s.pendingAction
+		s.pendingAction = ""
+		s.pendingMu.Unlock()
+		if next != "" && next != action {
+			action = next
 			continue
 		}
 		break
@@ -173,6 +186,108 @@ func (s *appState) ctlGetConnSummary() connSummary {
 	return connSummary{downloadTotal: out.DownloadTotal, uploadTotal: out.UploadTotal, count: len(out.Connections)}
 }
 
+// flexString accepts both "443" and 443 (mihomo sends ports as strings,
+// some cores as numbers).
+type flexString string
+
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || string(data) == "null" {
+		*f = ""
+		return nil
+	}
+	if data[0] == '"' {
+		var v string
+		if err := json.Unmarshal(data, &v); err != nil {
+			return err
+		}
+		*f = flexString(v)
+		return nil
+	}
+	*f = flexString(string(data))
+	return nil
+}
+
+type connItem struct {
+	ID          string   `json:"id"`
+	Upload      float64  `json:"upload"`
+	Download    float64  `json:"download"`
+	Start       any      `json:"start,omitempty"`
+	Chains      []string `json:"chains,omitempty"`
+	Rule        string   `json:"rule,omitempty"`
+	RulePayload string   `json:"rulePayload,omitempty"`
+	Metadata    struct {
+		Network           string     `json:"network,omitempty"`
+		Type              string     `json:"type,omitempty"`
+		SourceIP          string     `json:"sourceIP,omitempty"`
+		SourcePort        flexString `json:"sourcePort,omitempty"`
+		DestinationIP     string     `json:"destinationIP,omitempty"`
+		DestinationPort   flexString `json:"destinationPort,omitempty"`
+		Host              string     `json:"host,omitempty"`
+		Process           string     `json:"process,omitempty"`
+		ProcessPath       string     `json:"processPath,omitempty"`
+		DNSMode           string     `json:"dnsMode,omitempty"`
+		SniffHost         string     `json:"sniffHost,omitempty"`
+		InboundName       string     `json:"inboundName,omitempty"`
+		RemoteDestination string     `json:"remoteDestination,omitempty"`
+	} `json:"metadata"`
+}
+
+// handleConnections serves the active-connection list trimmed to the fields
+// the UI renders, capped and sorted server-side. Forwarding the core's raw
+// /connections payload through /api/mihomo/* made the modal hang until the
+// frontend's 20s abort when the core held many sessions (the list is also
+// re-polled every 2s, so slow responses piled up). Here the core call uses
+// the shared 3s-timeout client and failures return fast with a reason.
+func (s *appState) handleConnections(w http.ResponseWriter, r *http.Request) {
+	if !s.isRunning() {
+		writeJSON(w, 200, map[string]any{"connections": []any{}, "total": 0, "running": false})
+		return
+	}
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d/connections", ctlHost, ctlPort), nil)
+	if err != nil {
+		writeErr(w, 502, "内核接口请求失败: "+err.Error())
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	resp, err := ctlHTTPClient.Do(req)
+	if err != nil {
+		writeErr(w, 502, "读取活跃连接超时或失败: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErr(w, 502, fmt.Sprintf("内核连接接口返回 %d", resp.StatusCode))
+		return
+	}
+	var out struct {
+		DownloadTotal float64    `json:"downloadTotal"`
+		UploadTotal   float64    `json:"uploadTotal"`
+		Connections   []connItem `json:"connections"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		writeErr(w, 502, "解析活跃连接失败: "+err.Error())
+		return
+	}
+	sort.Slice(out.Connections, func(i, j int) bool {
+		return out.Connections[i].Download > out.Connections[j].Download
+	})
+	total := len(out.Connections)
+	const maxConns = 200
+	if total > maxConns {
+		out.Connections = out.Connections[:maxConns]
+	}
+	if out.Connections == nil {
+		out.Connections = []connItem{}
+	}
+	writeJSON(w, 200, map[string]any{
+		"connections":   out.Connections,
+		"total":         total,
+		"running":       true,
+		"downloadTotal": out.DownloadTotal,
+		"uploadTotal":   out.UploadTotal,
+	})
+}
+
 // invalidateOvCache drops the overview controller caches. Called after a
 // PATCH /configs (mode switch etc.) and after core start/stop/restart so the
 // next overview poll reads fresh values instead of waiting out the TTL.
@@ -226,6 +341,14 @@ func (s *appState) connSummaryCached() connSummary {
 		return cached
 	}
 	fresh := s.ctlGetConnSummary()
+	if !s.isRunning() {
+		return fresh
+	}
+	// 内核卡顿时 ctl 失败回零值：回退旧缓存，别让连接数/流量闪 0 十秒
+	if fresh.count == 0 && fresh.downloadTotal == 0 && fresh.uploadTotal == 0 &&
+		(cached.count != 0 || cached.downloadTotal != 0 || cached.uploadTotal != 0) {
+		return cached
+	}
 	s.ovMu.Lock()
 	s.ovConns, s.ovConnsAt = fresh, time.Now()
 	s.ovMu.Unlock()
@@ -435,7 +558,9 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 	client := &http.Client{Timeout: 4 * time.Second}
 	if proxy != "" {
 		if u, err := url.Parse(proxy); err == nil {
-			client.Transport = &http.Transport{Proxy: http.ProxyURL(u)}
+			tr := &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}
+			defer tr.CloseIdleConnections()
+			client.Transport = tr
 		}
 	}
 	get := func(target string) (map[string]any, error) {
@@ -547,14 +672,32 @@ func (s *appState) egress(refresh bool) map[string]any {
 	if port == 0 {
 		port = 7890
 	}
-	var proxied any
-	if s.isRunning() {
-		proxied = s.lookupIP(fmt.Sprintf("http://127.0.0.1:%d", port))
+	// 直连/代理两路并发查，最长约 8 秒而不是串行 16 秒
+	var proxied, direct any
+	done := make(chan struct{}, 2)
+	go func() {
+		if s.isRunning() {
+			if v := s.lookupIP(fmt.Sprintf("http://127.0.0.1:%d", port)); v != nil {
+				proxied = v
+			}
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		if v := s.lookupIP(""); v != nil {
+			direct = v
+		}
+		done <- struct{}{}
+	}()
+	<-done
+	<-done
+	data := map[string]any{"direct": direct, "proxied": proxied}
+	// 失败结果不缓存 5 分钟：瞬时抖动后下次打开应能重试
+	if direct != nil || proxied != nil {
+		s.egressMu.Lock()
+		s.egressAt = time.Now()
+		s.egressData = data
+		s.egressMu.Unlock()
 	}
-	data := map[string]any{"direct": s.lookupIP(""), "proxied": proxied}
-	s.egressMu.Lock()
-	s.egressAt = time.Now()
-	s.egressData = data
-	s.egressMu.Unlock()
 	return data
 }

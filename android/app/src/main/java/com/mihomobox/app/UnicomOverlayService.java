@@ -60,6 +60,8 @@ public class UnicomOverlayService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean firstRefresh = true;
     private final AtomicBoolean refreshing = new AtomicBoolean(false);
+    private WindowManager.LayoutParams overlayParams;
+    private volatile int generation = 0; // 停/重启后旧刷新结果作废
 
     private int bgColor = Color.parseColor("#0B1B3A");
     private int fgColor = Color.parseColor("#35D07F");
@@ -122,12 +124,8 @@ public class UnicomOverlayService extends Service {
             shutdown();
             return START_NOT_STICKY;
         }
-        if (!Settings.canDrawOverlays(this)) {
-            log("warning", "悬浮窗权限未授予，无法启动");
-            Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
+        // 先 startForeground 再查权限：sticky 重启时直接 stopSelf 不补
+        // startForeground 会被系统杀/抛 ForegroundServiceDidNotStartInTime
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIFY_ID, buildNotification(),
@@ -137,6 +135,14 @@ public class UnicomOverlayService extends Service {
             }
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "startForeground failed", t);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            log("warning", "悬浮窗权限未授予，无法启动");
+            Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show();
+            shutdown();
+            return START_NOT_STICKY;
         }
         if (root == null && !createOverlay()) {
             log("warning", "悬浮窗窗口创建失败");
@@ -183,6 +189,7 @@ public class UnicomOverlayService extends Service {
             textView = null;
             return false;
         }
+        overlayParams = params;
         attachTouch(params);
         // 量出真实宽高后夹回屏幕内（恢复的位置可能已出屏，如转屏/换字体大小）
         root.post(() -> clampToScreen(params, width, height));
@@ -276,10 +283,21 @@ public class UnicomOverlayService extends Service {
         textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp);
     }
 
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (root != null && overlayParams != null) {
+            int w = getResources().getDisplayMetrics().widthPixels;
+            int h = getResources().getDisplayMetrics().heightPixels;
+            root.post(() -> clampToScreen(overlayParams, w, h));
+        }
+    }
+
     private void refresh(boolean force) {
         if (!refreshing.compareAndSet(false, true)) {
             return;
         }
+        final int gen = generation;
         new Thread(() -> {
             try {
                 long port = Mobilebox.port();
@@ -300,15 +318,16 @@ public class UnicomOverlayService extends Service {
                 float pad = (float) out.optDouble("padding", paddingDp);
                 float rad = (float) out.optDouble("radius", radiusDp);
                 handler.post(() -> {
+                    if (gen != generation || !running) return;
                     if (!enabled) {
                         shutdown();
                         return;
                     }
                     bgColor = bg;
                     fgColor = fg;
-                    fontSizeSp = fs > 0 ? fs : fontSizeSp;
-                    paddingDp = pad >= 0 ? pad : paddingDp;
-                    radiusDp = rad >= 0 ? rad : radiusDp;
+                    fontSizeSp = fs > 0 ? Math.min(40f, Math.max(4f, fs)) : fontSizeSp;
+                    paddingDp = pad >= 0 ? Math.min(60f, pad) : paddingDp;
+                    radiusDp = rad >= 0 ? Math.min(60f, rad) : radiusDp;
                     if (textView != null) {
                         textView.setText(text);
                     }
@@ -331,24 +350,26 @@ public class UnicomOverlayService extends Service {
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setDoOutput(true);
         String body = force ? "{\"force\":true}" : "{}";
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(body.getBytes(StandardCharsets.UTF_8));
-        }
-        int code = conn.getResponseCode();
-        if (code >= 400) {
-            conn.disconnect();
-            return null;
-        }
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                sb.append(line);
+        try {
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
             }
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+            return new JSONObject(sb.toString());
+        } finally {
+            conn.disconnect();
         }
-        conn.disconnect();
-        return new JSONObject(sb.toString());
     }
 
     private static int safeColor(String hex, int fallback) {
@@ -369,6 +390,7 @@ public class UnicomOverlayService extends Service {
 
     private void shutdown() {
         running = false;
+        generation++;
         handler.removeCallbacks(refreshTask);
         if (root != null && windowManager != null) {
             try {
@@ -389,6 +411,7 @@ public class UnicomOverlayService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        generation++;
         handler.removeCallbacks(refreshTask);
         if (root != null && windowManager != null) {
             try {

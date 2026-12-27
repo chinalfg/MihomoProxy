@@ -667,3 +667,6 @@ body:has(.bb-dash) .page-head{margin-bottom:6px}
 .bb-dash .bb-sec-title{margin-top:2px}
 .bb-dash .bb-shortcut{padding:8px 4px 7px;gap:4px}
 .bb-dash .bb-s-ic{width:32px;height:32px}
+
+.spin svg{animation:spin .9s linear infinite}
+.uc-appid-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}

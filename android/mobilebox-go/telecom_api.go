@@ -82,7 +82,7 @@ func (s *appState) saveTelecom(st telecomStore) {
 		return
 	}
 	_ = os.MkdirAll(s.configDir, 0o700)
-	_ = os.WriteFile(s.telecomFile(), raw, 0o600)
+	s.writeFileAtomic(s.telecomFile(), raw)
 }
 
 func telecomPayload(st telecomStore) map[string]any {

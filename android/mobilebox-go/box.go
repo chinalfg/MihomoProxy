@@ -60,6 +60,8 @@ type logEntry struct {
 
 type appState struct {
 	mu          sync.Mutex
+	initMu      sync.Mutex // 串行化 Init，避免并发重复初始化/起第二个 server
+	profileMu   sync.Mutex // 串行化配置文件操作（activate/remove/rename/refresh/raw）
 	initialized bool
 	dataDir     string
 	configDir   string
@@ -90,6 +92,8 @@ type appState struct {
 	runningFlag    atomic.Bool
 	coreActionBusy atomic.Bool
 	restartPending atomic.Bool
+	pendingMu      sync.Mutex
+	pendingAction  string // 忙时排队的 start/stop/restart，当前动作后补跑
 	startedAt      time.Time
 	lastFD         int
 	cpuTicks       int64
@@ -121,6 +125,8 @@ var st = &appState{port: 18080}
 // Init prepares the data directory, seeds the default profile, drains mihomo
 // logs and starts the local HTTP server. It is safe to call more than once.
 func Init(dataDir string) error {
+	st.initMu.Lock()
+	defer st.initMu.Unlock()
 	st.mu.Lock()
 	if st.initialized {
 		st.mu.Unlock()
@@ -203,6 +209,15 @@ func Running() bool {
 	return st.isRunning()
 }
 
+// TakeoverMode returns the persisted takeover mode ("tun"/"ebpf"/"tproxy").
+// Android host reads this as the single source of truth when deciding
+// whether to establish the VPN TUN: the web UI writes the mode only to
+// the Go side, so the old SharedPreferences mirror could go stale and
+// leave a TUN black hole (or refuse to start) after switching in web.
+func TakeoverMode() string {
+	return st.takeoverMode()
+}
+
 // isRunning must never block: the Android host polls it while coreMu may be
 // held for seconds during external-core startup, and blocking here used to
 // stall VPN start/stop until the UI request timed out.
@@ -260,21 +275,45 @@ func (s *appState) loadState() {
 	}
 }
 
+// writeFileAtomic writes via a temp file + rename so a process kill
+// mid-write cannot truncate the previous good file (credentials/state
+// were silently lost that way). Errors are logged, not swallowed mute.
+func (s *appState) writeFileAtomic(path string, raw []byte) {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		s.appendLog("error", "[app] save "+filepath.Base(path)+" failed: "+err.Error())
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		s.appendLog("error", "[app] save "+filepath.Base(path)+" failed: "+err.Error())
+	}
+}
+
 func (s *appState) saveMeta() {
 	raw, err := json.MarshalIndent(s.meta, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(s.indexPath, raw, 0o600)
+		s.writeFileAtomic(s.indexPath, raw)
 	}
 }
 
 func (s *appState) saveState() {
 	raw, err := json.MarshalIndent(s.profileState, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(s.statePath, raw, 0o600)
+		s.writeFileAtomic(s.statePath, raw)
 	}
 }
 
+// activeName reads profileState under s.mu; unlocked map reads raced
+// with writers and could fatal-crash the process (concurrent map
+// read/write). Callers already holding s.mu must use activeNameLocked.
 func (s *appState) activeName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeNameLocked()
+}
+
+func (s *appState) activeNameLocked() string {
 	if v, ok := s.profileState["active"].(string); ok {
 		return v
 	}
@@ -867,7 +906,7 @@ func (s *appState) listProfiles() map[string]any {
 		info := s.meta[name]
 		item := map[string]any{
 			"name":       name,
-			"active":     s.activeName() == name,
+			"active":     s.activeNameLocked() == name,
 			"source_url": "",
 			"updated_at": "",
 			"size":       int64(0),
@@ -900,7 +939,7 @@ func (s *appState) listProfiles() map[string]any {
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"active": s.activeName(), "profiles": items}
+	return map[string]any{"active": s.activeNameLocked(), "profiles": items}
 }
 
 type userInfo struct {

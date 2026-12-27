@@ -9,6 +9,8 @@ import mobilebox.Mobilebox;
 
 public class MihomoBoxApp extends Application {
     public static final String TAG = "MihomoBox";
+    public static volatile boolean initOk = false;
+    public static volatile String initError = "";
 
     @Override
     public void onCreate() {
@@ -17,8 +19,10 @@ public class MihomoBoxApp extends Application {
         try {
             Mobilebox.init(dir.getAbsolutePath());
             Mobilebox.setCallbacks(new VpnController(this));
+            initOk = true;
             Log.i(TAG, "mobilebox server ready on port " + Mobilebox.port());
         } catch (Throwable t) {
+            initError = String.valueOf(t.getMessage());
             Log.e(TAG, "mobilebox init failed", t);
         }
     }

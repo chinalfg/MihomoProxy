@@ -7,6 +7,9 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.VpnService;
 import android.os.ParcelFileDescriptor;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import android.util.Log;
 
 import mobilebox.Mobilebox;
@@ -19,7 +22,9 @@ public class MihomoVpnService extends VpnService {
 
     private static volatile String lastError = "";
 
-    private boolean started = false;
+    private volatile boolean started = false;
+    // coreStart 同步等 controller 就绪最长 30 秒，绝不能在主线程跑（ANR）
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     public static String getLastError() {
         return lastError;
@@ -64,26 +69,35 @@ public class MihomoVpnService extends VpnService {
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_STOP.equals(action)) {
             log("info", "VPN 服务收到停止指令");
-            shutdown();
+            worker.execute(this::shutdown);
             return START_NOT_STICKY;
         }
         try {
             startForeground(NOTIFY_ID, buildNotification());
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "startForeground failed", t);
+            lastError = "前台服务启动失败: " + t.getMessage();
+            stopSelf();
+            return START_NOT_STICKY;
         }
-        if (!started) {
-            try {
-                startTunnel();
-                started = true;
-                lastError = "";
-            } catch (Throwable t) {
-                Log.e(MihomoBoxApp.TAG, "startTunnel failed", t);
-                lastError = String.valueOf(t.getMessage());
-                log("error", "建立 TUN 失败: " + t);
-                shutdown();
-                return START_NOT_STICKY;
-            }
+        // 内核自己死了 started 还可能是 true，必须结合真实运行状态判断，
+        // 否则再点启动会被跳过、等满超时还报旧错误。
+        boolean running = false;
+        try { running = Mobilebox.running(); } catch (Throwable ignored) { }
+        if (!started || !running) {
+            lastError = "";
+            worker.execute(() -> {
+                try {
+                    startTunnel();
+                    started = true;
+                    lastError = "";
+                } catch (Throwable t) {
+                    Log.e(MihomoBoxApp.TAG, "startTunnel failed", t);
+                    lastError = String.valueOf(t.getMessage());
+                    log("error", "建立 TUN 失败: " + t);
+                    shutdown();
+                }
+            });
         }
         return START_STICKY;
     }
@@ -131,6 +145,8 @@ public class MihomoVpnService extends VpnService {
         try {
             Mobilebox.coreStart((long) fd);
         } catch (Throwable t) {
+            // 失败必须关 fd，否则 VPN 路由残留成全机断网黑洞
+            try { ParcelFileDescriptor.adoptFd(fd).close(); } catch (Throwable ignored) { }
             Log.e(MihomoBoxApp.TAG, "coreStart failed", t);
             throw new IllegalStateException("内核启动失败: " + t.getMessage());
         }
@@ -201,16 +217,19 @@ public class MihomoVpnService extends VpnService {
     @Override
     public void onRevoke() {
         log("warning", "系统收回了 VPN 权限");
-        shutdown();
+        worker.execute(this::shutdown);
     }
 
     @Override
     public void onDestroy() {
         started = false;
-        try {
-            Mobilebox.coreStop();
-        } catch (Throwable ignored) {
-        }
+        worker.execute(() -> {
+            try {
+                Mobilebox.coreStop();
+            } catch (Throwable ignored) {
+            }
+        });
+        worker.shutdown();
         super.onDestroy();
     }
 }

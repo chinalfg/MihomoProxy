@@ -3,6 +3,8 @@ package com.mihomobox.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import mobilebox.Mobilebox;
+
 /**
  * 接管方式：tun（系统 VPN TUN，默认）/ ebpf（eBPF 重定向）/ tproxy（透明入站）。
  * 首页与设置页切换时写入（同时 PUT /api/tun-stack 给 Go 后端下发内核配置），
@@ -25,6 +27,16 @@ public final class TakeoverModeStore {
     }
 
     public static String getMode(Context ctx) {
+        // 单一数据源以 Go 后端为准：Web 壳切换只写 Go 侧，本地镜像会过期，
+        // 过期时建 TUN 黑洞或拒绝启动。读到后回写镜像，读不到才用镜像。
+        try {
+            String mode = Mobilebox.takeoverMode();
+            if (MODE_EBPF.equals(mode) || MODE_TPROXY.equals(mode) || MODE_TUN.equals(mode)) {
+                prefs(ctx).edit().putString(KEY_MODE, mode).apply();
+                return mode;
+            }
+        } catch (Throwable ignored) {
+        }
         String mode = prefs(ctx).getString(KEY_MODE, MODE_TUN);
         if (MODE_EBPF.equals(mode) || MODE_TPROXY.equals(mode)) {
             return mode;

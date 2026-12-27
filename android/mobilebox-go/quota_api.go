@@ -39,7 +39,7 @@ func (s *appState) providerQuota() map[string]int64 {
 
 func (s *appState) quotaPayload() map[string]any {
 	s.mu.Lock()
-	active := s.activeName()
+	active := s.activeNameLocked()
 	entry := s.meta[active]
 	var sourceURL, updatedAt string
 	var manual, sub map[string]any
@@ -142,6 +142,10 @@ func (s *appState) refreshQuota(rawName string) (*userInfo, error) {
 		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("获取订阅信息失败: HTTP %d", resp.StatusCode)
+	}
 	info := parseUserInfo(resp.Header.Get("subscription-userinfo"))
 	if info == nil {
 		return nil, errors.New("订阅响应中没有 subscription-userinfo 流量信息")
@@ -230,10 +234,14 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	prefix := "/api/mihomo/"
 	suffix := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	target := fmt.Sprintf("http://%s:%d/%s", ctlHost, ctlPort, suffix)
-	if query := s.rewriteDelayProbe(suffix, r.URL.RawQuery); query != "" {
-		target += "?" + query
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
 	}
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	body, _ := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
+	if len(body) > 8<<20 {
+		writeErr(w, 413, "请求体过大")
+		return
+	}
 	// PATCH /configs 的保存分支必须在 isRunning 检查之前：停机时也要能存
 	// cfg_overrides / mode（下次启动由 patchConfigWith 注入），只是不重启。
 	// The cmfa build tag puts mihomo's controller into embed mode, which
@@ -326,7 +334,7 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 25 * time.Second}).Do(req)
 	if err != nil {
 		writeErr(w, 502, "内核接口请求失败: "+err.Error())
 		return
@@ -336,5 +344,5 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ct)
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 32<<20))
 }

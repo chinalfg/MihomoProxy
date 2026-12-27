@@ -86,7 +86,7 @@ func (s *appState) saveUnicom(st unicomStore) {
 		return
 	}
 	_ = os.MkdirAll(s.configDir, 0o700)
-	_ = os.WriteFile(s.unicomFile(), raw, 0o600)
+	s.writeFileAtomic(s.unicomFile(), raw)
 }
 
 func maskSecret(v string, keep int) string {
@@ -141,9 +141,9 @@ func (s *appState) handleUnicom(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.unicomPayload(st))
 	case http.MethodPut:
 		var body struct {
-			AppID string `json:"appid"`
-			Token string `json:"token_online"`
-			Phone string `json:"phone"`
+			AppID string  `json:"appid"`
+			Token string  `json:"token_online"`
+			Phone *string `json:"phone"` // 指针区分未提交与清空：只存 token 不能清掉手机号
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
@@ -159,12 +159,16 @@ func (s *appState) handleUnicom(w http.ResponseWriter, r *http.Request) {
 			st.Token = v
 		}
 		digits := ""
-		for _, c := range body.Phone {
+		phoneRaw := ""
+		if body.Phone != nil {
+			phoneRaw = *body.Phone
+		}
+		for _, c := range phoneRaw {
 			if c >= '0' && c <= '9' {
 				digits += string(c)
 			}
 		}
-		if digits == "" {
+		if body.Phone != nil && digits == "" {
 			st.Phone = ""
 		} else if len(digits) >= 11 {
 			st.Phone = digits
