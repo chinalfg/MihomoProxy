@@ -28,6 +28,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private boolean backCallbackRegistered = false;
+    private static int renderGoneCount = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -76,7 +77,13 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                // 渲染进程被杀时重建页面，别让整个 App 跟着崩
+                // 渲染进程被杀时重建页面，别让整个 App 跟着崩；但只能重建一次，
+                // 反复被杀时无限 recreate 会把 App 卡死成死机样。
+                if (++renderGoneCount > 1) {
+                    Toast.makeText(MainActivity.this, "页面渲染失败，请杀掉应用重开", Toast.LENGTH_LONG).show();
+                    finish();
+                    return true;
+                }
                 Toast.makeText(MainActivity.this, "页面已恢复", Toast.LENGTH_SHORT).show();
                 recreate();
                 return true;

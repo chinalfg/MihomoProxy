@@ -85,11 +85,14 @@ public class MihomoVpnService extends VpnService {
         boolean running = false;
         try { running = Mobilebox.running(); } catch (Throwable ignored) { }
         if (!started || !running) {
+            // 必须同步占位：startTunnel 在 worker 里跑、started 原来等它跑完才置 true，
+            // 启动期间再来启动指令会排队再建一个 TUN，替换掉正在用的那个、fd 还泄漏，
+            // 流量进黑洞看起来像死机。
+            started = true;
             lastError = "";
             worker.execute(() -> {
                 try {
                     startTunnel();
-                    started = true;
                     lastError = "";
                 } catch (Throwable t) {
                     Log.e(MihomoBoxApp.TAG, "startTunnel failed", t);

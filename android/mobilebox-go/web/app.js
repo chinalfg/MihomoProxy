@@ -959,9 +959,13 @@
   function drawGlobe() {
     if (globeLoop) return;
     globeLoop = true;
+    let lastFrame = 0;
     const frame = (now) => {
     const cv = el('agGlobe');
     if (!cv) { globeLoop = false; return; }
+    // 地球不自转、只有光点流动，30fps 足够；满帧重绘 75 城+弧线纯烧 CPU/电量。
+    if (now - lastFrame < 33) { requestAnimationFrame(frame); return; }
+    lastFrame = now;
     // 一屏布局下地球区高度弹性变化：canvas 必须等比缩放居中，
     // 不能 width/height 都拉满，否则地球被纵向拉成椭圆。
     const wrap = cv.parentElement;
