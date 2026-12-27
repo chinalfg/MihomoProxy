@@ -293,6 +293,10 @@ fun ProxiesPage(state: AppState) {
 
     suspend fun load() {
         try {
+            // GLOBAL 只在全局模式显示（全局流量走它的选中项），其余模式藏起来。
+            val mode = try {
+                Api.request("GET", "/api/overview").optJSONObject("configs")?.optString("mode", "rule") ?: "rule"
+            } catch (e: Exception) { "rule" }
             val data = Api.request("GET", "/api/mihomo/proxies")
             val proxies = data.optJSONObject("proxies") ?: JSONObject()
             val list = mutableListOf<ProxyGroup>()
@@ -313,6 +317,7 @@ fun ProxiesPage(state: AppState) {
                 if (p.optBoolean("hidden", false)) continue
                 val type = p.optString("type")
                 if (type !in GROUP_TYPES) continue
+                if (name == "GLOBAL" && mode != "global") continue
                 list.add(
                     ProxyGroup(
                         name = name,
@@ -322,7 +327,7 @@ fun ProxiesPage(state: AppState) {
                     )
                 )
             }
-            groups = list
+            groups = list.sortedBy { if (it.name == "GLOBAL") 0 else 1 }
             try {
                 val res = Api.request("GET", "/api/resources")
                 val arr = res.optJSONObject("resources")?.optJSONArray("filters")
