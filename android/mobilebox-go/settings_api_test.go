@@ -187,3 +187,53 @@ func TestPatchConfigKernelSettings(t *testing.T) {
 		t.Fatalf("sniffer ports missing")
 	}
 }
+
+func TestPatchConfigKernelOptions(t *testing.T) {
+	raw := []byte("mixed-port: 7890\nproxies:\n  - name: a\n    type: trojan\n    server: example.com\n    port: 443\n    password: x\n    skip-cert-verify: true\nproxy-providers:\n  sub:\n    type: http\n    url: https://example.com/sub\nrules:\n  - MATCH,DIRECT\n")
+	// 默认：阻止 QUIC 开、跳过证书关（覆盖节点自带 true）
+	out, err := patchConfigWith(raw, 3, "tun", patchOptions{})
+	if err != nil {
+		t.Fatalf("patchConfigWith: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	rules, _ := doc["rules"].([]any)
+	if len(rules) != 2 || rules[0] != "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT" {
+		t.Fatalf("rules = %v", rules)
+	}
+	proxies, _ := doc["proxies"].([]any)
+	if p0, _ := proxies[0].(map[string]any); p0["skip-cert-verify"] != false {
+		t.Fatalf("skip-cert-verify = %v, want false", p0["skip-cert-verify"])
+	}
+	// 全开：证书跳过 + HTTP/2，QUIC 关则不插规则
+	ks := map[string]any{"options_configured": true, "opt_skip_cert_verify": true, "opt_block_quic": false, "opt_http2": true}
+	out, err = patchConfigWith(raw, 3, "tun", patchOptions{kernel: ks})
+	if err != nil {
+		t.Fatalf("patchConfigWith options: %v", err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	rules, _ = doc["rules"].([]any)
+	if len(rules) != 1 {
+		t.Fatalf("rules with quic off = %v", rules)
+	}
+	proxies, _ = doc["proxies"].([]any)
+	p0, _ := proxies[0].(map[string]any)
+	if p0["skip-cert-verify"] != true {
+		t.Fatalf("skip-cert-verify = %v, want true", p0["skip-cert-verify"])
+	}
+	if alpn, _ := p0["alpn"].([]any); len(alpn) != 2 || alpn[0] != "h2" {
+		t.Fatalf("alpn = %v", p0["alpn"])
+	}
+	providers, _ := doc["proxy-providers"].(map[string]any)
+	sub, _ := providers["sub"].(map[string]any)
+	override, _ := sub["override"].(map[string]any)
+	exprs, _ := override["override-expr"].([]any)
+	if len(exprs) != 2 {
+		t.Fatalf("override-expr = %v", exprs)
+	}
+}

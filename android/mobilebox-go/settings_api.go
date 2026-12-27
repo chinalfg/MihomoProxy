@@ -143,6 +143,13 @@ var kernelSnifferFields = []string{
 	"sniff_http", "sniff_tls", "sniff_quic",
 }
 
+// 设置 → 选项（跳过证书验证 / 阻止 QUIC / HTTP/2 / 未信任解密）。
+// 解密项内核没有 MITM，只存档回显、前端禁用，不下发配置。
+var kernelOptionsFields = []string{
+	"opt_skip_cert_verify", "opt_block_quic",
+	"opt_http2", "opt_decrypt_untrusted",
+}
+
 // defaultKernelSettings is returned before the user has saved anything.
 func defaultKernelSettings() map[string]any {
 	return map[string]any{
@@ -163,6 +170,13 @@ func defaultKernelSettings() map[string]any {
 		"sniff_http":         true,
 		"sniff_tls":          true,
 		"sniff_quic":         false,
+		"options_configured": false,
+		// 选项默认值与用户截图一致：阻止 QUIC 开，其余关。
+		// 未保存过也按默认值下发（applyKernelOptions），开关不是摆设。
+		"opt_skip_cert_verify":  false,
+		"opt_block_quic":        true,
+		"opt_http2":             false,
+		"opt_decrypt_untrusted": false,
 	}
 }
 
@@ -216,6 +230,7 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 		}
 		hasDNS := hasAnyField(body, kernelDNSFields)
 		hasSniffer := hasAnyField(body, kernelSnifferFields)
+		hasOptions := hasAnyField(body, kernelOptionsFields)
 		s.mu.Lock()
 		if s.profileState == nil {
 			s.profileState = map[string]any{}
@@ -228,11 +243,12 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 		}
 		dnsConfigured := kernelGroupConfigured(merged, "dns_configured")
 		snifferConfigured := kernelGroupConfigured(merged, "sniffer_configured")
+		optionsConfigured := kernelGroupConfigured(merged, "options_configured")
 		// 只合并提交的字段；reset/configured/分组标志不作为数据字段写入，
 		// 标志由下面按提交的分组重算。
 		for k, v := range body {
 			switch k {
-			case "reset", "configured", "dns_configured", "sniffer_configured":
+			case "reset", "configured", "dns_configured", "sniffer_configured", "options_configured":
 				continue
 			}
 			merged[k] = v
@@ -248,9 +264,15 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 		} else if v, ok := body["sniffer_configured"].(bool); ok && !v {
 			snifferConfigured = false
 		}
+		if hasOptions {
+			optionsConfigured = true
+		} else if v, ok := body["options_configured"].(bool); ok && !v {
+			optionsConfigured = false
+		}
 		merged["dns_configured"] = dnsConfigured
 		merged["sniffer_configured"] = snifferConfigured
-		merged["configured"] = dnsConfigured || snifferConfigured
+		merged["options_configured"] = optionsConfigured
+		merged["configured"] = dnsConfigured || snifferConfigured || optionsConfigured
 		s.profileState["kernel_settings"] = merged
 		s.saveState()
 		s.mu.Unlock()
@@ -279,6 +301,7 @@ func (s *appState) kernelSettingsView() map[string]any {
 	saved := s.kernelSettings()
 	dnsConfigured := kernelGroupConfigured(saved, "dns_configured")
 	snifferConfigured := kernelGroupConfigured(saved, "sniffer_configured")
+	optionsConfigured := kernelGroupConfigured(saved, "options_configured")
 	if !dnsConfigured || !snifferConfigured {
 		s.backfillKernelSettings(out, !dnsConfigured, !snifferConfigured)
 	}
@@ -291,12 +314,16 @@ func (s *appState) kernelSettingsView() map[string]any {
 			if !snifferConfigured && hasAnyField(map[string]any{k: v}, kernelSnifferFields) {
 				continue
 			}
+			if !optionsConfigured && hasAnyField(map[string]any{k: v}, kernelOptionsFields) {
+				continue
+			}
 			out[k] = v
 		}
 	}
 	out["dns_configured"] = dnsConfigured
 	out["sniffer_configured"] = snifferConfigured
-	out["configured"] = dnsConfigured || snifferConfigured
+	out["options_configured"] = optionsConfigured
+	out["configured"] = dnsConfigured || snifferConfigured || optionsConfigured
 	return out
 }
 

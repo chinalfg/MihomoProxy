@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         webView.addJavascriptInterface(new OverlayBridge(this), "OverlayBridge");
         webView.addJavascriptInterface(new PerAppBridge(this), "PerAppBridge");
+        webView.addJavascriptInterface(new AppSettingsBridge(this), "AppSettingsBridge");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -151,6 +152,32 @@ public class MainActivity extends Activity {
         }
 
         requestVpnPermission();
+        // 设置 → 常规：从最近任务中隐藏 / 自动运行
+        AppSettingsBridge.applyHideRecents(this,
+                AppGeneralStore.get(this, AppGeneralStore.KEY_HIDE_RECENTS));
+        maybeAutoRun();
+    }
+
+    private void maybeAutoRun() {
+        if (!AppGeneralStore.get(this, AppGeneralStore.KEY_AUTO_RUN)) return;
+        new Thread(() -> {
+            try {
+                if (mobilebox.Mobilebox.running()) return;
+                // VPN 权限没授予时 startVPN 会抛错记日志，授权弹窗已在前面弹
+                new VpnController(getApplication()).startVPN();
+            } catch (Throwable t) {
+                Log.e(MihomoBoxApp.TAG, "自动运行启动失败", t);
+            }
+        }, "auto-run").start();
+    }
+
+    private void onBack() {
+        // 退出时最小化开：退后台；关：关闭界面（VPN 服务照常运行）
+        if (AppGeneralStore.get(this, AppGeneralStore.KEY_MINIMIZE)) {
+            moveTaskToBack(true);
+        } else {
+            finish();
+        }
     }
 
     private void requestVpnPermission() {
@@ -206,7 +233,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        moveTaskToBack(true);
+        onBack();
     }
 
     // targetSdk 36 预测性返回：onBackPressed 不再派发，注册回调保持退后台行为
@@ -217,7 +244,7 @@ public class MainActivity extends Activity {
             try {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                        () -> moveTaskToBack(true));
+                        this::onBack);
                 backCallbackRegistered = true;
             } catch (Throwable ignored) {
             }
@@ -256,6 +283,7 @@ public class MainActivity extends Activity {
                 webView.stopLoading();
                 webView.removeJavascriptInterface("OverlayBridge");
                 webView.removeJavascriptInterface("PerAppBridge");
+                webView.removeJavascriptInterface("AppSettingsBridge");
                 android.view.ViewGroup parent = (android.view.ViewGroup) webView.getParent();
                 if (parent != null) parent.removeView(webView);
             } catch (Throwable ignored) {

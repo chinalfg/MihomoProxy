@@ -21,6 +21,7 @@ public class MihomoBoxApp extends Application {
             Mobilebox.setCallbacks(new VpnController(this));
             initOk = true;
             Log.i(TAG, "mobilebox server ready on port " + Mobilebox.port());
+            OnDemandWatcher.refresh(this);
         } catch (Throwable t) {
             initError = String.valueOf(t.getMessage());
             Log.e(TAG, "mobilebox init failed", t);

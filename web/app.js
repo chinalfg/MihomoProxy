@@ -542,6 +542,129 @@
       '</div></div>';
   }
 
+  // 设置 → 选项：跳过证书验证 / 阻止 QUIC / HTTP/2 走内核设置下发
+  // （保存即重启内核）；未信任解密内核没有 MITM，禁用如实标注。
+  function optSwitchRow(key, title, desc, on, disabled) {
+    return '<div class="bb-opt-row' + (disabled ? ' disabled' : '') + '">' +
+      '<span class="bb-opt-main"><span class="bb-opt-name">' + title + '</span>' +
+      (desc ? '<span class="bb-opt-desc">' + desc + '</span>' : '') + '</span>' +
+      '<button class="switch' + (on ? ' on' : '') + '" data-opt="' + key + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '"' + (disabled ? ' disabled' : '') + '><i></i></button></div>';
+  }
+
+  function renderOptions(box) {
+    if (!state.kernelSettings) {
+      box.innerHTML = '<div class="card-note" style="margin-top:0">正在读取设置…</div>';
+      loadKernelSettings().then(() => {
+        if (state.tab === 'tools' && state.toolsTab === 'options') renderTools();
+      }).catch((e) => {
+        box.innerHTML = '<div class="card-note" style="margin-top:0">' + esc(e.message) + '</div>';
+      });
+      return;
+    }
+    const ks = state.kernelSettings;
+    box.innerHTML = '<div class="bb-opt-list">' +
+      optSwitchRow('opt_skip_cert_verify', '跳过服务器证书验证', '全部节点不校验证书，订阅节点同步', !!ks.opt_skip_cert_verify, false) +
+      optSwitchRow('opt_block_quic', '阻止 QUIC', '拒绝 UDP 443，强制走 TCP（规则模式生效）', ks.opt_block_quic !== false, false) +
+      optSwitchRow('opt_http2', 'HTTP/2', '全部节点 ALPN 优先 h2', !!ks.opt_http2, false) +
+      optSwitchRow('opt_decrypt_untrusted', '本机未信任时也解密', '内核不支持 MITM 解密，此项不可用', false, true) +
+      '</div><div class="bb-note" style="padding:8px 2px 0">切换后保存并自动重启内核。</div>';
+    box.querySelectorAll('[data-opt]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.opt;
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        btn.disabled = true;
+        try {
+          const res = await api('/api/kernel-settings', { method: 'PUT', body: JSON.stringify({ [key]: next }) });
+          state.kernelSettings = Object.assign({}, state.kernelSettings, { [key]: next });
+          toast(res && res.restarted ? '已保存，内核重启中' : '已保存');
+          renderOptions(box);
+          setTimeout(async () => { await refreshOverview(); }, 2200);
+        } catch (e) {
+          toast(e.message);
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  // 设置 → 常规（启动与后台）：经 AppSettingsBridge 读写安卓侧配置，
+  // 自启动/自动运行/按需运行/最小化/隐藏最近任务/通知停止按钮均为真功能。
+  function generalBridge() {
+    return (typeof window.AppSettingsBridge !== 'undefined' && window.AppSettingsBridge) ? window.AppSettingsBridge : null;
+  }
+
+  function renderGeneral(box) {
+    const bridge = generalBridge();
+    if (!bridge) {
+      box.innerHTML = '<div class="card-note" style="margin-top:0">常规设置需要在 App 内使用，浏览器打开没有安卓桥。</div>';
+      return;
+    }
+    let cfg = {};
+    try { cfg = JSON.parse(bridge.getConfig() || '{}'); } catch (e) { cfg = {}; }
+    const whenLabel = { wifi: '连接 Wi-Fi 时', mobile: '使用移动数据时', any: '任意网络' }[cfg.on_demand_when] || '连接 Wi-Fi 时';
+    box.innerHTML = '<div class="bb-opt-sec">启动与后台</div><div class="bb-opt-list">' +
+      optSwitchRow('boot', '自启动', '开机后自动启动代理（需已授予 VPN 权限）', !!cfg.boot, false) +
+      optSwitchRow('auto_run', '自动运行', '打开应用时启动代理', !!cfg.auto_run, false) +
+      '<div class="bb-opt-row" data-general-ondemand role="button"><span class="bb-opt-main">' +
+        '<span class="bb-opt-name">按需运行</span>' +
+        '<span class="bb-opt-desc">' + (cfg.on_demand ? whenLabel + '自动启动，条件消失自动停止' : '关闭') + '</span></span>' +
+        '<span class="bb-chev">›</span></div>' +
+      optSwitchRow('minimize_on_exit', '退出时最小化', '返回键退到后台；关闭则关闭界面（代理照常运行）', cfg.minimize_on_exit !== false, false) +
+      optSwitchRow('hide_recents', '从最近任务中隐藏', '', !!cfg.hide_recents, false) +
+      optSwitchRow('notif_stop', '通知栏显示停止按钮', '', cfg.notif_stop !== false, false) +
+      '</div><div class="bb-note" style="padding:8px 2px 0">自动运行会在打开应用时启动代理；按需运行只停它自己启动的那一次，手动启动的不受影响。</div>';
+    box.querySelectorAll('[data-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.opt;
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        let ok = false;
+        try { ok = !!bridge.set(key, next); } catch (e) { ok = false; }
+        if (!ok) { toast('保存失败'); return; }
+        toast('已保存');
+        renderGeneral(box);
+      });
+    });
+    const od = box.querySelector('[data-general-ondemand]');
+    if (od) od.addEventListener('click', () => {
+      const cur = cfg.on_demand_when || 'wifi';
+      const opts = [['wifi', '连接 Wi-Fi 时'], ['mobile', '使用移动数据时'], ['any', '任意网络']];
+      openModal('按需运行',
+        '<div class="bb-opt-list">' +
+        optSwitchRow('on_demand', '按需运行', '满足条件自动启动，条件消失自动停止', !!cfg.on_demand, false) +
+        opts.map((o) => '<div class="bb-opt-row" data-ondemand-when="' + o[0] + '" role="button">' +
+          '<span class="bb-opt-main"><span class="bb-opt-name">' + o[1] + '</span></span>' +
+          (cur === o[0] ? '<span class="pill blue">当前</span>' : '<span class="bb-chev">›</span>') + '</div>').join('') +
+        '</div><div class="modal-actions"><button class="btn" id="odClose">关闭</button></div>');
+      const modal = el('modal');
+      if (modal) {
+        modal.querySelectorAll('[data-opt]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = btn.getAttribute('aria-checked') !== 'true';
+            let ok = false;
+            try { ok = !!bridge.set('on_demand', next); } catch (e) { ok = false; }
+            if (!ok) { toast('保存失败'); return; }
+            cfg.on_demand = next;
+            btn.classList.toggle('on', next);
+            btn.setAttribute('aria-checked', next ? 'true' : 'false');
+            renderGeneral(box);
+          });
+        });
+        modal.querySelectorAll('[data-ondemand-when]').forEach((rowEl) => {
+          rowEl.addEventListener('click', () => {
+            let ok = false;
+            try { ok = !!bridge.setOnDemandWhen(rowEl.dataset.ondemandWhen); } catch (e) { ok = false; }
+            if (!ok) { toast('保存失败'); return; }
+            closeModal();
+            toast('已保存');
+            renderGeneral(box);
+          });
+        });
+        const close = modal.querySelector('#odClose');
+        if (close) close.addEventListener('click', closeModal);
+      }
+    });
+  }
+
   function renderTunStackType(box) {
     const cur = state.tunStackType || 'mips';
     box.innerHTML = '<div class="tun-stack">' +
@@ -2851,10 +2974,12 @@
         row('dns', 'DNS 设置', 'Fake-IP、上游 DNS、域名策略', 'globe') +
         row('sniffer', '域名嗅探', '从连接中嗅探 TLS / HTTP / QUIC 域名', 'filter') +
         row('perapp', '分应用代理', '全部 / 仅选中走 / 选中不走，重启后生效', 'providers') +
+        row('options', '选项', '跳过证书验证、阻止 QUIC、HTTP/2', 'config') +
         row('cores', '内核管理', 'Dance RS / 导入 / 切换内核', 'tools') +
       '</div>' +
       '<div class="bb-sec-title">常规</div>' +
       '<div class="bb-card bb-tool-group">' +
+        row('general', '常规', '自启动、自动运行、按需运行与后台', 'gear') +
         row('tunstack', 'TUN 栈', 'mips / gvisor，接管方式为 TUN 时生效', 'tune') +
         row('theme', '主题', '背景图、透明度、深浅色', 'moon') +
         row('about', '关于', '版本与免责声明', 'info') +
@@ -2905,6 +3030,10 @@
     } else if (false) {
     } else if (state.toolsTab === 'perapp') {
       renderPerApp(box);
+    } else if (state.toolsTab === 'options') {
+      renderOptions(box);
+    } else if (state.toolsTab === 'general') {
+      renderGeneral(box);
     } else if (state.toolsTab === 'tunstack') {
       renderTunStackType(box);
     } else if (state.toolsTab === 'theme') {

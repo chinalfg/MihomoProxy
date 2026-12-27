@@ -497,6 +497,8 @@ func kernelGroupConfigured(ks map[string]any, key string) bool {
 // config. DNS and sniffer apply independently: a group the user never saved
 // (per-tab) leaves the profile's own section untouched.
 func applyKernelSettings(doc map[string]any, ks map[string]any) {
+	// 选项组带默认值（阻止 QUIC 开），没保存过也下发，ks 为空同样走。
+	applyKernelOptions(doc, ks)
 	if len(ks) == 0 {
 		return
 	}
@@ -600,6 +602,110 @@ func applyKernelSniffer(doc map[string]any, ks map[string]any) {
 	// 嗅探，配置里的旧 sniff 也可能复活，开关就成了假开关。
 	sniff["sniff"] = ports
 	doc["sniffer"] = sniff
+}
+
+// applyKernelOptions 下发设置 → 选项：
+//   - 跳过服务器证书验证：全部内联节点写 skip-cert-verify，订阅节点经
+//     provider override-expr 同步（关时写 false，覆盖订阅自带的 true）。
+//   - HTTP/2：开时全部节点 ALPN 置 [h2, http/1.1]；关时不动配置原值。
+//   - 阻止 QUIC：规则最前面插 AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+//     （规则模式生效；全局/直连模式内核不走规则）。关时不插，配置自带
+//     的同类规则不动。
+//   - 本机未信任时也解密：内核没有 MITM，不下发，前端禁用如实标注。
+//
+// 未保存过按默认值：阻止 QUIC 开、其余关。
+func applyKernelOptions(doc map[string]any, ks map[string]any) {
+	optBool := func(key string, def bool) bool {
+		if v, ok := ks[key].(bool); ok {
+			return v
+		}
+		return def
+	}
+	skipCert := optBool("opt_skip_cert_verify", false)
+	http2 := optBool("opt_http2", false)
+	if proxies, ok := doc["proxies"].([]any); ok {
+		for _, item := range proxies {
+			proxy, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			proxy["skip-cert-verify"] = skipCert
+			if http2 {
+				proxy["alpn"] = []any{"h2", "http/1.1"}
+			}
+		}
+	}
+	var exprs []string
+	if skipCert {
+		exprs = append(exprs, `.["skip-cert-verify"] = true`)
+	} else {
+		exprs = append(exprs, `.["skip-cert-verify"] = false`)
+	}
+	if http2 {
+		exprs = append(exprs, `.alpn = ["h2", "http/1.1"]`)
+	}
+	appendProviderOverrideExprs(doc["proxy-providers"], exprs)
+	if optBool("opt_block_quic", true) {
+		rule := "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+		var rules []any
+		found := false
+		if existing, ok := doc["rules"].([]any); ok {
+			for _, r := range existing {
+				if str, ok := r.(string); ok && str == rule {
+					found = true
+				}
+				rules = append(rules, r)
+			}
+		}
+		if !found {
+			doc["rules"] = append([]any{rule}, rules...)
+		}
+	}
+}
+
+// appendProviderOverrideExprs 给每个 proxy-provider 追加 override-expr
+// （已有规则保留、我们的在最后，同条不重复）。
+func appendProviderOverrideExprs(providersRaw any, exprs []string) {
+	if len(exprs) == 0 {
+		return
+	}
+	providers, ok := providersRaw.(map[string]any)
+	if !ok {
+		return
+	}
+	for _, item := range providers {
+		provider, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		override, _ := provider["override"].(map[string]any)
+		if override == nil {
+			override = map[string]any{}
+			provider["override"] = override
+		}
+		var merged []any
+		seen := map[string]bool{}
+		switch existing := override["override-expr"].(type) {
+		case string:
+			if strings.TrimSpace(existing) != "" {
+				merged = append(merged, existing)
+				seen[existing] = true
+			}
+		case []any:
+			for _, e := range existing {
+				merged = append(merged, e)
+				if str, ok := e.(string); ok {
+					seen[str] = true
+				}
+			}
+		}
+		for _, e := range exprs {
+			if !seen[e] {
+				merged = append(merged, e)
+			}
+		}
+		override["override-expr"] = merged
+	}
 }
 
 // patchConfigWith is patchConfig plus optional controller/mode fields used

@@ -17,6 +17,7 @@ import mobilebox.Mobilebox;
 public class MihomoVpnService extends VpnService {
     public static final String ACTION_START = "com.mihomobox.app.START";
     public static final String ACTION_STOP = "com.mihomobox.app.STOP";
+    public static final String ACTION_REFRESH_NOTIFICATION = "com.mihomobox.app.REFRESH_NOTIFICATION";
     private static final String CHANNEL_ID = "mihomobox_vpn";
     private static final int NOTIFY_ID = 1001;
 
@@ -55,18 +56,33 @@ public class MihomoVpnService extends VpnService {
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL_ID)
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Mihomo Proxy 运行中")
                 .setContentText("流量正在通过 Mihomo 内核")
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentIntent(pi)
-                .setOngoing(true)
-                .build();
+                .setOngoing(true);
+        // 设置 → 常规 → 通知栏显示停止按钮
+        if (AppGeneralStore.get(this, AppGeneralStore.KEY_NOTIF_STOP)) {
+            Intent stop = new Intent(this, MihomoVpnService.class);
+            stop.setAction(ACTION_STOP);
+            PendingIntent stopPi = PendingIntent.getService(this, 1, stop,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(
+                    android.R.drawable.ic_media_pause, "停止", stopPi).build());
+        }
+        return builder.build();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
+        if (ACTION_REFRESH_NOTIFICATION.equals(action)) {
+            if (started) {
+                try { startForeground(NOTIFY_ID, buildNotification()); } catch (Throwable ignored) { }
+            }
+            return START_STICKY;
+        }
         if (ACTION_STOP.equals(action)) {
             log("info", "VPN 服务收到停止指令");
             worker.execute(this::shutdown);
