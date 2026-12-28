@@ -90,7 +90,7 @@ public class AppSettingsBridge {
         }
     }
 
-    static void applyHideRecents(Context ctx, boolean hide) {
+    public static void applyHideRecents(Context ctx, boolean hide) {
         try {
             ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
             if (am == null) return;

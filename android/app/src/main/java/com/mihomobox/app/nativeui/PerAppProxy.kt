@@ -173,16 +173,14 @@ fun PerAppProxyPage(state: AppState, onBack: () -> Unit) {
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "‹",
-                    fontSize = 30.sp,
-                    color = TextMain,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onBack() }
-                        .padding(horizontal = 8.dp),
-                )
-                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier.size(38.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(CardColor)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) { Text("‹", fontSize = 20.sp, color = TextMain, maxLines = 1) }
+                Spacer(Modifier.width(12.dp))
                 Text(
                     "分应用代理",
                     fontSize = 22.sp,

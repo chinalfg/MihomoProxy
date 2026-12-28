@@ -4,6 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,20 +20,29 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -43,9 +59,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +84,8 @@ import java.util.Locale
  * 旧版「自定义 Host / 活跃连接 / 日志」三个功能的原生页面。
  * 接口与字段照抄旧版 web/app.js：
  * - Host：GET/PUT /api/host-override，字段 host / enabled / sync_sni
- * - 连接：GET /api/mihomo/connections，DELETE /api/mihomo/connections/{id}，
+ * - 连接：GET /api/connections（后端裁剪/排序/截 200，同 Web 壳），
+ *   DELETE /api/mihomo/connections/{id}，
  *   关闭全部 DELETE /api/mihomo/connections（内核不支持时逐条删兜底）
  * - 日志：GET /api/logs?after={lastId}，字段 id / time / level / msg，
  *   级别过滤在本地做
@@ -70,25 +93,166 @@ import java.util.Locale
 
 // ---------------------------------------------------------------- 通用小组件
 
+/** Web --red：浅 #C24141 / 深 #F19090。 */
+private val ToolRed: Color
+    get() = if (LiveTheme.palette.dark) Color(0xFFF19090) else Color(0xFFC24141)
+
+/** Web --amber：浅 #A9771C / 深 #E4B45C。 */
+private val ToolAmber: Color
+    get() = if (LiveTheme.palette.dark) Color(0xFFE4B45C) else Color(0xFFA9771C)
+
+/** Web --faint：浅 #93A29D / 深 #61716D。 */
+private val ToolFaint: Color
+    get() = if (LiveTheme.palette.dark) Color(0xFF61716D) else Color(0xFF93A29D)
+
+/**
+ * Web 底部抽屉（theme.css .modal/.modal-card）：遮罩 + 底部上滑卡片，
+ * 顶圆角 24、标题 16 粗体、右上圆形 ×、最高 84vh（heightFraction 给定时定高，
+ * 不给则按内容高）。返回键/点遮罩/× 先关抽屉（带下滑动画），不退页。
+ */
+@Composable
+fun ToolSheet(
+    title: String,
+    heightFraction: Float? = null,
+    onClose: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var shown by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    fun requestClose() {
+        if (!closing) {
+            closing = true
+            shown = false
+        }
+    }
+    LaunchedEffect(closing) {
+        if (closing) {
+            delay(240)
+            onClose()
+        }
+    }
+    BackHandler { requestClose() }
+    val dark = LiveTheme.palette.dark
+    val scrimSource = remember { MutableInteractionSource() }
+    val sheetSource = remember { MutableInteractionSource() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = shown,
+            enter = fadeIn(tween(260)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (dark) Color.Black.copy(alpha = 0.64f)
+                        else Color(0xFF081210).copy(alpha = 0.38f)
+                    )
+                    .clickable(
+                        interactionSource = scrimSource, indication = null,
+                    ) { requestClose() }
+            )
+        }
+        AnimatedVisibility(
+            visible = shown,
+            enter = slideInVertically(tween(260)) { it } + fadeIn(tween(260)),
+            exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(220)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (heightFraction != null) {
+                            Modifier.fillMaxHeight(heightFraction)
+                        } else {
+                            // 内容高抽屉最高 84vh（Web .modal-card max-height）
+                            Modifier.heightIn(max = maxHeight * 0.84f)
+                        }
+                    )
+                    .shadow(
+                        12.dp,
+                        RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        clip = false,
+                    )
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(
+                        LiveTheme.palette.card.copy(
+                            alpha = maxOf(LiveTheme.palette.cardAlpha, 0.94f)
+                        )
+                    )
+                    // 点抽屉空白不穿透到遮罩
+                    .clickable(interactionSource = sheetSource, indication = null) {}
+                    .windowInsetsPadding(
+                        WindowInsets.ime.union(WindowInsets.navigationBars)
+                    )
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMain,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(TileColor)
+                            .clickable { requestClose() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("×", fontSize = 20.sp, color = TextSub, maxLines = 1)
+                    }
+                }
+                if (heightFraction != null) {
+                    Box(Modifier.weight(1f)) { content() }
+                } else {
+                    content()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ToolTopBar(
     title: String,
     onBack: () -> Unit,
+    inSheet: Boolean = false,
     trailing: @Composable () -> Unit = {},
 ) {
+    if (inSheet) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) { trailing() }
+        return
+    }
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(38.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(CardColor)
                 .clickable { onBack() },
             contentAlignment = Alignment.Center,
         ) {
-            Text("‹", fontSize = 24.sp, color = TextMain, maxLines = 1)
+            Text("‹", fontSize = 20.sp, color = TextMain, maxLines = 1)
         }
         Spacer(Modifier.width(12.dp))
         Text(
@@ -121,7 +285,7 @@ private fun ToolChip(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (active) SoftColor else CardColor)
+            .background(if (active) SoftColor else TileColor)
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
@@ -140,17 +304,17 @@ private fun ToolDetailRow(key: String, value: String) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(key, fontSize = 13.sp, color = TextSub, maxLines = 1)
         Spacer(Modifier.width(12.dp))
         Text(
             value,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
+            fontFamily = FontFamily.Monospace,
             color = TextMain,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
         )
     }
@@ -195,7 +359,7 @@ private fun durationText(start: String, nowMs: Long): String {
 // ---------------------------------------------------------------- 自定义 Host
 
 @Composable
-fun HostPage(state: AppState, onBack: () -> Unit) {
+fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loaded by remember { mutableStateOf(false) }
@@ -251,7 +415,15 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                 } else {
                     applyConfig(Api.request("GET", "/api/host-override"))
                 }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                val warnings = res.optJSONArray("warnings")
+                val warn = if (warnings != null && warnings.length() > 0) {
+                    (0 until warnings.length()).joinToString("；") { warnings.optString(it) }
+                } else ""
+                Toast.makeText(
+                    context,
+                    if (warn.isNotBlank()) warn else msg,
+                    if (warn.isNotBlank()) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                ).show()
             } catch (e: Exception) {
                 showErrorToast(context, e)
             } finally {
@@ -263,14 +435,20 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
     LaunchedEffect(Unit) { load() }
 
     Column(
-        Modifier
-            .fillMaxSize()
-            .background(PageBg)
+        (if (inSheet) {
+            Modifier.fillMaxWidth().heightIn(max = 560.dp)
+        } else {
+            Modifier.fillMaxSize().background(PageBg)
+        })
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(
+                start = 16.dp, end = 16.dp,
+                top = if (inSheet) 0.dp else 12.dp,
+                bottom = if (inSheet) 20.dp else 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ToolTopBar("自定义 Host", onBack) {
+        ToolTopBar("自定义 Host", onBack, inSheet) {
             TextButton(enabled = !loading && !busy, onClick = { load() }) {
                 Text("刷新", color = TealDark, maxLines = 1)
             }
@@ -324,9 +502,9 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                                             .put("enabled", checked)
                                             .put("sync_sni", savedSync),
                                         if (checked) {
-                                            "自定义 Host 已启用，内核重启中"
+                                            "自定义 Host 已启用，已写入订阅原文，内核重启中"
                                         } else {
-                                            "已恢复普通模式，内核重启中"
+                                            "已取消 Host，恢复订阅原文，内核重启中"
                                         },
                                     )
                                 },
@@ -362,6 +540,11 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                         )
                         Text("同步 TLS SNI", color = TextMain, maxLines = 1)
                     }
+                    Text(
+                        "保存后直接写进订阅原文，ws / http 节点原本没写 Host 的也会补上，编辑 YAML 里能看到；取消 Host 恢复节点原来的 Host/SNI。",
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -378,7 +561,7 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                                                 .put("host", savedHost)
                                                 .put("enabled", false)
                                                 .put("sync_sni", savedSync),
-                                            "已恢复普通模式，内核重启中",
+                                            "已取消 Host，恢复订阅原文，内核重启中",
                                         )
                                     } else {
                                         submit(
@@ -386,13 +569,13 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                                                 .put("host", "")
                                                 .put("enabled", false)
                                                 .put("sync_sni", savedSync),
-                                            "已清空 Host，内核重启中",
+                                            "已取消 Host，恢复订阅原文，内核重启中",
                                         )
                                     }
                                 },
                             ) {
                                 Text(
-                                    if (on) "恢复普通模式" else "清空 Host",
+                                    "取消 Host",
                                     color = TextSub,
                                     maxLines = 1,
                                 )
@@ -413,7 +596,7 @@ fun HostPage(state: AppState, onBack: () -> Unit) {
                                             .put("host", v)
                                             .put("enabled", true)
                                             .put("sync_sni", sync),
-                                        "Host 已设为 $v，内核重启中",
+                                        "自定义 Host 已设为 $v，已写入订阅原文，内核重启中",
                                     )
                                 }
                             },
@@ -461,24 +644,32 @@ private data class ConnItem(
 )
 
 @Composable
-fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
+fun ConnectionsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var conns by remember { mutableStateOf<List<ConnItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
-    var auto by remember { mutableStateOf(true) }
-    var showAll by remember { mutableStateOf(false) }
-    var expandedId by remember { mutableStateOf<String?>(null) }
+    var auto by remember { mutableStateOf(NativePageState.connAuto) }
+    var showAll by remember { mutableStateOf(NativePageState.connShowAll) }
+    var expandedId by remember { mutableStateOf(NativePageState.connExpandedId) }
+    androidx.compose.runtime.SideEffect {
+        NativePageState.connAuto = auto
+        NativePageState.connShowAll = showAll
+        NativePageState.connExpandedId = expandedId
+    }
     var closingId by remember { mutableStateOf<String?>(null) }
     var closingAll by remember { mutableStateOf(false) }
     var loadedAtMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var totalConns by remember { mutableStateOf(0) }
 
     suspend fun load(silent: Boolean) {
         if (refreshing) return
         refreshing = true
         try {
-            val data = Api.request("GET", "/api/mihomo/connections")
+            // 同 Web 壳走后端裁剪接口（排序/截 200/快速失败），不再原始转发全量
+            val data = Api.request("GET", "/api/connections", timeoutMs = 8_000)
+            totalConns = data.optInt("total", 0)
             val arr = data.optJSONArray("connections")
             val list = mutableListOf<ConnItem>()
             if (arr != null) {
@@ -528,8 +719,9 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                     )
                 }
             }
-            // 旧版按下载量从大到小排
+            // 后端已按下载量排序；本地再排一次兜底旧后端
             conns = list.sortedByDescending { it.download }
+            if (totalConns < conns!!.size) totalConns = conns!!.size
             loadedAtMs = System.currentTimeMillis()
             error = null
         } catch (e: Exception) {
@@ -617,18 +809,22 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(PageBg)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .then(if (inSheet) Modifier else Modifier.background(PageBg))
+            .padding(
+                start = 16.dp, end = 16.dp,
+                top = if (inSheet) 0.dp else 12.dp,
+                bottom = if (inSheet) 20.dp else 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ToolTopBar("活跃连接", onBack) {
+        ToolTopBar("活跃连接", onBack, inSheet) {
             TextButton(
                 enabled = list.isNotEmpty() && !closingAll && closingId == null,
                 onClick = { closeAllConns() },
             ) {
                 Text(
                     if (closingAll) "关闭中…" else "关闭全部连接",
-                    color = Color(0xFFC62828), maxLines = 1,
+                    color = ToolRed, maxLines = 1,
                 )
             }
             TextButton(
@@ -647,8 +843,9 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
             Text(
                 when {
                     conns == null -> "正在读取会话…"
-                    state.running -> "共 ${list.size} 个连接 · 按下载量排序"
-                    else -> "共 ${list.size} 个连接 · 内核已停止"
+                    state.running -> "共 $totalConns 个连接 · 按下载量排序" +
+                        if (totalConns > list.size) "（显示前 ${list.size}）" else ""
+                    else -> "共 $totalConns 个连接 · 内核已停止"
                 },
                 fontSize = 13.sp,
                 color = TextSub,
@@ -666,7 +863,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
             Text(
                 "刷新失败：$error",
                 fontSize = 12.sp,
-                color = Color(0xFFC62828),
+                color = ToolRed,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -682,38 +879,39 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                     color = TextSub,
                 )
             }
-            else -> LazyColumn(
-                Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(shown) { c ->
-                    WhiteCard {
+            // Web home-conns：分隔线行（首行无线）、padding 10/0、长域名换行看全，
+            // 展开详情 tile 底圆角 14，行内分隔线 + 等宽右对齐值
+            else -> LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(shown) { index, c ->
+                    Column(Modifier.fillMaxWidth()) {
+                        if (index > 0) {
+                            Box(
+                                Modifier.fillMaxWidth().height(1.dp)
+                                    .background(BorderColor)
+                            )
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     expandedId = if (expandedId == c.id) null else c.id
-                                },
+                                }
+                                .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     c.host,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextMain,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    ToolPill(
-                                        c.network,
-                                        Color(0xFFE3F0FF),
-                                        Color(0xFF1565C0),
-                                    )
+                                    ToolPill(c.network, SoftColor, TealDark)
                                     val ruleText = listOf(c.rule, c.rulePayload)
                                         .filter { it.isNotBlank() }.joinToString(" ")
                                     if (ruleText.isNotBlank()) {
@@ -721,8 +919,6 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                                             ruleText,
                                             fontSize = 12.sp,
                                             color = TextSub,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                     }
@@ -736,14 +932,8 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                                     }
                                 }
                                 if (c.chain.isNotBlank()) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        c.chain,
-                                        fontSize = 12.sp,
-                                        color = TealDark,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Spacer(Modifier.height(7.dp))
+                                    Text(c.chain, fontSize = 12.sp, color = TextSub)
                                 }
                                 val dur = durationText(c.start, loadedAtMs)
                                 if (dur.isNotBlank()) {
@@ -760,13 +950,13 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
                                     "↓${fmtBytes(c.download)}",
-                                    fontSize = 13.sp,
-                                    color = TextMain,
+                                    fontSize = 11.5.sp,
+                                    color = TextSub,
                                     maxLines = 1,
                                 )
                                 Text(
                                     "↑${fmtBytes(c.upload)}",
-                                    fontSize = 13.sp,
+                                    fontSize = 11.5.sp,
                                     color = TextSub,
                                     maxLines = 1,
                                 )
@@ -780,62 +970,68 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
                         }
 
                         if (expandedId == c.id) {
-                            Spacer(Modifier.height(8.dp))
-                            // 详情字段与旧版展开区一致
-                            ToolDetailRow("链接", c.host)
-                            ToolDetailRow("域名", c.metaHost.ifBlank { "—" })
-                            ToolDetailRow(
-                                "目标 IP",
-                                c.destIp.ifBlank { "—" } +
-                                    (if (c.destPort.isNotBlank()) ":${c.destPort}" else ""),
-                            )
-                            ToolDetailRow("远程目标", c.remoteDest.ifBlank { "—" })
-                            ToolDetailRow(
-                                "来源",
-                                c.sourceIp.ifBlank { "—" } +
-                                    (if (c.sourcePort.isNotBlank()) ":${c.sourcePort}" else ""),
-                            )
-                            ToolDetailRow("入站", c.inbound.ifBlank { "—" })
-                            ToolDetailRow("DNS 模式", c.dnsMode.ifBlank { "—" })
-                            ToolDetailRow("嗅探域名", c.sniffHost.ifBlank { "—" })
-                            ToolDetailRow("进程", c.process.ifBlank { "—" })
-                            ToolDetailRow(
-                                "规则",
-                                listOf(c.rule.ifBlank { "—" }, c.rulePayload)
-                                    .filter { it.isNotBlank() }.joinToString(" "),
-                            )
-                            ToolDetailRow("链路", c.chain.ifBlank { "—" })
-                            ToolDetailRow(
-                                "流量",
-                                "↓${fmtBytes(c.download)} ↑${fmtBytes(c.upload)}",
-                            )
-                            ToolDetailRow("开始", formatStart(c.start))
-                            val dur = durationText(c.start, loadedAtMs)
-                            if (dur.isNotBlank()) {
-                                ToolDetailRow("连接时长", dur)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(TileColor)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                TextButton(onClick = {
-                                    copyToClipboard(context, "host", c.host)
-                                    Toast.makeText(
-                                        context, "已复制 ${c.host}", Toast.LENGTH_SHORT,
-                                    ).show()
-                                }) {
-                                    Text("复制链接", color = TealDark, maxLines = 1)
+                                // 详情字段与旧版展开区一致
+                                val detailRows = mutableListOf(
+                                    "链接" to c.host,
+                                    "域名" to c.metaHost.ifBlank { "—" },
+                                    "目标 IP" to (c.destIp.ifBlank { "—" } +
+                                        (if (c.destPort.isNotBlank()) ":${c.destPort}" else "")),
+                                    "远程目标" to c.remoteDest.ifBlank { "—" },
+                                    "来源" to (c.sourceIp.ifBlank { "—" } +
+                                        (if (c.sourcePort.isNotBlank()) ":${c.sourcePort}" else "")),
+                                    "入站" to c.inbound.ifBlank { "—" },
+                                    "DNS 模式" to c.dnsMode.ifBlank { "—" },
+                                    "嗅探域名" to c.sniffHost.ifBlank { "—" },
+                                    "进程" to c.process.ifBlank { "—" },
+                                    "规则" to listOf(c.rule.ifBlank { "—" }, c.rulePayload)
+                                        .filter { it.isNotBlank() }.joinToString(" "),
+                                    "链路" to c.chain.ifBlank { "—" },
+                                    "流量" to "↓${fmtBytes(c.download)} ↑${fmtBytes(c.upload)}",
+                                    "开始" to formatStart(c.start),
+                                )
+                                val dur = durationText(c.start, loadedAtMs)
+                                if (dur.isNotBlank()) {
+                                    detailRows.add("连接时长" to dur)
                                 }
-                                TextButton(
-                                    enabled = closingId == null && !closingAll,
-                                    onClick = { closeConn(c) },
+                                detailRows.forEachIndexed { rowIndex, (k, v) ->
+                                    if (rowIndex > 0) {
+                                        Box(
+                                            Modifier.fillMaxWidth().height(1.dp)
+                                                .background(BorderColor)
+                                        )
+                                    }
+                                    ToolDetailRow(k, v)
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        if (closingId == c.id) "关闭中…" else "关闭此会话",
-                                        color = Color(0xFFC62828),
-                                        maxLines = 1,
-                                    )
+                                    TextButton(onClick = {
+                                        copyToClipboard(context, "host", c.host)
+                                        Toast.makeText(
+                                            context, "已复制 ${c.host}", Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }) {
+                                        Text("复制链接", color = TealDark, maxLines = 1)
+                                    }
+                                    TextButton(
+                                        enabled = closingId == null && !closingAll,
+                                        onClick = { closeConn(c) },
+                                    ) {
+                                        Text(
+                                            if (closingId == c.id) "关闭中…" else "关闭此会话",
+                                            color = ToolRed,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -862,16 +1058,20 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit) {
 private data class LogItem(val id: Long, val time: String, val level: String, val msg: String)
 
 @Composable
-fun LogsPage(state: AppState, onBack: () -> Unit) {
+fun LogsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var logs by remember { mutableStateOf<List<LogItem>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
-    var paused by remember { mutableStateOf(false) }
+    var paused by remember { mutableStateOf(NativePageState.logPaused) }
     var error by remember { mutableStateOf<String?>(null) }
     // 级别本地过滤：all / info / warning / error，不重新请求后端
-    var levelFilter by remember { mutableStateOf("all") }
+    var levelFilter by remember { mutableStateOf(NativePageState.logLevelFilter) }
+    androidx.compose.runtime.SideEffect {
+        NativePageState.logPaused = paused
+        NativePageState.logLevelFilter = levelFilter
+    }
     // 增量游标：清空视图时保留，只显示之后的新日志
     var lastId by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
@@ -954,11 +1154,15 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(PageBg)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .then(if (inSheet) Modifier else Modifier.background(PageBg))
+            .padding(
+                start = 16.dp, end = 16.dp,
+                top = if (inSheet) 0.dp else 12.dp,
+                bottom = if (inSheet) 20.dp else 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ToolTopBar("日志", onBack) {
+        ToolTopBar("日志", onBack, inSheet) {
             TextButton(
                 enabled = !loading,
                 onClick = { scope.launch { load(append = true, silent = false) } },
@@ -1033,77 +1237,89 @@ fun LogsPage(state: AppState, onBack: () -> Unit) {
             Text(
                 "刷新失败：$error",
                 fontSize = 12.sp,
-                color = Color(0xFFC62828),
+                color = ToolRed,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = CardColor),
-            border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        ) {
-            when {
-                !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Teal)
-                }
-                filteredLogs.isEmpty() -> Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(18.dp),
-                    contentAlignment = Alignment.TopStart,
-                ) {
-                    Text(
-                        when {
-                            error != null && logs.isEmpty() -> "日志读取失败：$error"
-                            levelFilter != "all" -> "暂无 $levelFilter 级别日志"
-                            else -> "暂无日志"
-                        },
-                        color = TextSub,
-                    )
-                }
-                else -> LazyColumn(
+        // Web log-list：等宽 11.5/行高 1.6、行 padding 3/0、虚线分隔、
+        // 时间 faint、级别定宽粗体按色、消息换行看全（无卡片容器）
+        when {
+            !loaded -> Box(
+                Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = Teal)
+            }
+            filteredLogs.isEmpty() -> Box(
+                Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                Text(
+                    when {
+                        error != null && logs.isEmpty() -> "日志读取失败：$error"
+                        levelFilter != "all" -> "暂无 $levelFilter 级别日志"
+                        else -> "暂无日志"
+                    },
+                    color = TextSub,
+                )
+            }
+            else -> {
+                val lineColor = BorderColor
+                LazyColumn(
                     state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                 ) {
                     // 旧版列表最多展示最近 300 条（过滤后）
                     items(filteredLogs.takeLast(300)) { l ->
                         val levelColor = when (l.level) {
-                            "error" -> Color(0xFFC62828)
-                            "warning" -> Color(0xFFB8860B)
+                            "error" -> ToolRed
+                            "warning" -> ToolAmber
                             "debug" -> TextSub
-                            else -> Color(0xFF1565C0)
+                            else -> Teal
                         }
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .drawBehind {
+                                    drawLine(
+                                        color = lineColor,
+                                        start = Offset(0f, size.height),
+                                        end = Offset(size.width, size.height),
+                                        strokeWidth = 1.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(
+                                            floatArrayOf(4.dp.toPx(), 3.dp.toPx())
+                                        ),
+                                    )
+                                }
                                 .padding(vertical = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 l.time,
-                                fontSize = 11.sp,
-                                color = TextSub,
-                                maxLines = 1,
-                                modifier = Modifier.width(62.dp),
-                            )
-                            Text(
-                                l.level.uppercase(Locale.ROOT),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = levelColor,
+                                fontSize = 11.5.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = ToolFaint,
                                 maxLines = 1,
                                 modifier = Modifier.width(58.dp),
                             )
                             Text(
+                                l.level.uppercase(Locale.ROOT),
+                                fontSize = 11.5.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = levelColor,
+                                maxLines = 1,
+                                modifier = Modifier.width(52.dp),
+                            )
+                            Text(
                                 l.msg,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace,
                                 color = TextMain,
                                 modifier = Modifier.weight(1f),
                             )

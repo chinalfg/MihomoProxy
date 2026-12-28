@@ -2,9 +2,14 @@ package com.mihomobox.app.nativeui
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,23 +22,27 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,7 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -53,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.mihomobox.app.OverlayBridge
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -68,14 +81,17 @@ import kotlin.math.roundToLong
  * 凭据只经本机后端接口提交：密码 / token 输入框掩码、已存值不回显（仅显示
  * 「已保存」状态，联通 AppID 与手机号按旧版显示当前值），保存成功后清空
  * 密码 / token / 验证码输入框，不写日志。
- * 悬浮窗启停与权限走旧版同一个原生桥 OverlayBridge（旧版经 WebView JS 桥调用）。
+ * 流量通知启停走同一个原生桥 OverlayBridge；已无可拖动悬浮窗，
+ * 设置项与 Web 壳一致，只保留查询间隔与显示内容模板。
  */
 @Composable
 fun TrafficPage(state: AppState, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 运营商选择与旧版一致持久化（旧版 localStorage 的 mihomo-carrier）。
+    // 运营商两壳共享：后端 overlay.carrier 为准（/api/unicom/overlay），
+    // 本地 mihomo-carrier 仅作首帧缓存；进页 GET overlay 后覆盖，
+    // 用户切换时同时写 overlay 与 ui-prefs.carrier。
     val prefs = remember {
         context.getSharedPreferences("mihomo", Context.MODE_PRIVATE)
     }
@@ -84,13 +100,12 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             if (prefs.getString("mihomo-carrier", "unicom") == "telecom") "telecom" else "unicom"
         )
     }
+    var carrierFromBackend by remember { mutableStateOf(false) }
 
     var unicom by remember { mutableStateOf<JSONObject?>(null) }
     var telecom by remember { mutableStateOf<JSONObject?>(null) }
     var overlay by remember { mutableStateOf<JSONObject?>(null) }
-    var overlayPreview by remember { mutableStateOf("") }
     var overlayRunning by remember { mutableStateOf(false) }
-    var overlayPerm by remember { mutableStateOf(true) }
 
     // 全局忙碌键：任一请求进行中禁用全部操作按钮，防重复点 / 并发冲突。
     var busy by remember { mutableStateOf<String?>(null) }
@@ -113,14 +128,9 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var tcPhone by remember { mutableStateOf("") }
     var tcPassword by remember { mutableStateOf("") }
     var tcCode by remember { mutableStateOf("") }
-    // 悬浮窗表单（默认值照旧版 overlayCardHtml，GET 成功后同步为已存值）
-    var ovFont by remember { mutableStateOf("8") }
-    var ovPad by remember { mutableStateOf("5") }
-    var ovRadius by remember { mutableStateOf("5") }
+    // 流量通知表单（与 Web 壳 overlayCardHtml 一致：只有查询间隔 + 模板）
     var ovInterval by remember { mutableStateOf("5") }
-    var ovBg by remember { mutableStateOf("#0B1B3A") }
-    var ovFg by remember { mutableStateOf("#35D07F") }
-    var ovTemplate by remember { mutableStateOf("卡名\\n时: t2\\n剩: g1\\n耗: c\\n免: f") }
+    var ovTemplate by remember { mutableStateOf("时: t2\\n剩: g1\\n耗: c\\n免: f") }
 
     fun toast(msg: String, long: Boolean = false) {
         if (msg.isBlank()) return // 协程取消的 friendlyError 为空串，静默
@@ -145,22 +155,16 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         try {
             val bridge = OverlayBridge(context)
             overlayRunning = bridge.running()
-            overlayPerm = bridge.hasPermission()
         } catch (e: Exception) {
             // 桥不可用时保持上次状态，启动时再报错提示
         }
     }
 
     fun syncOverlayForm(r: JSONObject) {
-        ovFont = numText(r, "font_size", "8")
-        ovPad = numText(r, "padding", "5")
-        ovRadius = numText(r, "radius", "5")
         ovInterval = numText(r, "interval_min", "5")
-        ovBg = r.optString("bg_color", "#0B1B3A").ifBlank { "#0B1B3A" }
-        ovFg = r.optString("fg_color", "#35D07F").ifBlank { "#35D07F" }
-        // 后端存的是真实换行，输入框里反转成字面 \n 显示（与占位提示一致）
+        // 后端存的是真实换行，输入框里反转成字面 \n 显示（与 Web 壳一致）
         ovTemplate = r.optString("template", "")
-            .ifBlank { "卡名\\n时: t2\\n剩: g1\\n耗: c\\n免: f" }
+            .ifBlank { "时: t2\\n剩: g1\\n耗: c\\n免: f" }
             .replace("\n", "\\n")
     }
 
@@ -184,10 +188,49 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         try {
             val r = Api.request("GET", "/api/unicom/overlay")
             overlay = r
-            overlayPreview = r.optString("text", "")
             if (syncForm) syncOverlayForm(r)
+            // 首次读到后端 carrier 即覆盖本地缓存（之后以用户切换为准，
+            // 避免在途的切换 PUT 还没落盘就被旧值打回）
+            if (!carrierFromBackend) {
+                carrierFromBackend = true
+                val remote = r.optString("carrier", "")
+                if (remote == "unicom" || remote == "telecom") {
+                    carrier = remote
+                    prefs.edit().putString("mihomo-carrier", remote).apply()
+                    // overlay 与 ui-prefs 不一致时以 overlay 为准回写 ui-prefs
+                    try {
+                        Api.request(
+                            "PUT", "/api/ui-prefs",
+                            JSONObject().put("carrier", remote),
+                        )
+                    } catch (e: Exception) {
+                        // ui-prefs 同步失败不影响 overlay 权威值
+                    }
+                }
+            }
         } catch (e: Exception) {
             overlay = null
+        }
+    }
+
+    fun changeCarrier(key: String) {
+        if (key == carrier) return
+        carrier = key
+        carrierFromBackend = true
+        prefs.edit().putString("mihomo-carrier", key).apply()
+        scope.launch {
+            try {
+                overlay = Api.request(
+                    "PUT", "/api/unicom/overlay", JSONObject().put("carrier", key)
+                )
+            } catch (e: Exception) {
+                // 写失败保留本地选择，下次进页以后端为准纠正
+            }
+            try {
+                Api.request("PUT", "/api/ui-prefs", JSONObject().put("carrier", key))
+            } catch (e: Exception) {
+                // 同上
+            }
         }
     }
 
@@ -221,33 +264,18 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         }
     }
 
-    // 悬浮窗保存：字段拼装照旧版 saveOverlaySettings（解析不了的数字不发送，
-    // 颜色 / 模板为空不发送）；interval_min 后端为整数，必须发整数。
-    // padding / radius 例外：后端 PUT 用结构体零值判读，字段缺省会被解成 0
-    // 并写入（>=0 即生效），留空光不提交仍会把边距/弧度清成 0；所以留空时
-    // 回填上次 GET 到的已存值提交，效果才是「留空保留原值」。显式填 0 照常提交。
+    // 流量通知保存：与 Web 壳 saveOverlaySettings 一致，只提交查询间隔、
+    // 显示内容模板与当前运营商，不再提交旧悬浮窗的字体/边距/颜色等字段。
     suspend fun saveOverlay() {
         val body = JSONObject()
         body.put("carrier", carrier)
-        ovFont.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { body.put("font_size", it) }
-        val pad = ovPad.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
-            ?: overlay?.takeIf { it.has("padding") && !it.isNull("padding") }
-                ?.optDouble("padding")?.takeIf { it.isFinite() }
-        pad?.let { body.put("padding", it) }
-        val radius = ovRadius.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
-            ?: overlay?.takeIf { it.has("radius") && !it.isNull("radius") }
-                ?.optDouble("radius")?.takeIf { it.isFinite() }
-        radius?.let { body.put("radius", it) }
-        ovInterval.toIntOrNull()?.let { body.put("interval_min", it) }
-        if (ovBg.trim().isNotEmpty()) body.put("bg_color", ovBg.trim())
-        if (ovFg.trim().isNotEmpty()) body.put("fg_color", ovFg.trim())
-        // 输入的字面 \n 转成真实换行再存，悬浮窗 TextView 才能分行显示
+        ovInterval.toIntOrNull()?.let { body.put("interval_min", it.coerceIn(1, 1440)) }
+        // 输入的字面换行标记转成真实换行再存（与 Web 壳一致）
         if (ovTemplate.isNotEmpty()) {
             body.put("template", ovTemplate.replace("\\n", "\n"))
         }
         val r = Api.request("PUT", "/api/unicom/overlay", body)
         overlay = r
-        overlayPreview = r.optString("text", "")
         syncOverlayForm(r)
     }
 
@@ -258,17 +286,13 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     }
     LaunchedEffect(carrier) {
         if (carrier == "telecom" && telecom == null) loadTelecom()
-        // 悬浮窗跟随当前选中的运营商：选联通显示联通，选电信显示电信
-        runCatching {
-            val r = Api.request("PUT", "/api/unicom/overlay", JSONObject().put("carrier", carrier))
-            overlay = r
-            overlayPreview = r.optString("text", "")
-        }
+        // 不再进页就 PUT 本地 carrier 覆盖后端：后端为准，
+        // 只有用户手动切换（changeCarrier）才写后端。
     }
     LaunchedEffect(overlayOpen) {
         if (overlayOpen) {
             refreshBridge()
-            // 展开时刷新运行状态 / 预览；表单已同步过则不覆盖正在编辑的内容，
+            // 展开时刷新运行状态；表单已同步过则不覆盖正在编辑的内容，
             // 首次 GET 失败（overlay 为空）时重试并同步表单。
             loadOverlay(syncForm = overlay == null)
         }
@@ -311,64 +335,25 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     ) {
         // 顶部：返回 + 标题
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // 返回键与 Web .round-btn / 原生子页一致：38dp 圆形
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(CardColor)
+                    .background(SoftColor.copy(alpha = 0.55f))
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("‹", fontSize = 26.sp, color = TextMain)
+                Text("‹", fontSize = 20.sp, color = TextMain, maxLines = 1)
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Text(
                 "流量监控",
-                fontSize = 24.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = TextMain,
                 maxLines = 1,
             )
-        }
-
-        // 联通 / 电信分段选择
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
-                .background(CardColor)
-                .border(1.dp, GlassBorder, RoundedCornerShape(50))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            listOf("unicom" to "联通", "telecom" to "电信").forEach { (key, label) ->
-                val selected = carrier == key
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) Teal else Color.Transparent)
-                        .clickable {
-                            carrier = key
-                            prefs.edit().putString("mihomo-carrier", key).apply()
-                            scope.launch {
-                                runCatching {
-                                    Api.request("PUT", "/api/unicom/overlay", JSONObject().put("carrier", key))
-                                }
-                            }
-                        }
-                        .padding(vertical = 9.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Color.White else TextSub,
-                        maxLines = 1,
-                    )
-                }
-            }
         }
 
         if (carrier == "unicom") {
@@ -401,6 +386,8 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 }
                 CarrierSummary(
                     title = "联通流量监控",
+                    carrier = carrier,
+                    onCarrierChange = { key -> changeCarrier(key) },
                     subtitle = (if (queried.isBlank()) "尚未查询" else "上次查询 $queried") +
                         if (pkg.isNotBlank()) " · $pkg" else "",
                     error = d.optString("error", ""),
@@ -660,6 +647,8 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 val voiceTotal = jsonText(d, "voice_total")
                 CarrierSummary(
                     title = "电信流量监控",
+                    carrier = carrier,
+                    onCarrierChange = { key -> changeCarrier(key) },
                     subtitle = if (queried.isBlank()) "尚未查询" else "上次查询 $queried",
                     error = d.optString("error", ""),
                     queried = queried,
@@ -822,284 +811,233 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
 
         Spacer(Modifier.height(16.dp))
     }
-    // 悬浮按键（旧版同款蓝色圆形齿轮）：点按打开悬浮窗设置弹窗
+    // 齿轮按键（与 Web 壳同款：58dp、圆角 18、主题色）：点按打开流量通知设置
     Box(
         Modifier
             .align(Alignment.BottomEnd)
             .padding(end = 18.dp, bottom = 22.dp)
-            .size(54.dp)
-            .clip(CircleShape)
-            .background(Color(0xFF3D6E9E))
+            .size(58.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Teal)
             .clickable { overlayOpen = true },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Filled.Settings, contentDescription = "流量通知", tint = Color.White, modifier = Modifier.size(28.dp))
+        Icon(
+            Icons.Filled.Settings,
+            contentDescription = "流量通知设置",
+            tint = Color.White,
+            modifier = Modifier.size(26.dp),
+        )
     }
     }
-    // 流量通知设置弹窗（旧版同款）：⚙ 悬浮按键点开，关闭不影响已启动的悬浮窗
+    // 流量通知设置弹窗（与 Web 壳 overlayCardHtml 一致）：齿轮点开，
+    // 只有查询间隔 + 显示内容模板 + 保存/启动停止，无旧悬浮窗字段与预览。
     if (overlayOpen) {
-        val ovEnabled = overlay?.optBoolean("enabled") == true
-        val ovShow = ovEnabled || overlayRunning
-        Dialog(onDismissRequest = { overlayOpen = false }) {
+        val carrierName = if (carrier == "telecom") "电信" else "联通"
+        // 悬浮窗与 Web 壳 .modal 对齐：底部抽屉而非居中弹窗——贴底全宽
+        // （max 560）、上圆角 24 下直角、最高 84% 屏高、遮罩浅 38%/深 64%、
+        // 26px 上滑 + 淡入 260ms，点遮罩关闭。
+        var sheetVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { sheetVisible = true }
+        Dialog(
+            onDismissRequest = { overlayOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            val view = LocalView.current
+            val dark = LiveTheme.palette.dark
+            SideEffect {
+                (view.parent as? DialogWindowProvider)?.window
+                    ?.setDimAmount(if (dark) 0.64f else 0.38f)
+            }
+            val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).dp
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { overlayOpen = false },
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                AnimatedVisibility(
+                    visible = sheetVisible,
+                    enter = slideInVertically(tween(260)) { 26 } +
+                        fadeIn(tween(260), initialAlpha = 0.4f),
+                ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 640.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = maxSheetHeight)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(CardColor)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
-                    .padding(18.dp),
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { /* 点抽屉内部不关闭 */ }
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                ) {
                     Text(
                         "流量通知",
-                        fontSize = 18.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextMain,
                         modifier = Modifier.weight(1f),
                     )
-                    Pill(if (ovShow) "运行中" else "未启动", ovShow)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "✕",
-                        color = TextSub,
-                        fontSize = 18.sp,
-                        modifier = Modifier.clickable { overlayOpen = false },
-                    )
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(BorderColor)
+                            .clickable { overlayOpen = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("✕", color = TextSub, fontSize = 20.sp)
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                ) {
-            Spacer(Modifier.height(12.dp))
-            if (!overlayPerm) {
-                ErrorBox(
-                    "悬浮窗权限未授予，点击「启动」后将引导你到系统设置开启" +
-                        "「显示在其他应用上层」。"
-                )
-                Spacer(Modifier.height(12.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TrafficField(
-                    label = "字体大小（sp）",
-                    value = ovFont,
-                    onValueChange = { ovFont = it },
-                    placeholder = "8",
-                    decimal = true,
-                    modifier = Modifier.weight(1f),
-                )
-                TrafficField(
-                    label = "统一边距（dp）",
-                    value = ovPad,
-                    onValueChange = { ovPad = it },
-                    placeholder = "5",
-                    decimal = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TrafficField(
-                    label = "边角弧度（dp）",
-                    value = ovRadius,
-                    onValueChange = { ovRadius = it },
-                    placeholder = "5",
-                    decimal = true,
-                    modifier = Modifier.weight(1f),
-                )
-                TrafficField(
-                    label = "查询间隔（分钟）",
-                    value = ovInterval,
-                    onValueChange = { ovInterval = it },
-                    placeholder = "5",
-                    numeric = true,
-                    maxLength = 4,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ColorField(
-                    label = "背景颜色",
-                    value = ovBg,
-                    onValueChange = { ovBg = it },
-                    modifier = Modifier.weight(1f),
-                )
-                ColorField(
-                    label = "字体颜色",
-                    value = ovFg,
-                    onValueChange = { ovFg = it },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            TrafficField(
-                label = "自定义显示内容（可编辑）",
-                value = ovTemplate,
-                onValueChange = { ovTemplate = it },
-                placeholder = "卡名\\n时: t2\\n剩: g1\\n耗: c\\n免: f",
-                minLines = 3,
-            )
-            Spacer(Modifier.height(8.dp))
-            Note(
-                "自己改，保存后悬浮窗就按这个显示，不会自动加行。联通电信同一套占位符，" +
-                    "选联通显示联通、选电信显示电信：卡名 运营商 t1 日期 t2 时间 " +
-                    "g1 通用剩余 g2 通用总量 c 通用已用 f 定向已用 f2 定向总量 m 余额 p 套餐名；" +
-                    "\\n 换行。"
-            )
-            Spacer(Modifier.height(12.dp))
-            Text("悬浮窗预览", fontSize = 13.sp, color = TextSub)
-            Spacer(Modifier.height(6.dp))
-            if (overlayPreview.isNotBlank()) {
-                Box(
                     Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(parseHexColor(ovBg) ?: Color(0xFF0B1B3A))
-                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(CardColor)
+                        .border(1.dp, BorderColor, RoundedCornerShape(22.dp))
+                        .padding(14.dp),
                 ) {
-                    Text(
-                        overlayPreview.replace("\\n", "\n"),
-                        color = parseHexColor(ovFg) ?: Color(0xFF35D07F),
-                        fontSize = (ovFont.toFloatOrNull() ?: 8f)
-                            .coerceIn(10f, 24f).sp,
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "流量通知（$carrierName）",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextMain,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Pill(if (overlayRunning) "运行中" else "未启动", overlayRunning)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Note("显示哪张卡跟随流量页的联通/电信切换，当前：$carrierName。")
+                    Spacer(Modifier.height(12.dp))
+                    TrafficField(
+                        label = "查询间隔（分钟）",
+                        value = ovInterval,
+                        onValueChange = { ovInterval = it },
+                        placeholder = "5",
+                        numeric = true,
+                        maxLength = 4,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TrafficField(
+                        label = "显示内容模板",
+                        value = ovTemplate,
+                        onValueChange = { ovTemplate = it },
+                        placeholder = "时: t2\\n剩: g1\\n耗: c\\n免: f",
+                        minLines = 3,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Note(
+                        "联通电信同一套占位符，选联通显示联通、选电信显示电信：" +
+                            "卡名 运营商 t1 日期 t2 时间 g1 通用剩余 g2 通用总量 " +
+                            "c 通用已用 f 定向已用 f2 定向总量 m 余额 p 套餐名；\\n 换行。"
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GhostAction(
+                            text = if (busy == "ovSave") "保存中…" else "保存",
+                            enabled = busy == null,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                launchBusy("ovSave") {
+                                    try {
+                                        saveOverlay()
+                                        toast("流量通知设置已保存")
+                                    } catch (e: Exception) {
+                                        toast(friendlyError(e), long = true)
+                                    }
+                                }
+                            },
+                        )
+                        PrimaryAction(
+                            text = when {
+                                busy == "ovToggle" && overlayRunning -> "停止中…"
+                                busy == "ovToggle" -> "启动中…"
+                                overlayRunning -> "停止"
+                                else -> "启动"
+                            },
+                            enabled = busy == null,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                launchBusy("ovToggle") {
+                                    try {
+                                        val bridge = OverlayBridge(context)
+                                        if (bridge.running()) {
+                                            try {
+                                                bridge.stop()
+                                            } catch (e: Exception) {
+                                                // 与 Web 壳一致：停止失败忽略，继续同步后端开关
+                                            }
+                                            try {
+                                                Api.request(
+                                                    "POST", "/api/unicom/overlay/toggle",
+                                                    JSONObject().put("enabled", false),
+                                                )
+                                            } catch (e: Exception) {
+                                                // 与 Web 壳一致：开关同步失败忽略
+                                            }
+                                            loadOverlay(syncForm = false)
+                                            refreshBridge()
+                                            toast("流量通知已停止")
+                                        } else {
+                                            saveOverlay()
+                                            try {
+                                                Api.request(
+                                                    "POST", "/api/unicom/overlay/toggle",
+                                                    JSONObject().put("enabled", true),
+                                                )
+                                            } catch (e: Exception) {
+                                                // 与 Web 壳一致：开关同步失败忽略
+                                            }
+                                            val ok = try {
+                                                bridge.start()
+                                            } catch (e: Exception) {
+                                                false
+                                            }
+                                            if (!ok) {
+                                                // 启动失败回滚 enabled，避免下次进来误报运行中
+                                                try {
+                                                    Api.request(
+                                                        "POST", "/api/unicom/overlay/toggle",
+                                                        JSONObject().put("enabled", false),
+                                                    )
+                                                } catch (e: Exception) {
+                                                    // 回滚失败忽略，下次打开按服务实际状态显示
+                                                }
+                                                loadOverlay(syncForm = false)
+                                                refreshBridge()
+                                                toast("流量通知服务启动失败", long = true)
+                                            } else {
+                                                loadOverlay(syncForm = false)
+                                                refreshBridge()
+                                                toast("流量通知已启动")
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        toast(friendlyError(e), long = true)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Note(
+                        "已无可拖动悬浮窗，通知栏只剩这一条「流量通知」：VPN 运行时停止按钮" +
+                            "也在这条上，不再另出「运行中」通知。流量内容横排一行显示。" +
+                            "查询仍走本机 Go 后端，不会额外上传凭据。"
                     )
                 }
-            } else {
-                Note("暂无预览，点「立即查询」刷新。")
             }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GhostAction(
-                    text = if (busy == "ovSave") "保存中…" else "保存",
-                    enabled = busy == null,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        launchBusy("ovSave") {
-                            try {
-                                saveOverlay()
-                                toast("悬浮窗设置已保存")
-                            } catch (e: Exception) {
-                                toast(friendlyError(e), long = true)
-                            }
-                        }
-                    },
-                )
-                PrimaryAction(
-                    text = when {
-                        busy == "ovToggle" && ovShow -> "停止中…"
-                        busy == "ovToggle" -> "启动中…"
-                        ovShow -> "停止"
-                        else -> "启动"
-                    },
-                    enabled = busy == null,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        launchBusy("ovToggle") {
-                            try {
-                                val bridge = OverlayBridge(context)
-                                if (bridge.running()) {
-                                    try {
-                                        bridge.stop()
-                                    } catch (e: Exception) {
-                                        // 照旧版：停止失败忽略，继续同步后端开关
-                                    }
-                                    try {
-                                        overlay = Api.request(
-                                            "POST", "/api/unicom/overlay/toggle",
-                                            JSONObject().put("enabled", false),
-                                        )
-                                    } catch (e: Exception) {
-                                        // 照旧版：开关同步失败忽略
-                                    }
-                                    loadOverlay(syncForm = false)
-                                    refreshBridge()
-                                    toast("悬浮窗已停止")
-                                } else {
-                                    saveOverlay()
-                                    if (!bridge.hasPermission()) {
-                                        bridge.openPermission()
-                                        refreshBridge()
-                                        toast(
-                                            "请先在系统设置中开启「显示在其他应用上层」，" +
-                                                "再回来点启动",
-                                            long = true,
-                                        )
-                                        return@launchBusy
-                                    }
-                                    try {
-                                        overlay = Api.request(
-                                            "POST", "/api/unicom/overlay/toggle",
-                                            JSONObject().put("enabled", true),
-                                        )
-                                    } catch (e: Exception) {
-                                        // 照旧版：开关同步失败忽略
-                                    }
-                                    val ok = try {
-                                        bridge.start()
-                                    } catch (e: Exception) {
-                                        false
-                                    }
-                                    loadOverlay(syncForm = false)
-                                    refreshBridge()
-                                    toast(
-                                        if (ok) {
-                                            "悬浮窗已启动，拖动可移动位置"
-                                        } else {
-                                            "悬浮窗服务启动失败，请检查悬浮窗权限"
-                                        },
-                                        long = !ok,
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                toast(friendlyError(e), long = true)
-                            }
-                        }
-                    },
-                )
-                GhostAction(
-                    text = if (busy == "ovQuery") "查询中…" else "立即查询",
-                    enabled = busy == null,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        launchBusy("ovQuery") {
-                            try {
-                                // 与悬浮窗服务同款请求：force 立即向运营商查询并返回渲染文本
-                                val r = Api.request(
-                                    "POST", "/api/unicom/overlay/query",
-                                    JSONObject().put("force", true),
-                                    60_000,
-                                )
-                                overlay = r
-                                overlayPreview = r.optString("text", "")
-                                refreshBridge()
-                                toast("悬浮窗内容已刷新")
-                                // 查询已刷新后端数据，静默同步页面展示
-                                try {
-                                    unicom = Api.request("GET", "/api/unicom")
-                                } catch (e: Exception) {
-                                    // 保持上次数据
-                                }
-                                if (telecom != null) {
-                                    try {
-                                        telecom = Api.request("GET", "/api/telecom")
-                                    } catch (e: Exception) {
-                                        // 保持上次数据
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                toast(friendlyError(e), long = true)
-                            }
-                        }
-                    },
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Note(
-                "启动后可在任何界面显示一个可拖动的悬浮窗，实时显示套餐流量；" +
-                    "点击悬浮窗回到 Mihomo Proxy。查询仍走本机 Go 后端，不会额外上传凭据。"
-            )
                 }
             }
         }
@@ -1272,38 +1210,47 @@ private fun TrafficField(
     }
 }
 
-/** 颜色字段：旧版为系统取色器，原生版用十六进制文本 + 色块预览（字段值不变）。 */
+// ---------------------------------------------------------------- 运营商汇总区
+
+/** 运营商下拉（与 Web 壳 carrierToggle 同款位置：汇总卡右上角）。 */
 @Composable
-private fun ColorField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(modifier, verticalAlignment = Alignment.Bottom) {
+private fun CarrierSelect(carrier: String, onCarrierChange: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
         Box(
             Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(parseHexColor(value) ?: Color(0xFFB0B7C3))
-        )
-        Spacer(Modifier.width(8.dp))
-        TrafficField(
-            label = label,
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = "#RRGGBB",
-            maxLength = 9,
-            modifier = Modifier.weight(1f),
-        )
+                .clip(RoundedCornerShape(50))
+                .background(SoftColor)
+                .clickable { open = true }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                (if (carrier == "telecom") "电信" else "联通") + " ▾",
+                fontSize = 14.sp,
+                color = TextMain,
+                maxLines = 1,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf("unicom" to "联通", "telecom" to "电信").forEach { (key, label) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        if (key != carrier) onCarrierChange(key)
+                    },
+                )
+            }
+        }
     }
 }
-
-// ---------------------------------------------------------------- 运营商汇总区
 
 @Composable
 private fun CarrierSummary(
     title: String,
+    carrier: String,
+    onCarrierChange: (String) -> Unit,
     subtitle: String,
     error: String,
     queried: String,
@@ -1339,6 +1286,8 @@ private fun CarrierSummary(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Spacer(Modifier.width(8.dp))
+            CarrierSelect(carrier, onCarrierChange)
             Spacer(Modifier.width(8.dp))
             PrimaryAction(
                 text = if (queryBusy) "查询中…" else "查询",
@@ -1479,9 +1428,25 @@ private fun DeltaBlock(title: String, cur: JSONObject?, base: JSONObject?) {
 
 // ---------------------------------------------------------------- 格式化工具
 
-/** 与旧版 ucFmt 一致：接口流量单位为 MB，换算字节后按 fmtBytes 展示。 */
-private fun ucFmt(mb: Double): String =
-    fmtBytes((max(0.0, mb) * 1048576.0).roundToLong().toDouble())
+/**
+ * 流量格式两壳统一：B 不带小数，其余单位固定 2 位小数，单位到 TB
+ * （与 Web fmtBytes 一致）。接口流量单位为 MB，先换算字节。
+ * 不复用 NativeActivity.fmtBytes（那处 >=100 时 1 位小数，待主代理统一）。
+ */
+private fun ucFmt(mb: Double): String {
+    var v = (max(0.0, mb) * 1048576.0).roundToLong().toDouble()
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var i = 0
+    while (v >= 1024 && i < units.size - 1) {
+        v /= 1024
+        i++
+    }
+    return if (i == 0) {
+        String.format(Locale.US, "%.0f %s", v, units[i])
+    } else {
+        String.format(Locale.US, "%.2f %s", v, units[i])
+    }
+}
 
 /** 与旧版 ucTime 一致：秒级时间戳 → MM-dd HH:mm，未查询返回空串。 */
 private fun ucTime(ts: Long): String {
@@ -1500,16 +1465,10 @@ private fun jsonText(d: JSONObject?, name: String, zeroAsBlank: Boolean = true):
     return v.toString().trim()
 }
 
-/** 悬浮窗数值字段转输入框文本：整数不带小数点（与旧版 JS 数字展示一致）。 */
+/** 流量通知数值字段转输入框文本：整数不带小数点（与旧版 JS 数字展示一致）。 */
 private fun numText(d: JSONObject, name: String, fallback: String): String {
     if (!d.has(name) || d.isNull(name)) return fallback
     val v = d.optDouble(name, Double.NaN)
     if (v.isNaN()) return fallback
     return if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
-}
-
-private fun parseHexColor(s: String): Color? = try {
-    Color(android.graphics.Color.parseColor(s.trim()))
-} catch (e: Exception) {
-    null
 }

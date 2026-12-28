@@ -92,6 +92,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleHostOverride(w, r)
 	case path == "/api/kernel-settings" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPost):
 		s.handleKernelSettings(w, r)
+	case path == "/api/ui-prefs" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPost):
+		s.handleUIPrefs(w, r)
 	case path == "/api/delay-probe" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleDelayProbe(w, r)
 	case path == "/api/memory-mode" && (method == http.MethodGet || method == http.MethodPut):

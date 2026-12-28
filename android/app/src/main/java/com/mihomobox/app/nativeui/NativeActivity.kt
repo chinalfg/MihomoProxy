@@ -1,10 +1,15 @@
 package com.mihomobox.app.nativeui
 
+import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
 import android.widget.Toast
+import com.mihomobox.app.AppGeneralStore
+import com.mihomobox.app.AppSettingsBridge
 import com.mihomobox.app.TakeoverModeStore
+import com.mihomobox.app.VpnController
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -29,20 +34,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -62,10 +61,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -81,13 +86,13 @@ object LiveTheme {
     var palette by mutableStateOf(
         ThemePalette(
             dark = false,
-            bg = Color(0xFFF4F7F5),
+            bg = Color(0xFFF4F8F6),
             card = Color.White,
-            text = Color(0xFF1A1D21),
-            sub = Color(0xFF7A828E),
-            border = Color(0xFFE1E8E4),
+            text = Color(0xFF171D1B),
+            sub = Color(0xFF5F6E69),
+            border = Color(0xFFE3EBE7),
             primary = Color(0xFF00897B),
-            primarySoft = Color(0xFF00897B).copy(alpha = 0.14f),
+            primarySoft = Color(0xFFD3F0EA),
             cardAlpha = 1f,
         )
     )
@@ -110,6 +115,85 @@ val GlassBorder: Color
     }
 val SoftColor: Color get() = LiveTheme.palette.primarySoft
 val BorderColor: Color get() = LiveTheme.palette.border
+/** Web --tile：浅 #E7EFEB / 深 #1B2623，chip 与抽屉关闭钮底色。 */
+val TileColor: Color
+    get() = if (LiveTheme.palette.dark) Color(0xFF1B2623) else Color(0xFFE7EFEB)
+
+/** Web 壳 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
+ *  路径照抄 web/app.js 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
+ *  不再用文字符号/实心 material 图标。 */
+enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES }
+
+@Composable
+fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val u = size.minDimension / 24f
+        fun pt(x: Float, y: Float) = Offset(x * u, y * u)
+        val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
+            drawLine(color, pt(x1, y1), pt(x2, y2), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        fun circle(cx: Float, cy: Float, r: Float) =
+            drawCircle(color, radius = r * u, center = pt(cx, cy), style = stroke)
+        fun path(block: Path.() -> Unit) {
+            val path = Path()
+            path.block()
+            drawPath(path, color, style = stroke)
+        }
+        fun Path.move(x: Float, y: Float) = moveTo(x * u, y * u)
+        fun Path.to(x: Float, y: Float) = lineTo(x * u, y * u)
+        when (kind) {
+            LineIconKind.HOME -> path {
+                move(3f, 10.5f); to(12f, 3f); to(21f, 10.5f)
+                move(5.5f, 9.5f); to(5.5f, 21f); to(18.5f, 21f); to(18.5f, 9.5f)
+                move(9.5f, 21f); to(9.5f, 15f); to(14.5f, 15f); to(14.5f, 21f)
+            }
+            LineIconKind.PROXY -> {
+                circle(6f, 12f, 2.4f); circle(18f, 5.5f, 2.4f); circle(18f, 18.5f, 2.4f)
+                line(8.2f, 10.9f, 15.8f, 6.8f)
+                line(8.2f, 13.1f, 15.8f, 17.2f)
+            }
+            LineIconKind.CONFIG -> {
+                line(4f, 7f, 11f, 7f); line(17f, 7f, 20f, 7f)
+                line(4f, 12f, 7f, 12f); line(11f, 12f, 20f, 12f)
+                line(4f, 17f, 11f, 17f); line(17f, 17f, 20f, 17f)
+                circle(15f, 7f, 2f); circle(9f, 12f, 2f); circle(15f, 17f, 2f)
+            }
+            LineIconKind.GEAR -> path {
+                // M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3 3.7-3.7z
+                move(14.7f, 6.3f)
+                arcTo(
+                    Rect(pt(12.7607f - 4.5f, 10.3607f - 4.5f), pt(12.7607f + 4.5f, 10.3607f + 4.5f)),
+                    startAngleDegrees = -64.47f, sweepAngleDegrees = -141.06f, forceMoveTo = false,
+                )
+                to(3f, 18f); to(6f, 21f); to(11.7f, 15.3f)
+                arcTo(
+                    Rect(pt(13.6393f - 4.5f, 11.2393f - 4.5f), pt(13.6393f + 4.5f, 11.2393f + 4.5f)),
+                    startAngleDegrees = 115.53f, sweepAngleDegrees = -141.06f, forceMoveTo = false,
+                )
+                to(14f, 13f); to(11f, 10f); close()
+            }
+            LineIconKind.GLOBE -> {
+                circle(12f, 12f, 9f)
+                line(3f, 12f, 21f, 12f)
+                path {
+                    move(12f, 3f)
+                    cubicTo(15.2f * u, 6.2f * u, 15.2f * u, 17.8f * u, 12f * u, 21f * u)
+                    move(12f, 3f)
+                    cubicTo(8.8f * u, 6.2f * u, 8.8f * u, 17.8f * u, 12f * u, 21f * u)
+                }
+            }
+            LineIconKind.BOLT -> path {
+                move(13f, 2f); to(4f, 14f); to(11f, 14f); to(10f, 22f)
+                to(19f, 10f); to(12f, 10f); close()
+            }
+            LineIconKind.RULES -> {
+                line(4f, 6f, 20f, 6f)
+                line(4f, 12f, 20f, 12f)
+                line(4f, 18f, 13f, 18f)
+            }
+        }
+    }
+}
 const val LOGO_B64 = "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"
 val PageBg: Color
     get() = LiveTheme.palette.let {
@@ -118,6 +202,16 @@ val PageBg: Color
     }
 val TextMain: Color get() = LiveTheme.palette.text
 val TextSub: Color get() = LiveTheme.palette.sub
+
+/** 通知点击深链：Activity 已在前台/后台复用（singleTask）时 onNewIntent 投递，
+ *  AppShell 消费后跳对应页；序号保证重复点同一页也再次触发。 */
+object OpenPageBus {
+    var request by mutableStateOf<Pair<String, Int>?>(null)
+    private var seq = 0
+    fun post(page: String) {
+        request = page to ++seq
+    }
+}
 
 /**
  * 原生壳启动 Activity。全部功能走原生页面，不再跳旧版 WebView
@@ -136,12 +230,61 @@ class NativeActivity : ComponentActivity() {
                 android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         ThemeStore.init(this)
         requestVpnPermission()
+        // 设置 → 常规：从最近任务中隐藏 / 打开应用自动运行（与 Web 壳同口径）
+        AppSettingsBridge.applyHideRecents(
+            this, AppGeneralStore.get(this, AppGeneralStore.KEY_HIDE_RECENTS)
+        )
+        maybeAutoRun()
         setContent {
             ThemedRoot { AppShell(intent?.getStringExtra("open_page")) }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 流量通知点击：已运行实例直接跳流量监控页，不重建界面
+        intent.getStringExtra("open_page")?.let { OpenPageBus.post(it) }
+    }
+
+    private fun maybeAutoRun() {
+        if (!AppGeneralStore.get(this, AppGeneralStore.KEY_AUTO_RUN)) return
+        Thread {
+            try {
+                if (mobilebox.Mobilebox.running()) return@Thread
+                VpnController(application).startVPN()
+            } catch (t: Throwable) {
+                android.util.Log.e("MihomoBox", "自动运行启动失败", t)
+            }
+        }.start()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // 退出时最小化开：退后台；关：关闭界面（代理照常运行）
+        if (AppGeneralStore.get(this, AppGeneralStore.KEY_MINIMIZE)) {
+            moveTaskToBack(true)
+        } else {
+            finish()
+        }
+    }
+
     private fun requestVpnPermission() {
+        // 通知权限（Android 13+）：不申请前台服务通知不显示
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1003
+                )
+            }
+        } catch (t: Throwable) {
+            // 忽略，通知不显示不阻塞界面
+        }
+        // eBPF/TProxy 不建 VPN，不弹 VPN 授权
+        if (TakeoverModeStore.getMode(this) != TakeoverModeStore.MODE_TUN) return
         try {
             val intent = VpnService.prepare(this)
             if (intent != null) {
@@ -149,7 +292,7 @@ class NativeActivity : ComponentActivity() {
                 startActivityForResult(intent, VPN_REQUEST)
             }
         } catch (t: Throwable) {
-            // 与旧壳一致：权限弹窗失败不阻塞界面，启动内核时后端会再报错提示。
+            // 权限弹窗失败不阻塞界面，启动内核时后端会再报错提示。
         }
     }
 
@@ -158,10 +301,28 @@ class NativeActivity : ComponentActivity() {
     }
 }
 
+/**
+ * 切 tab/子页不丢的页面状态（进程内保留，同 Web 壳 state）：
+ * 代理页展开/筛选/延迟、连接展开/全部/自动、日志筛选/暂停。
+ * 流量表单含凭据，不在此保留。
+ */
+object NativePageState {
+    var proxyExpanded: Set<String> = emptySet()
+    var proxyFilterIdx: Int = -1
+    var proxyDelays: Map<String, Int> = emptyMap()
+    var connExpandedId: String? = null
+    var connShowAll: Boolean = false
+    var connAuto: Boolean = true
+    var logLevelFilter: String = "all"
+    var logPaused: Boolean = false
+}
+
 /** 全局共享状态：overview 轮询结果 + 当前节点名。 */
 class AppState {
     var overview by mutableStateOf<JSONObject?>(null)
     var nodeName by mutableStateOf("—")
+    // 切节点/切模式后递增，首页出口强制刷新，不再显示旧出口
+    var egressTick by mutableStateOf(0)
     val running: Boolean get() = overview?.optBoolean("running") == true
     val mode: String
         get() = overview?.optJSONObject("configs")?.optString("mode", "rule") ?: "rule"
@@ -174,11 +335,11 @@ class AppState {
 
 }
 
-enum class Tab(val label: String, val icon: ImageVector) {
-    HOME("首页", Icons.Filled.Home),
-    PROXIES("代理", Icons.Filled.Share),
-    PROFILES("订阅", Icons.Filled.List),
-    SETTINGS("设置", Icons.Filled.Settings),
+enum class Tab(val label: String, val icon: LineIconKind) {
+    HOME("首页", LineIconKind.HOME),
+    PROXIES("代理", LineIconKind.PROXY),
+    PROFILES("订阅", LineIconKind.CONFIG),
+    SETTINGS("设置", LineIconKind.GEAR),
 }
 
 /** 全局主题根：同步 ThemeStore palette 到 LiveTheme，铺背景图，文本缩放，
@@ -255,8 +416,32 @@ fun ThemedRoot(content: @Composable () -> Unit) {
 fun AppShell(openPage: String? = null) {
     val state = remember { AppState() }
     var tab by remember { mutableStateOf(Tab.HOME) }
-    // 子页面：traffic/host/conns/logs/kernel:params|dns|sniffer/theme/about，null 为主 tab 页
-    var subPage by remember { mutableStateOf<String?>(openPage) }
+    // 子页面：traffic/kernel:params|dns|sniffer/theme/about 等整页，null 为主 tab 页
+    // host/conns/logs 对齐 Web 底部抽屉（openModal），走 sheetPage 覆盖在当前页上
+    var subPage by remember {
+        mutableStateOf(openPage?.takeIf { it !in setOf("host", "conns", "logs") })
+    }
+    var sheetPage by remember {
+        mutableStateOf(openPage?.takeIf { it in setOf("host", "conns", "logs") })
+    }
+    var resProfile by remember { mutableStateOf("") }
+    var resExtend by remember { mutableStateOf(false) }
+    // 子页返回键回上一级（资源页内部栈由其 BackHandler 先处理），不再直接退后台；
+    // 抽屉打开时返回先关抽屉（ToolSheet 内部 BackHandler 处理）
+    BackHandler(enabled = subPage != null && sheetPage == null) { subPage = null }
+    // 通知点击深链（onNewIntent 投递）：流量页整页打开，抽屉页进抽屉
+    val openRequest = OpenPageBus.request
+    LaunchedEffect(openRequest) {
+        val page = openRequest?.first ?: return@LaunchedEffect
+        if (page in setOf("host", "conns", "logs")) {
+            subPage = null
+            sheetPage = page
+        } else {
+            sheetPage = null
+            subPage = page
+        }
+        OpenPageBus.request = null
+    }
     // 使用声明：每次冷启动进 App 就弹，同意后本次运行不再弹
     var showCompliance by remember { mutableStateOf(true) }
     if (showCompliance) {
@@ -283,7 +468,7 @@ fun AppShell(openPage: String? = null) {
         onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
 
-    // 5 秒轮询 overview 刷新运行状态；失败静默（与旧版一致）。
+    // 2 秒轮询 overview 刷新运行状态/内存/CPU；失败静默。
     LaunchedEffect(foreground) {
         if (!foreground) return@LaunchedEffect
         while (true) {
@@ -293,7 +478,7 @@ fun AppShell(openPage: String? = null) {
             } catch (e: Exception) {
                 // 忽略轮询中的临时错误
             }
-            delay(5000)
+            delay(2000)
         }
     }
     // 当前节点名来自代理组（与旧版 currentNodeName 同逻辑），15 秒低频刷新，
@@ -312,6 +497,7 @@ fun AppShell(openPage: String? = null) {
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = Color.Transparent,
         bottomBar = {
@@ -320,11 +506,11 @@ fun AppShell(openPage: String? = null) {
             BoxWithConstraints(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(CardColor)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
-                    .padding(6.dp)
+                    .border(1.dp, BorderColor, RoundedCornerShape(24.dp))
+                    .padding(8.dp)
             ) {
                 val itemWidth = (maxWidth - 4.dp * (Tab.entries.size - 1)) / Tab.entries.size
                 Row(
@@ -337,23 +523,23 @@ fun AppShell(openPage: String? = null) {
                     Column(
                         Modifier
                             .width(itemWidth)
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(if (selected) SoftColor else Color.Transparent)
-                            .clickable { tab = t; subPage = null }
-                            .padding(vertical = 7.dp),
+                            .clickable { tab = t; subPage = null; sheetPage = null }
+                            .padding(top = 7.dp, bottom = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(
+                        LineIcon(
                             t.icon,
-                            contentDescription = t.label,
-                            tint = if (selected) TealDark else TextSub,
-                            modifier = Modifier.size(22.dp),
+                            color = if (selected) Teal else TextSub,
+                            modifier = Modifier.size(21.dp),
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             t.label,
-                            fontSize = 12.sp,
-                            color = if (selected) TealDark else TextSub,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 11.sp,
+                            color = if (selected) Teal else TextSub,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -371,15 +557,15 @@ fun AppShell(openPage: String? = null) {
                 val back = { subPage = null }
                 when {
                     sub == "traffic" -> TrafficPage(state, back)
-                    sub == "host" -> HostPage(state, back)
-                    sub == "conns" -> ConnectionsPage(state, back)
-                    sub == "logs" -> LogsPage(state, back)
                     sub.startsWith("kernel:") -> KernelSettingsPage(
                         state, back, initialTab = sub.removePrefix("kernel:")
                     )
                     sub == "perapp" -> PerAppProxyPage(state, back)
+                    sub == "options" -> OptionsPage(state, back)
+                    sub == "general" -> GeneralPage(state, back)
                     sub == "theme" -> ThemePage(state, back)
                     sub == "about" -> AboutPage(state, back)
+                    sub == "resources" -> ResourcesPage(resProfile, resExtend, back)
                     else -> { subPage = null }
                 }
             } else when (tab) {
@@ -387,28 +573,51 @@ fun AppShell(openPage: String? = null) {
                     state = state,
                     onOpenProxies = { tab = Tab.PROXIES },
                     onOpenTool = { label ->
-                        subPage = when (label) {
-                            "流量监控" -> "traffic"
-                            "自定义 Host" -> "host"
-                            "活跃连接" -> "conns"
-                            else -> "logs"
+                        when (label) {
+                            "流量监控" -> subPage = "traffic"
+                            "自定义 Host" -> sheetPage = "host"
+                            "活跃连接" -> sheetPage = "conns"
+                            else -> sheetPage = "logs"
                         }
                     },
                 )
                 Tab.PROXIES -> ProxiesPage(state)
-                Tab.PROFILES -> ProfilesPage(state)
+                Tab.PROFILES -> ProfilesPage(
+                    state,
+                    onOpenHost = { sheetPage = "host" },
+                    onOpenResources = { profile, extend ->
+                        resProfile = profile
+                        resExtend = extend
+                        subPage = "resources"
+                    },
+                )
                 Tab.SETTINGS -> SettingsPage(state) { title ->
                     subPage = when (title) {
                         "运行参数" -> "kernel:params"
                         "DNS 设置" -> "kernel:dns"
                         "域名嗅探" -> "kernel:sniffer"
                         "分应用代理" -> "perapp"
+                        "选项" -> "options"
+                        "常规" -> "general"
                         "主题" -> "theme"
                         else -> "about"
                     }
                 }
             }
         }
+    }
+    // Host / 活跃连接 / 日志：Web 同款底部抽屉，覆盖底栏，返回/点遮罩/× 先关抽屉
+    when (sheetPage) {
+        "host" -> ToolSheet("自定义 Host", onClose = { sheetPage = null }) {
+            HostPage(state, onBack = { sheetPage = null }, inSheet = true)
+        }
+        "conns" -> ToolSheet("活跃连接", heightFraction = 0.84f, onClose = { sheetPage = null }) {
+            ConnectionsPage(state, onBack = { sheetPage = null }, inSheet = true)
+        }
+        "logs" -> ToolSheet("日志", heightFraction = 0.84f, onClose = { sheetPage = null }) {
+            LogsPage(state, onBack = { sheetPage = null }, inSheet = true)
+        }
+    }
     }
 }
 
@@ -440,8 +649,8 @@ fun fmtBytes(n: Double): String {
     val units = listOf("B", "KB", "MB", "GB", "TB")
     var i = 0
     while (v >= 1024 && i < units.size - 1) { v /= 1024; i++ }
-    val digits = if (i == 0) 0 else if (v >= 100) 1 else 2
-    return String.format("%.${digits}f %s", v, units[i])
+    return if (i == 0) String.format(java.util.Locale.US, "%.0f %s", v, units[i])
+    else String.format(java.util.Locale.US, "%.2f %s", v, units[i])
 }
 
 /** 国家代码转国旗 emoji（区域指示符），拿不到回退地球。 */
@@ -461,7 +670,7 @@ fun fmtUptime(sec: Long): String {
 fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui.unit.Dp = 18.dp, content: @Composable () -> Unit) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = CardColor),
         border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -471,100 +680,15 @@ fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui
 }
 
 
-/** 灰色框分段行：左标签 + 右等宽胶囊按钮（选中白色高亮+主题色字，无蓝色）。 */
-@Composable
-private fun SegRow(
-    label: String,
-    // 标签宽默认 64dp（运行模式/接管方式四字）；配置只有两字，
-    // 传窄宽贴近胶囊，免得标签后面留一大块白
-    labelWidth: androidx.compose.ui.unit.Dp = 64.dp,
-    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 15.sp, color = TextMain, maxLines = 1, modifier = Modifier.width(labelWidth))
-        Spacer(Modifier.width(10.dp))
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
-    }
-}
-
-@Composable
-private fun SegBtn(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    // statusPill=true 时用顶部「运行中/已停止」绿色胶囊样式：
-    // 选中绿底白字，未选中灰底灰字，无描边、无前置圆点
-    statusPill: Boolean = false,
-    // compact=true 时再缩到「运行中」小胶囊大小（配置行）；运行模式/接管方式只换样式、保持大胶囊
-    compact: Boolean = statusPill,
-    onEdit: (() -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    val dark = LiveTheme.palette.dark
-    Row(
-        modifier
-            .height(if (compact) 20.dp else 38.dp)
-            .clip(RoundedCornerShape(50))
-            .background(
-                when {
-                    statusPill && selected -> Color(0xFF16A34A)
-                    statusPill -> SoftColor
-                    selected -> LiveTheme.palette.card.copy(alpha = 0.9f)
-                    dark -> Color.White.copy(alpha = 0.08f)
-                    else -> Color.White.copy(alpha = 0.35f)
-                },
-            )
-            .then(
-                if (statusPill) Modifier
-                else Modifier.border(1.dp, if (selected) GlassBorder else GlassBorder.copy(alpha = 0.6f), RoundedCornerShape(50))
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = if (compact) 8.dp else 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            label,
-            fontSize = if (compact) 11.sp else 15.sp, maxLines = 1,
-            color = when {
-                statusPill && selected -> Color.White
-                statusPill -> TextSub
-                selected -> TealDark
-                else -> TextMain
-            },
-            fontWeight = if (selected || statusPill) FontWeight.Bold else FontWeight.Normal,
-        )
-        if (onEdit != null) {
-            Spacer(Modifier.width(if (compact) 3.dp else 4.dp))
-            Box(
-                Modifier.size(if (compact) 16.dp else 24.dp).clip(CircleShape)
-                    .clickable(enabled = enabled, onClick = onEdit),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.Edit, contentDescription = "编辑配置",
-                    tint = when {
-                        statusPill && selected -> Color.White
-                        statusPill -> TextSub
-                        selected -> TealDark
-                        else -> TextSub
-                    },
-                    modifier = Modifier.size(if (compact) 11.dp else 13.dp),
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (String) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var overrideData by remember { mutableStateOf<JSONObject?>(null) }
     var tunStack by remember { mutableStateOf<String?>(null) } // 接管方式 tun/ebpf/tproxy，null=未拉到先不亮
     var egress by remember { mutableStateOf<JSONObject?>(null) }
+    var egressBusy by remember { mutableStateOf(false) }
+    var egressFailed by remember { mutableStateOf(false) }
+    var modeMenuOpen by remember { mutableStateOf(false) }
     // 实时流量：运行中每秒拉累计量，差值算速率，历史留 40 个点画折线
     var downTotal by remember { mutableStateOf(0.0) }
     var upTotal by remember { mutableStateOf(0.0) }
@@ -616,33 +740,16 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     }
     // 出口随启停刷新：运行中看代理出口，停止看直连出口。
     // 后端 egress 有 5 分钟缓存，启停后必须 refresh=1 才不拿旧数据。
-    LaunchedEffect(state.running) {
+    LaunchedEffect(state.running, state.egressTick) {
         if (state.running) delay(600)
         try {
             egress = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 20_000)
+            egressFailed = false
         } catch (e: Exception) {
-            // 状态卡保持 —
-        }
-    }
-    // 运行时长：以 overview.uptime 为准，每秒本地递增，轮询回来再校准
-    var uptimeSec by remember { mutableStateOf(0L) }
-    LaunchedEffect(state.overview?.optLong("uptime", 0L), state.running) {
-        uptimeSec = if (state.running) state.overview?.optLong("uptime", 0L) ?: 0L else 0L
-        while (state.running) {
-            delay(1000)
-            uptimeSec++
+            egressFailed = true
         }
     }
 
-    LaunchedEffect(Unit) {
-        try {
-            overrideData = Api.request("GET", "/api/override")
-        } catch (e: Exception) {
-            // 入口保持「不启动」
-        }
-    }
-
-    // 启停共用：花瓣开关和左半胶囊都走这里
     fun togglePower() {
         if (busy) return
         busy = true
@@ -687,551 +794,507 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         }
     }
 
-    // 一屏排布：不滚动，各区块压缩间距/高度放下
+    fun switchMode(m: String) {
+        if (m == state.mode) return
+        AppScope.launch { // 含重启，不随组合取消
+            try {
+                Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m))
+                if (state.running) {
+                    try {
+                        Api.request("POST", "/api/core/restart", JSONObject())
+                    } catch (e: Exception) {
+                        // 与 Web 壳一致：重启失败忽略，模式已保存
+                    }
+                }
+                state.egressTick++
+                Toast.makeText(context, "代理模式已切换为 ${modeLabel(m)}", Toast.LENGTH_SHORT).show()
+                try {
+                    state.overview = Api.request("GET", "/api/overview")
+                } catch (e: Exception) {
+                    // 轮询会补上
+                }
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            }
+        }
+    }
+
+    fun switchStack(choice: String) {
+        // 接管方式三选一：TUN 建 VPN，eBPF/TProxy 不建（需 root）
+        if (choice == tunStack) return
+        val prev = tunStack
+        tunStack = choice // 先高亮，失败回滚
+        TakeoverModeStore.setMode(context, choice)
+        AppScope.launch {
+            try {
+                val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice))
+                val stack = res.optString("stack", choice)
+                tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
+                TakeoverModeStore.setMode(context, tunStack)
+                val label = TakeoverModeStore.label(tunStack)
+                val suffix = if (tunStack == "tun") "" else "（需要 root）"
+                val restartSuffix = if (res.optBoolean("restarted")) "，内核重启中" else ""
+                Toast.makeText(context, "接管方式已切换为 $label$suffix$restartSuffix", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                tunStack = prev
+                if (prev != null) TakeoverModeStore.setMode(context, prev)
+                showErrorToast(context, e, long = false)
+            }
+        }
+    }
+
+    fun refreshEgress() {
+        if (egressBusy) return
+        egressBusy = true
+        AppScope.launch {
+            try {
+                egress = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 20_000)
+                egressFailed = false
+            } catch (e: Exception) {
+                egressFailed = true
+                showErrorToast(context, e, long = false)
+            } finally {
+                egressBusy = false
+            }
+        }
+    }
+
+    val dark = LiveTheme.palette.dark
+    val greenMain = Color(0xFF12805C)
+    val greenSoftBg = if (dark) Color(0xFF1B2E25) else Color(0xFFE3F2E9)
+
+    // 与 Web 壳首页同一排版（无地球）：标题+模式胶囊 / 内核行 / 内存·CPU /
+    // 电源 / 网络检测 / 国内·国外 / 接管方式 / 实时流量 / 快捷入口。
+    // 一屏固定不滚动，中间弹性留白，卡片区贴底（同 Web 地球弹性收缩的效果）。
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                    Spacer(Modifier.width(8.dp))
-                    // 原 PRE 位置改状态胶囊：运行中绿底、已停止灰底，点按启停
-                    // （与花瓣开关共用 togglePower，busy 时禁用）
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (state.running) Color(0xFF16A34A) else SoftColor)
-                            .clickable(enabled = !busy) { togglePower() }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            if (state.running) "运行中" else "已停止",
-                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                            color = if (state.running) Color.White else TextSub,
-                            maxLines = 1,
+        // 页头：标题 + 规则/全局/直连下拉胶囊
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+            Spacer(Modifier.width(10.dp))
+            Box {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(greenSoftBg)
+                        .clickable { modeMenuOpen = true }
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(modeLabel(state.mode), fontSize = 14.sp, color = greenMain, maxLines = 1)
+                    Spacer(Modifier.width(4.dp))
+                    Text("▾", fontSize = 11.sp, color = greenMain, maxLines = 1)
+                }
+                DropdownMenu(expanded = modeMenuOpen, onDismissRequest = { modeMenuOpen = false }) {
+                    for (m in listOf("rule", "global", "direct")) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        modeLabel(m), fontSize = 15.sp,
+                                        color = if (state.mode == m) greenMain else TextMain,
+                                        fontWeight = if (state.mode == m) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                    Spacer(Modifier.width(24.dp))
+                                    Text(
+                                        if (state.mode == m) "✓" else "",
+                                        fontSize = 13.sp, color = greenMain,
+                                    )
+                                }
+                            },
+                            onClick = { modeMenuOpen = false; switchMode(m) },
                         )
                     }
                 }
-                // 内核行只在开启后显示：Mihomo Proxy 标题下面
-                // 「内核运行状态 · 内核名/版本」全名不截断，同 mihomo_box 主页副标题；
-                // 不开启不显示
-                if (state.running) {
-                    val coreName = state.coreName
-                    val versionLabel = state.version.trim().let { v ->
-                        when {
-                            v.isBlank() -> ""
-                            v.startsWith(coreName, ignoreCase = true) &&
-                                v.length > coreName.length &&
-                                v[coreName.length] == ' ' ->
-                                v.drop(coreName.length).trim()
-                            v.startsWith("dance-rs ", ignoreCase = true) ->
-                                v.drop("dance-rs ".length).trim()
-                            else -> v
-                        }
-                    }
-                    val coreLabel = coreName + if (versionLabel.isNotBlank()) " $versionLabel" else ""
-                    Text(
-                        "内核运行状态 · $coreLabel",
-                        color = TextSub, fontSize = 12.sp, softWrap = true,
-                    )
-                }
             }
+        }
+        // 状态卡（替代原地球留白）：电源 + 运行状态/内核/当前配置/当前节点/
+        // 运行时长/内存/CPU + 网络检测与国内·国外出口，数据全走 overview 轮询。
+        val coreName = state.coreName
+        val versionLabel = state.version.trim().let { v ->
+            when {
+                v.isBlank() -> ""
+                v.startsWith(coreName, ignoreCase = true) &&
+                    v.length > coreName.length &&
+                    v[coreName.length] == ' ' ->
+                    v.drop(coreName.length).trim()
+                v.startsWith("dance-rs ", ignoreCase = true) ->
+                    v.drop("dance-rs ".length).trim()
+                else -> v
+            }
+        }
+        val coreLabel = coreName + if (versionLabel.isNotBlank()) " $versionLabel" else ""
+        val mem = state.overview?.optLong("mem_mib", 0) ?: 0
+        val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
+        val uptimeSec = state.overview?.optInt("uptime", 0) ?: 0
+        val uptimeLabel = when {
+            !state.running -> "—"
+            uptimeSec >= 3600 -> "${uptimeSec / 3600}小时${(uptimeSec % 3600) / 60}分"
+            uptimeSec >= 60 -> "${uptimeSec / 60}分${uptimeSec % 60}秒"
+            else -> "${uptimeSec}秒"
+        }
+        val activeProfile = state.overview?.optString("active", "")?.ifBlank { "—" } ?: "—"
+        fun egressLabel(info: JSONObject?): String {
+            val label = info?.optString("label", "") ?: ""
+            return label.ifBlank { if (egressFailed) "获取失败，点网络检测重试" else "—" }
         }
 
-        var overrideBusy by remember { mutableStateOf(false) }
-        var editOverrideLabel by remember { mutableStateOf<String?>(null) }
-        fun selectBuiltin(label: String) {
-            if (overrideBusy) return
-            overrideBusy = true
-            AppScope.launch {
-                try {
-                    var data = overrideData
-                    if (data?.optJSONArray("builtins") == null) {
-                        data = Api.request("GET", "/api/override")
-                        overrideData = data
-                    }
-                    val builtins = data?.optJSONArray("builtins")
-                    var target: JSONObject? = null
-                    if (builtins != null) {
-                        for (i in 0 until builtins.length()) {
-                            val b = builtins.optJSONObject(i) ?: continue
-                            if (b.optString("name") == label) { target = b; break }
-                        }
-                    }
-                    if (target == null) throw Exception("找不到内置覆写「$label」")
-                    val payload = JSONObject()
-                        .put("name", label)
-                        .put("enabled", true)
-                        .put("kind", target.optString("kind").ifBlank { "js" })
-                        .put("content", target.optString("content"))
-                    Api.request("PUT", "/api/override", JSONObject().put("override", payload))
-                    overrideData = try { Api.request("GET", "/api/override") } catch (e: Exception) { data }
-                    Toast.makeText(context, "已启用「$label」配置", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    showErrorToast(context, e)
-                } finally {
-                    overrideBusy = false
-                }
-            }
-        }
-        val currentOv = overrideData?.optJSONObject("override")
-        // 状态卡：左列三行（配置/运行时长/内存CPU）与右侧花瓣电源开关
-        // 同高 92dp、上下撑满分布，不留空缝；透明毛玻璃底（同其他卡）
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                // 透明毛玻璃：同其他卡 CardColor，无粉底
-                .background(CardColor)
-                .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                Modifier.weight(1f).height(92.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-            // 状态已移到顶部标题旁（原 PRE 胶囊），卡里只留配置行
-            SegRow("配置", labelWidth = 34.dp) {
-                // 免流、不免流同一行，不免流在免流后面；
-                // 标签收窄贴近胶囊，两胶囊固定 80dp 等宽、不再撑满
-                // （撑满太长），高度仍是运行中胶囊的 20dp
-                for (label in listOf("免流", "不免流")) {
-                    SegBtn(
-                        label,
-                        modifier = Modifier.width(80.dp),
-                        selected = overrideActive(currentOv) && currentOv?.optString("name") == label,
-                        enabled = !overrideBusy,
-                        statusPill = true,
-                        onEdit = {
-                            AppScope.launch {
-                                try { overrideData = Api.request("GET", "/api/override") } catch (e: Exception) { }
-                                editOverrideLabel = label
-                            }
-                        },
-                    ) { selectBuiltin(label) }
-                }
-            }
-                    // 运行时长：标签用顶部「运行中」那种胶囊
-                    // （运行绿底白字、停止灰底灰字，同大小），后面时间加粗
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (state.running) Color(0xFF16A34A) else SoftColor)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                "运行时长",
-                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                color = if (state.running) Color.White else TextSub,
-                                maxLines = 1,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            fmtUptime(uptimeSec),
-                            color = TextMain, fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold, maxLines = 1,
-                        )
-                    }
-                    // 内核名/版本已移到顶部 Mihomo Proxy 标题下面，
-                    // 状态卡里只留内存/CPU；停止时占位显示 --，三行高度不变不留缝
-                    val mem = state.overview?.optLong("mem_mib", 0) ?: 0
-                    val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
-                    Text(
-                        if (state.running) "内存 $mem MB · CPU ${cpu.toInt()}%"
-                        else "内存 -- MB · CPU --%",
-                        color = TextSub, fontSize = 12.sp, maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-        // 大电源开关：FlClash 仪表盘 Bloom 样式——停止是主题色圆，启动后
-        // 展开成 9 瓣花边（cookie9）且外圈变绿（与运行中胶囊同色）+
-        // 中间白圆盘，电源图标变绿
-        Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
-            val bloom by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (state.running) 1f else 0f,
-                animationSpec = androidx.compose.animation.core.tween(
-                    durationMillis = if (state.running) 540 else 420,
-                    easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 1.25f, 0.5f, 1f),
-                ),
-                label = "powerBloom",
-            )
-            Box(
-                Modifier
-                    .size(92.dp)
-                    .clickable(enabled = !busy) { togglePower() },
-                contentAlignment = Alignment.Center,
-            ) {
-                // 96dp 基准：停止圆 0.92 倍，运行花边 1.10 倍、白盘 0.66 倍
-                androidx.compose.foundation.Canvas(Modifier.size(92.dp)) {
-                    val base = 80.dp.toPx()
-                    val cx = size.width / 2
-                    val cy = size.height / 2
-                    val prog = bloom.coerceIn(0f, 1.15f)
-                    val extent = base * (0.92f + (1.10f - 0.92f) * prog)
-                    val amp = 0.065f * prog.coerceAtMost(1f)
-                    val turn = prog * (2f * Math.PI.toFloat() / 9f)
-                    val path = androidx.compose.ui.graphics.Path()
-                    val steps = 180
-                    for (i in 0..steps) {
-                        val a = i.toFloat() / steps * 2f * Math.PI.toFloat()
-                        val r = extent / 2f * (1f - amp * kotlin.math.cos(9f * (a - turn)))
-                        val x = cx + r * kotlin.math.cos(a)
-                        val y = cy + r * kotlin.math.sin(a)
-                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-                    path.close()
-                    // 开启后花瓣外圈变绿，随展开动画从主题色渐变过去
-                    drawPath(
-                        path,
-                        color = androidx.compose.ui.graphics.lerp(
-                            Teal, Color(0xFF16A34A), prog.coerceIn(0f, 1f),
-                        ),
-                    )
-                    // 白圆盘延迟 40ms 展开
-                    val disc = ((prog * 540f - 40f) / 500f).coerceIn(0f, 1f)
-                    if (disc > 0f) {
-                        val dr = base * 0.66f / 2f * disc
-                        drawCircle(
-                            color = Color.Black.copy(alpha = 0.16f),
-                            radius = dr,
-                            center = androidx.compose.ui.geometry.Offset(cx, cy + 2.dp.toPx() * disc),
-                        )
-                        drawCircle(
-                            color = LiveTheme.palette.card,
-                            radius = dr,
-                            center = androidx.compose.ui.geometry.Offset(cx, cy),
-                        )
-                    }
-                    if (!busy) {
-                        val glyph = androidx.compose.ui.graphics.lerp(
-                            Color.White, Color(0xFF16A34A), (disc / 0.6f).coerceIn(0f, 1f),
-                        )
-                        val gr = base * 0.26f / 2f + 4.dp.toPx()
-                        val stroke = 3.5.dp.toPx()
-                        drawArc(
-                            color = glyph,
-                            startAngle = -55f,
-                            sweepAngle = 290f,
-                            useCenter = false,
-                            topLeft = androidx.compose.ui.geometry.Offset(cx - gr, cy - gr + 3.dp.toPx()),
-                            size = androidx.compose.ui.geometry.Size(gr * 2, gr * 2),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = stroke,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                            ),
-                        )
-                        drawLine(
-                            color = glyph,
-                            start = androidx.compose.ui.geometry.Offset(cx, cy - gr - 2.dp.toPx()),
-                            end = androidx.compose.ui.geometry.Offset(cx, cy - gr * 0.25f),
-                            strokeWidth = stroke,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        )
-                    }
-                }
-                if (busy) {
-                    CircularProgressIndicator(
-                        color = if (state.running) Teal else Color.White,
-                        modifier = Modifier.size(40.dp),
-                    )
-                }
-            }
-        }
-        }
+        Spacer(Modifier.height(14.dp))
 
-        // 灰色框两行：运行模式 / 接管方式(TUN/eBPF/TProxy)；配置行已移到状态卡
-        fun switchMode(m: String) {
-            if (m == state.mode) return
-            AppScope.launch { // 含重启，不随组合取消
-                try {
-                    Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m))
-                    if (state.running) {
-                        try {
-                            Api.request("POST", "/api/core/restart", JSONObject())
-                        } catch (e: Exception) {
-                            // 与旧版一致：重启失败忽略，模式已保存
-                        }
-                    }
-                    Toast.makeText(context, "代理模式已切换为 ${modeLabel(m)}", Toast.LENGTH_SHORT).show()
-                    try {
-                        state.overview = Api.request("GET", "/api/overview")
-                    } catch (e: Exception) {
-                        // 轮询会补上
-                    }
-                } catch (e: Exception) {
-                    showErrorToast(context, e)
-                }
-            }
-        }
-        fun switchStack(choice: String) {
-            // 接管方式三选一：TUN 建 VPN，eBPF/TProxy 不建（需 root）
-            if (choice == tunStack) return
-            val prev = tunStack
-            tunStack = choice // 先高亮，失败回滚
-            TakeoverModeStore.setMode(context, choice)
-            AppScope.launch {
-                try {
-                    val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice))
-                    val stack = res.optString("stack", choice)
-                    tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-                    TakeoverModeStore.setMode(context, tunStack)
-                    val label = TakeoverModeStore.label(tunStack)
-                    val suffix = if (tunStack == "tun") "" else "（需要 root）"
-                    Toast.makeText(context, "接管方式已切换为 $label$suffix", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    tunStack = prev
-                    if (prev != null) TakeoverModeStore.setMode(context, prev)
-                    showErrorToast(context, e, long = false)
-                }
-            }
-        }
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
+                .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
-                .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
         ) {
-            SegRow("运行模式") {
-                for (m in listOf("rule", "global", "direct")) {
-                    SegBtn(modeLabel(m), selected = state.mode == m, modifier = Modifier.weight(1f), statusPill = true, compact = false) {
-                        switchMode(m)
-                    }
-                }
-            }
-            SegRow("接管方式") {
-                for ((choice, label) in listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy")) {
-                    SegBtn(
-                        label,
-                        selected = choice == tunStack,
-                        modifier = Modifier.weight(1f),
-                        statusPill = true,
-                        compact = false,
-                    ) {
-                        switchStack(choice)
-                    }
-                }
-            }
-        }
-
-        editOverrideLabel?.let { lbl ->
-            OverrideDialog(
-                initial = overrideData,
-                prefillName = lbl,
-                onDismiss = { editOverrideLabel = null },
-                onChanged = { fresh -> if (fresh != null) overrideData = fresh },
-            )
-        }
-
-        // 出口卡：国内=直连出口，国外=代理出口（/api/egress 的 direct/proxied）
-        var hideIp by remember { mutableStateOf(false) }
-        var egressBusy by remember { mutableStateOf(false) }
-        fun exitLine(info: JSONObject?, fallback: String): String {
-            val label = info?.optString("label", "") ?: ""
-            val ip = info?.optString("ip", "") ?: ""
-            if (label.isBlank() && ip.isBlank()) return fallback
-            val shownIp = if (hideIp) "•••.•••.•••.•••" else ip
-            return listOf(label, if (shownIp.isNotBlank()) "($shownIp)" else "")
-                .filter { it.isNotBlank() }.joinToString(" ")
-        }
-        WhiteCard(contentPadding = 14.dp) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f)) {
-                    Text("国内出口", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        exitLine(egress?.optJSONObject("direct"), "获取中…"),
-                        fontSize = 13.sp, color = TextSub, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text("国外出口", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        exitLine(
-                            egress?.optJSONObject("proxied"),
-                            if (state.running) "获取中…" else "未启动",
-                        ),
-                        fontSize = 13.sp, color = TextSub, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    if (hideIp) "🙈" else "👁",
-                    fontSize = 17.sp, maxLines = 1,
-                    modifier = Modifier
-                        .clickable { hideIp = !hideIp }
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-                if (egressBusy) {
-                    CircularProgressIndicator(
-                        color = TealDark, modifier = Modifier.size(20.dp).padding(top = 2.dp),
-                    )
-                } else {
-                    Icon(
-                        Icons.Filled.Refresh, contentDescription = "刷新出口",
-                        tint = TextSub, modifier = Modifier.size(21.dp)
-                            .clickable {
-                                egressBusy = true
-                                AppScope.launch {
-                                    try {
-                                        egress = Api.request(
-                                            "GET", "/api/egress?refresh=1", timeoutMs = 20_000,
-                                        )
-                                    } catch (e: Exception) {
-                                        showErrorToast(context, e, long = false)
-                                    } finally {
-                                        egressBusy = false
-                                    }
-                                }
-                            }.padding(top = 2.dp),
-                    )
-                }
-            }
-        }
-
-        // 实时流量卡：每秒拉 /api/traffic-summary 累计量算速率，折线为下载速率历史
-        WhiteCard(contentPadding = 14.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("实时流量", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+                // 电源：开绿渐变 / 关黑渐变，56dp 圆
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .shadow(10.dp, CircleShape, clip = false)
+                        .clip(CircleShape)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                if (state.running) {
+                                    listOf(Color(0xFF34D399), Color(0xFF12805C))
+                                } else {
+                                    listOf(Color(0xFF3A3F3D), Color(0xFF141716))
+                                }
+                            )
+                        )
+                        .clickable(enabled = !busy) { togglePower() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(26.dp))
+                    } else {
+                        androidx.compose.foundation.Canvas(Modifier.size(26.dp)) {
+                            val r = size.minDimension * 0.36f
+                            val cx = size.width / 2
+                            val cy = size.height / 2 + r * 0.18f
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -55f,
+                                sweepAngle = 290f,
+                                useCenter = false,
+                                topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
+                                size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = 2.6.dp.toPx(),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                ),
+                            )
+                            drawLine(
+                                color = Color.White,
+                                start = androidx.compose.ui.geometry.Offset(cx, cy - r * 1.25f),
+                                end = androidx.compose.ui.geometry.Offset(cx, cy - r * 0.1f),
+                                strokeWidth = 2.6.dp.toPx(),
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(9.dp).clip(CircleShape)
+                                .background(if (state.running) Color(0xFF22C55E) else Color(0xFF9CA3AF))
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            if (busy) "处理中…" else if (state.running) "运行中" else "已停止",
+                            fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1,
+                        )
+                        // 模式只留页头置顶的下拉胶囊（可点选规则/全局/直连），
+                        // 状态卡里不再重复显示「规则模式」。
+                    }
+                    Text(
+                        coreLabel,
+                        color = TextSub, fontSize = 12.5.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                    Text(
+                        "当前配置 $activeProfile",
+                        color = TextSub, fontSize = 12.5.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Text(
+                        "当前节点 " + if (state.running) state.nodeName else "—",
+                        color = TextSub, fontSize = 12.5.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+
+            // 运行时长 / 内存 / CPU 三格（内存与 CPU 分开，同置顶口径）
+            Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.Top) {
+                val cells = listOf(
+                    "运行时长" to uptimeLabel,
+                    "内存" to if (state.running) "$mem MB" else "—",
+                    "CPU" to if (state.running) {
+                        String.format(java.util.Locale.US, "%.1f", cpu) + "%"
+                    } else "—",
+                )
+                cells.forEachIndexed { i, (label, value) ->
+                    if (i > 0) {
+                        Box(
+                            Modifier.padding(horizontal = 10.dp).width(1.dp).height(34.dp)
+                                .background(BorderColor)
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(label, fontSize = 12.sp, color = TextSub, maxLines = 1)
+                        Text(
+                            value, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                            color = TextMain, maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Box(
+                Modifier.fillMaxWidth().padding(top = 14.dp).height(1.dp)
+                    .background(BorderColor)
+            )
+
+            // 网络检测 + 国内 / 国外出口
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(greenSoftBg)
+                        .clickable(enabled = !egressBusy) { refreshEgress() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(8.dp).clip(CircleShape)
+                            .background(if (egressBusy) Color(0xFFF59E0B) else Color(0xFF22C55E))
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (egressBusy) "检测中…" else "网络检测",
+                        fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = greenMain, maxLines = 1,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("›", fontSize = 13.5.sp, color = greenMain, maxLines = 1)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("国内 ", fontSize = 12.sp, color = TextSub, maxLines = 1)
+                        Text(
+                            egressLabel(egress?.optJSONObject("direct")),
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = greenMain,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        Modifier.padding(top = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("国外 ", fontSize = 12.sp, color = TextSub, maxLines = 1)
+                        Text(
+                            egressLabel(egress?.optJSONObject("proxied")),
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = greenMain,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // 接管方式卡：左标签右三胶囊（选中绿、未选灰）
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
+                .clip(RoundedCornerShape(24.dp))
+                .background(CardColor)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("接管方式", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
+            Spacer(Modifier.width(12.dp))
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((choice, label) in listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy")) {
+                    val selected = choice == tunStack
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                when {
+                                    selected -> Color(0xFF16A34A)
+                                    dark -> Color(0xFF22312A)
+                                    else -> Color(0xFFEEF1F3)
+                                }
+                            )
+                            .clickable { switchStack(choice) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            color = if (selected) Color.White else TextSub,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // 实时流量卡：标题+连接胶囊 / 折线 / 下载·上传·累计三格
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
+                .clip(RoundedCornerShape(24.dp))
+                .background(CardColor)
+                .padding(start = 18.dp, end = 18.dp, top = 13.dp, bottom = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("实时流量", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
                 Spacer(Modifier.weight(1f))
                 Box(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.06f))
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(greenSoftBg)
+                        .clickable { onOpenTool("活跃连接") }
+                        .padding(horizontal = 16.dp, vertical = 7.dp)
                 ) {
-                    Text("连接 $connCount", fontSize = 12.sp, color = TextSub, maxLines = 1)
+                    Text("连接 $connCount ›", fontSize = 15.sp, color = greenMain, maxLines = 1)
                 }
             }
+            // Web drawAgSpark：高 10、距标题 6，绿线 + 纵向渐变填充（.26→0），
+            // y = h - (v/max)*h*0.8 - 底部留白，max 至少 1024，无数据画贴底平线
             Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "↓ " + fmtBytes(downSpeed) + "/s",
-                    fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E88E5), maxLines = 1,
+            androidx.compose.foundation.Canvas(
+                Modifier.fillMaxWidth().height(10.dp),
+            ) {
+                val data = if (speedHist.size > 1) speedHist else listOf(0f, 0f)
+                val maxV = maxOf(data.maxOrNull() ?: 0f, 1024f)
+                val stepX = size.width / (data.size - 1)
+                val line = Path()
+                data.forEachIndexed { i, v ->
+                    val x = i * stepX
+                    val y = size.height - (v / maxV) * size.height * 0.8f -
+                        size.height * 0.0625f
+                    if (i == 0) line.moveTo(x, y) else line.lineTo(x, y)
+                }
+                val fill = Path()
+                fill.addPath(line)
+                fill.lineTo(size.width, size.height)
+                fill.lineTo(0f, size.height)
+                fill.close()
+                drawPath(
+                    fill,
+                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(greenMain.copy(alpha = 0.26f), greenMain.copy(alpha = 0f)),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
                 )
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    "↑ " + fmtBytes(upSpeed) + "/s",
-                    fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                    color = TextMain, maxLines = 1,
+                drawPath(
+                    line, color = greenMain,
+                    style = Stroke(
+                        width = 1.7.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
                 )
-                Spacer(Modifier.width(10.dp))
-                androidx.compose.foundation.Canvas(
-                    Modifier.weight(1f).height(38.dp),
-                ) {
-                    val hist = speedHist
-                    if (hist.size >= 2) {
-                        val maxV = (hist.maxOrNull() ?: 1f).coerceAtLeast(1f)
-                        val stepX = size.width / (hist.size - 1)
-                        val line = androidx.compose.ui.graphics.Path()
-                        val fill = androidx.compose.ui.graphics.Path()
-                        hist.forEachIndexed { i, v ->
-                            val x = i * stepX
-                            val y = size.height - (v / maxV) * (size.height - 4.dp.toPx()) - 2.dp.toPx()
-                            if (i == 0) {
-                                line.moveTo(x, y); fill.moveTo(x, size.height); fill.lineTo(x, y)
-                            } else {
-                                line.lineTo(x, y); fill.lineTo(x, y)
-                            }
-                        }
-                        fill.lineTo(size.width, size.height)
-                        fill.close()
-                        drawPath(fill, color = Color(0xFF1E88E5).copy(alpha = 0.14f))
-                        drawPath(
-                            line, color = Color(0xFF1E88E5),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 1.8.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                            ),
-                        )
-                    } else {
-                        drawLine(
-                            color = Color(0xFF1E88E5),
-                            start = androidx.compose.ui.geometry.Offset(0f, size.height - 2.dp.toPx()),
-                            end = androidx.compose.ui.geometry.Offset(size.width, size.height - 2.dp.toPx()),
-                            strokeWidth = 1.8.dp.toPx(),
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.Top) {
+                val cells = listOf(
+                    Triple("↓ 下载", fmtBytes(downSpeed) + "/s", greenMain),
+                    Triple("↑ 上传", fmtBytes(upSpeed) + "/s", Color(0xFF2563EB)),
+                    Triple("累计", fmtBytes(downTotal + upTotal), TextMain),
+                )
+                cells.forEachIndexed { i, (label, value, color) ->
+                    if (i > 0) {
+                        Box(
+                            Modifier.padding(horizontal = 10.dp).width(1.dp).height(34.dp)
+                                .background(BorderColor)
                         )
                     }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (chip in listOf(
-                    "累计 " + fmtBytes(downTotal + upTotal),
-                    "下载 " + fmtBytes(downTotal),
-                    "上传 " + fmtBytes(upTotal),
-                )) {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.06f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(chip, fontSize = 12.sp, color = TextSub, maxLines = 1)
+                    Column(Modifier.weight(1f)) {
+                        Text(label, fontSize = 12.sp, color = TextSub, maxLines = 1)
+                        Text(
+                            value, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                            color = color, maxLines = 1,
+                        )
                     }
                 }
             }
         }
 
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("快捷入口", fontSize = 14.sp, color = TextSub)
+        Text(
+            "快捷入口", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+            modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 8.dp),
+        )
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 快捷入口全部走原生页面
+            // Web shortcuts：globe/c-blue、bolt/c-amber、globe/c-green、rules/c-purple；
+            // 底色/前景取 theme.css 深浅两套变量值
             listOf(
-                Triple("流量监控", "◉", SoftColor to TealDark),
-                Triple("自定义 Host", "⚡", Color(0xFFFFF3D6) to Color(0xFFB8860B)),
-                Triple("活跃连接", "⇌", Color(0xFFE2F5E9) to Color(0xFF2E7D32)),
-                Triple("日志", "☰", Color(0xFFEDE7F6) to Color(0xFF6A4C93)),
-            ).forEach { (label, glyph, colors) ->
-                Card(
-                    modifier = Modifier
+                Triple("流量监控", LineIconKind.GLOBE, SoftColor to TealDark),
+                Triple(
+                    "自定义 Host", LineIconKind.BOLT,
+                    Color(0xFFE6A028).copy(alpha = 0.15f) to
+                        if (dark) Color(0xFFE4B45C) else Color(0xFFA9771C),
+                ),
+                Triple(
+                    "活跃连接", LineIconKind.GLOBE,
+                    (if (dark) Color(0xFF63D49B).copy(alpha = 0.15f) else Color(0xFFD9F2E4)) to
+                        if (dark) Color(0xFF63D49B) else Color(0xFF1E8E5A),
+                ),
+                Triple(
+                    "日志", LineIconKind.RULES,
+                    Color(0xFF7C5CFF).copy(alpha = 0.14f) to
+                        if (dark) Color(0xFFB6A4FF) else Color(0xFF6D4EE8),
+                ),
+            ).forEach { (label, kind, colors) ->
+                Column(
+                    Modifier
                         .weight(1f)
-                        .height(88.dp)
-                        .clickable { onOpenTool(label) },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardColor),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                        .shadow(3.dp, RoundedCornerShape(18.dp), clip = false)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardColor)
+                        .clickable { onOpenTool(label) }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Column(
+                    Box(
                         Modifier
-                            .fillMaxSize()
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.first),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.first),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(glyph, color = colors.second, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        }
-                        Spacer(Modifier.height(5.dp))
-                        Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = TextMain, maxLines = 1)
+                        LineIcon(kind, color = colors.second, modifier = Modifier.size(18.dp))
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
                 }
             }
         }
     }
-    }
-
 }

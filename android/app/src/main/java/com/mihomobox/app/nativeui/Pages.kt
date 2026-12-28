@@ -7,9 +7,17 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
@@ -28,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,8 +59,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,7 +70,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -94,7 +123,7 @@ private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance"
 private fun DelayLabel(delay: Int?) {
     when {
         delay == null -> Unit
-        delay > 0 -> Text("${delay}ms", fontSize = 12.sp, color = TealDark, maxLines = 1)
+        delay > 0 -> Text("$delay ms", fontSize = 12.sp, color = TealDark, maxLines = 1)
         delay == -1 -> Text("测试中", fontSize = 12.sp, color = TextSub, maxLines = 1)
         else -> Text("超时", fontSize = 12.sp, color = Color(0xFFC62828), maxLines = 1)
     }
@@ -270,14 +299,14 @@ fun ProxiesPage(state: AppState) {
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf<List<ProxyGroup>?>(null) }
     // 延迟：>0 毫秒，-1 测速中，0 超时/失败（与旧版 latency 约定一致）
-    var delays by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var delays by remember { mutableStateOf(NativePageState.proxyDelays) }
     var error by remember { mutableStateOf<String?>(null) }
-    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expanded by remember { mutableStateOf(NativePageState.proxyExpanded) }
     var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
     // 筛选 chips（旧版 proxyRes.filters + state.proxyFilter，-1=全部）
     var filters by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var filterIdx by remember { mutableStateOf(-1) }
+    var filterIdx by remember { mutableStateOf(NativePageState.proxyFilterIdx) }
     // 排序（旧版 proxyView.sort，存 SharedPreferences）
     var sortMode by remember { mutableStateOf(ThemeStore.proxySort()) }
     // 右上角菜单视图设置（持久化）
@@ -290,6 +319,11 @@ fun ProxiesPage(state: AppState) {
     var menuPage by remember { mutableStateOf<String?>(null) }
     // 测速完成后按延迟排序重排一次的触发计数
     var sortTick by remember { mutableStateOf(0) }
+    androidx.compose.runtime.SideEffect {
+        NativePageState.proxyDelays = delays
+        NativePageState.proxyExpanded = expanded
+        NativePageState.proxyFilterIdx = filterIdx
+    }
 
     suspend fun load() {
         try {
@@ -660,6 +694,8 @@ fun ProxiesPage(state: AppState) {
                                                                 "/api/mihomo/proxies/" + Api.enc(g.name),
                                                                 JSONObject().put("name", node),
                                                             )
+                                                            state.egressTick++
+                                                            state.nodeName = node
                                                             Toast.makeText(
                                                                 context, "已切换到 $node",
                                                                 Toast.LENGTH_SHORT,
@@ -687,6 +723,171 @@ fun ProxiesPage(state: AppState) {
     }
 }
 
+
+// ---------------------------------------------------------------- Web 对齐小组件
+// 线性图标：照 Web 壳 ICONS 的 24 网格描边路径用 Canvas 自绘，
+// 替代设置行/长按菜单里的文字符号（⚙ ◎ ▽ 等各机型字形不一致）。
+@Composable
+private fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.minDimension / 24f
+        val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round)
+        fun pt(x: Float, y: Float) = Offset(x * u, y * u)
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
+            drawLine(tint, pt(x1, y1), pt(x2, y2), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+        fun poly(vararg pts: Pair<Float, Float>, close: Boolean = false) {
+            val path = androidx.compose.ui.graphics.Path()
+            pts.forEachIndexed { i, (x, y) ->
+                if (i == 0) path.moveTo(x * u, y * u) else path.lineTo(x * u, y * u)
+            }
+            if (close) path.close()
+            drawPath(path, tint, style = stroke)
+        }
+        fun circle(cx: Float, cy: Float, r: Float, filled: Boolean = false) {
+            if (filled) drawCircle(tint, r * u, pt(cx, cy))
+            else drawCircle(tint, r * u, pt(cx, cy), style = stroke)
+        }
+        fun rrect(x: Float, y: Float, w: Float, h: Float, r: Float) =
+            drawRoundRect(
+                tint, topLeft = pt(x, y), size = Size(w * u, h * u),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(r * u, r * u),
+                style = stroke,
+            )
+        fun sliders() {
+            line(4f, 7f, 11f, 7f); line(17f, 7f, 20f, 7f)
+            line(4f, 12f, 7f, 12f); line(11f, 12f, 20f, 12f)
+            line(4f, 17f, 11f, 17f); line(17f, 17f, 20f, 17f)
+            circle(15f, 7f, 2f); circle(9f, 12f, 2f); circle(15f, 17f, 2f)
+        }
+        when (kind) {
+            "tune", "config" -> sliders()
+            "globe" -> {
+                circle(12f, 12f, 9f); line(3f, 12f, 21f, 12f)
+                drawOval(tint, topLeft = pt(6.5f, 3f), size = Size(11f * u, 18f * u), style = stroke)
+            }
+            "filter" -> poly(4f to 6f, 20f to 6f, 13.8f to 13.2f, 13.8f to 20f, 10.2f to 18f, 10.2f to 13.2f, close = true)
+            "providers" -> {
+                rrect(3f, 5f, 18f, 6f, 2f); rrect(3f, 13f, 18f, 6f, 2f)
+                line(7f, 8f, 9f, 8f); line(7f, 16f, 9f, 16f)
+            }
+            "chip" -> {
+                rrect(7f, 7f, 10f, 10f, 2f)
+                listOf(10f, 14f).forEach { x -> line(x, 3f, x, 7f); line(x, 17f, x, 21f) }
+                listOf(10f, 14f).forEach { y -> line(3f, y, 7f, y); line(17f, y, 21f, y) }
+            }
+            "gear" -> {
+                circle(12f, 12f, 3.2f)
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4
+                    line(
+                        (12 + 5.6 * kotlin.math.cos(a)).toFloat(),
+                        (12 + 5.6 * kotlin.math.sin(a)).toFloat(),
+                        (12 + 8.2 * kotlin.math.cos(a)).toFloat(),
+                        (12 + 8.2 * kotlin.math.sin(a)).toFloat(),
+                    )
+                }
+            }
+            "moon" -> {
+                val path = androidx.compose.ui.graphics.Path()
+                path.moveTo(20f * u, 14.5f * u)
+                path.cubicTo(18.5f * u, 18f * u, 15f * u, 20.5f * u, 11.5f * u, 20.5f * u)
+                path.cubicTo(6.8f * u, 20.5f * u, 3.5f * u, 16.7f * u, 3.5f * u, 12f * u)
+                path.cubicTo(3.5f * u, 7.3f * u, 6.8f * u, 3.5f * u, 11.5f * u, 3.5f * u)
+                path.cubicTo(10f * u, 6f * u, 10.5f * u, 9.5f * u, 12.5f * u, 11.5f * u)
+                path.cubicTo(14.5f * u, 13.5f * u, 17.5f * u, 14.5f * u, 20f * u, 14.5f * u)
+                path.close()
+                drawPath(path, tint, style = stroke)
+            }
+            "info" -> { circle(12f, 12f, 9f); line(12f, 11f, 12f, 17f); circle(12f, 7.5f, 0.9f, filled = true) }
+            "chev" -> poly(9f to 6f, 15f to 12f, 9f to 18f)
+            "chevDown" -> poly(6f to 9f, 12f to 15f, 18f to 9f)
+            "back" -> poly(14.5f to 5f, 7.5f to 12f, 14.5f to 19f)
+            "edit" -> { poly(4f to 20f, 4f to 16f, 16f to 4f, 20f to 8f, 8f to 20f, close = true); line(13.5f, 6.5f, 17.5f, 10.5f) }
+            "resource" -> { rrect(3f, 6f, 18f, 14f, 3f); line(3f, 10f, 21f, 10f); line(8f, 14f, 16f, 14f) }
+            "refresh" -> {
+                drawArc(tint, startAngle = -40f, sweepAngle = 250f, useCenter = false,
+                    topLeft = pt(4.5f, 4.5f), size = Size(15f * u, 15f * u), style = stroke)
+                poly(20f to 4.5f, 20f to 8f, 16.5f to 8f)
+                poly(4f to 19.5f, 4f to 16f, 7.5f to 16f)
+            }
+            "more" -> {
+                circle(12f, 12f, 9f)
+                listOf(8f, 12f, 16f).forEach { circle(it, 12f, 1f, filled = true) }
+            }
+            "trash" -> { line(4f, 7f, 20f, 7f); poly(9f to 7f, 9f to 4f, 15f to 4f, 15f to 7f); poly(6.5f to 7f, 7.5f to 20f, 16.5f to 20f, 17.5f to 7f) }
+            "power" -> {
+                line(12f, 3f, 12f, 12f)
+                drawArc(tint, startAngle = -55f, sweepAngle = 290f, useCenter = false,
+                    topLeft = pt(4f, 5f), size = Size(16f * u, 16f * u), style = stroke)
+            }
+            "code" -> { poly(8f to 8f, 4f to 12f, 8f to 16f); poly(16f to 8f, 20f to 12f, 16f to 16f); line(13.5f, 5.5f, 10.5f, 18.5f) }
+            "copy" -> { rrect(9f, 9f, 11f, 11f, 2.5f); poly(5f to 15f, 5f to 6f, 16f to 6f) }
+            "diag" -> poly(3f to 12f, 7f to 12f, 9.5f to 6f, 13.5f to 18f, 16f to 12f, 21f to 12f)
+            "upload" -> { line(12f, 16f, 12f, 4f); poly(7.5f to 8.5f, 12f to 4f, 16.5f to 8.5f); poly(4f to 16f, 4f to 19f, 20f to 19f, 20f to 16f) }
+            else -> circle(12f, 12f, 8f)
+        }
+    }
+}
+
+/** Web 壳 .switch：44x26 轨道、20 白圆钮、开=主题色（theme.css）。 */
+@Composable
+private fun WebSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Box(
+        Modifier.size(width = 44.dp, height = 26.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (checked) Teal else BorderColor)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch) { onChange(it) },
+    ) {
+        Box(
+            Modifier.offset(x = if (checked) 21.dp else 3.dp, y = 3.dp)
+                .size(20.dp)
+                .shadow(2.dp, androidx.compose.foundation.shape.CircleShape)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(Color.White)
+        )
+    }
+}
+
+/**
+ * Web 壳 .segmented.pill-seg：浅轨容器，选中=软底（primarySoft）+深字
+ * （TealDark），不再是实色填充白字。
+ */
+@Composable
+private fun WebSegmented(
+    options: List<Pair<String, String>>,
+    selected: String,
+    enabled: Boolean = true,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(999.dp))
+            .background(BorderColor.copy(alpha = 0.4f))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEach { (value, label) ->
+            val on = value == selected
+            Box(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (on) SoftColor else Color.Transparent)
+                    .clickable(enabled = enabled && !on) { onSelect(value) }
+                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label, fontSize = 13.5.sp, maxLines = 1,
+                    fontWeight = FontWeight.Bold,
+                    color = if (on) TealDark else TextSub,
+                )
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 订阅页
 
 private data class Profile(
@@ -700,13 +901,22 @@ private data class Profile(
     val quotaTotal: Long = 0L,
     val quotaExpire: Long = 0L,
     val quotaFrom: String = "",
+    val size: Long = 0L,
 )
 
 @Composable
-fun ProfilesPage(state: AppState) {
+fun ProfilesPage(
+    state: AppState,
+    onOpenHost: () -> Unit = {},
+    onOpenResources: (String, Boolean) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var profiles by remember { mutableStateOf<List<Profile>?>(null) }
+    // 首次加载失败的错误态（与「还没有订阅」的空态分开，可重试）；
+    // 已有列表时刷新失败只弹提示、保留旧列表。
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var loadBusy by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
@@ -716,6 +926,25 @@ fun ProfilesPage(state: AppState) {
     // 只作当前启用配置的兜底（provider 配额）与刷新/手动设置。
     var quota by remember { mutableStateOf<JSONObject?>(null) }
     var quotaBusy by remember { mutableStateOf(false) }
+    var hostOverride by remember { mutableStateOf<JSONObject?>(null) }
+    var overrideLite by remember { mutableStateOf<JSONObject?>(null) }
+    var showImportChoices by remember { mutableStateOf(false) }
+    var showDiagnose by remember { mutableStateOf(false) }
+    var diagnoseBusy by remember { mutableStateOf(false) }
+    var diagnoseVerdict by remember { mutableStateOf("") }
+    var diagnoseText by remember { mutableStateOf("") }
+    var menuProfile by remember { mutableStateOf<Profile?>(null) }
+    var menuMore by remember { mutableStateOf(false) }
+    // 长按手指在窗口中的坐标（px），浮动菜单按此定位，同 Web 壳 ctxMenu。
+    var menuAnchor by remember { mutableStateOf(IntOffset.Zero) }
+    var editYamlProfile by remember { mutableStateOf<Profile?>(null) }
+    var yamlText by remember { mutableStateOf("") }
+    var yamlBusy by remember { mutableStateOf(false) }
+    var editProfile by remember { mutableStateOf<Profile?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editUrl by remember { mutableStateOf("") }
+    var infoProfile by remember { mutableStateOf<Profile?>(null) }
+    val clipboard = LocalClipboardManager.current
     var showQuotaManual by remember { mutableStateOf(false) }
     var manualUsed by remember { mutableStateOf("") }
     var manualTotal by remember { mutableStateOf("") }
@@ -731,6 +960,7 @@ fun ProfilesPage(state: AppState) {
     }
 
     suspend fun load() {
+        loadBusy = true
         try {
             val data = Api.request("GET", "/api/profiles")
             val arr = data.optJSONArray("profiles")
@@ -748,16 +978,116 @@ fun ProfilesPage(state: AppState) {
                             quotaTotal = p.optLong("quota_total"),
                             quotaExpire = p.optLong("quota_expire"),
                             quotaFrom = p.optString("quota_from", ""),
+                            size = p.optLong("size", 0L),
                         )
                     )
                 }
             }
             profiles = list
+            loadError = null
         } catch (e: Exception) {
-            showErrorToast(context, e)
-            if (profiles == null) profiles = emptyList()
+            // 失败不误判为空列表：没拉到过就进错误态可重试，
+            // 拉到过保留旧列表只弹提示。
+            if (profiles == null) loadError = friendlyError(e) else showErrorToast(context, e)
+        } finally {
+            loadBusy = false
         }
         loadQuota()
+        try {
+            hostOverride = Api.request("GET", "/api/host-override")
+        } catch (e: Exception) {
+            // Host 行读不到就不显示
+        }
+        try {
+            overrideLite = Api.request("GET", "/api/override?lite=1")
+        } catch (e: Exception) {
+            // 覆写提示读不到就不显示
+        }
+    }
+
+    fun openDiagnose() {
+        showDiagnose = true
+        diagnoseBusy = true
+        diagnoseVerdict = ""
+        diagnoseText = ""
+        scope.launch {
+            try {
+                val d = Api.request("GET", "/api/diagnose", timeoutMs = 15_000)
+                val px = d.optJSONObject("proxies") ?: JSONObject()
+                val pv = d.optJSONObject("providers") ?: JSONObject()
+                val cfg = d.optJSONObject("config") ?: JSONObject()
+                val lines = mutableListOf<String>()
+                lines.add(
+                    "内核：" + (if (d.optBoolean("running")) "运行中" else "未运行") +
+                        " · 当前配置：" + d.optString("active", "").ifBlank { "无" } +
+                        (d.optString("override", "").let { if (it.isBlank()) "" else " · 覆写：$it" })
+                )
+                lines.add("代理组 ${px.optInt("groups")} · 节点 ${px.optInt("nodes")} · 未匹配 ${px.optInt("unmatched")}")
+                lines.add("/proxies 键数量: ${px.optInt("keys")}（ok=${px.optBoolean("ok")} HTTP ${px.optInt("status")} 响应字节=${px.optInt("bytes")}）")
+                if (px.optString("error").isNotBlank()) lines.add("/proxies 错误: " + px.optString("error"))
+                lines.add("provider: ok=${pv.optBoolean("ok")} 订阅数=${pv.optInt("count")} 索引节点=${pv.optInt("indexed")} 响应字节=${pv.optInt("bytes")}")
+                if (pv.optString("error").isNotBlank()) {
+                    lines.add("provider 错误: 请求 /providers/proxies | HTTP ${pv.optInt("status")} | 返回 ${pv.optInt("bytes")} 字节 | " + pv.optString("error"))
+                }
+                val items = pv.optJSONArray("items")
+                if (items != null) {
+                    for (i in 0 until items.length()) {
+                        val it = items.optJSONObject(i) ?: continue
+                        lines.add(
+                            "  · " + it.optString("name") + "（" +
+                                it.optString("vehicle_type", "?") + "）节点 " + it.optInt("proxies") +
+                                (it.optString("updated_at").let { u -> if (u.isBlank()) "" else " · 更新 $u" })
+                        )
+                    }
+                }
+                val emptyGroups = px.optJSONArray("empty_groups")
+                if (emptyGroups != null && emptyGroups.length() > 0) {
+                    lines.add("空代理组: " + (0 until emptyGroups.length()).joinToString("、") { emptyGroups.optString(it) })
+                }
+                val unmatched = px.optJSONArray("unmatched_names")
+                if (unmatched != null && unmatched.length() > 0) {
+                    lines.add("未匹配名字: " + (0 until unmatched.length()).joinToString("、") { unmatched.optString(it) })
+                }
+                lines.add(
+                    "生效配置声明: 节点 ${cfg.optInt("proxies")} · 代理组 ${cfg.optInt("proxy_groups")}" +
+                        " · proxy-providers ${cfg.optInt("proxy_providers")} · rule-providers ${cfg.optInt("rule_providers")}" +
+                        " · 规则 ${cfg.optInt("rules")}"
+                )
+                if (cfg.optString("error").isNotBlank()) lines.add("生效配置错误: " + cfg.optString("error"))
+                diagnoseVerdict = when {
+                    !d.optBoolean("running") -> "内核没运行，先启动再诊断。"
+                    !px.optBoolean("ok") -> "内核控制接口 /proxies 报错（见上），代理页读不到组和节点。"
+                    !pv.optBoolean("ok") -> "/providers/proxies 报错，订阅节点索引取不到，provider 节点不会显示。"
+                    px.optInt("nodes") == 0 && pv.optInt("indexed") == 0 ->
+                        "内核里一个节点都没有：provider 没拉到或配置里没节点，看空组和生效配置声明。"
+                    emptyGroups != null && emptyGroups.length() > 0 ->
+                        "有空代理组，选到空组就没网；多半是对应 provider 还没拉下来。"
+                    else -> "组和节点都正常。"
+                }
+                diagnoseText = lines.joinToString("\n")
+            } catch (e: Exception) {
+                diagnoseVerdict = "诊断失败：" + friendlyError(e)
+            } finally {
+                diagnoseBusy = false
+            }
+        }
+    }
+
+    fun openEditYaml(profile: Profile) {
+        editYamlProfile = profile
+        yamlText = ""
+        yamlBusy = true
+        scope.launch {
+            try {
+                val data = Api.request("GET", "/api/profiles/" + Api.enc(profile.name) + "/raw")
+                yamlText = data.optString("content", "")
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+                editYamlProfile = null
+            } finally {
+                yamlBusy = false
+            }
+        }
     }
 
     val configPicker = rememberConfigFilePicker { scope.launch { load() } }
@@ -767,8 +1097,9 @@ fun ProfilesPage(state: AppState) {
      * 生成不重名的配置名，其余（节点链接/base64）走 content。
      * 返回 (成功条数, 首个错误)。
      */
-    suspend fun importLines(lines: List<String>): Pair<Int, String?> {
+    suspend fun importLines(lines: List<String>): Triple<Int, Int, String?> {
         var ok = 0
+        var fail = 0
         var firstErr: String? = null
         val existing = (profiles ?: emptyList()).map { it.name }.toMutableList()
         for (line in lines) {
@@ -795,10 +1126,11 @@ fun ProfilesPage(state: AppState) {
                 Api.request("POST", "/api/profiles/import", payload, 60_000)
                 ok++
             } catch (e: Exception) {
+                fail++
                 if (firstErr == null) firstErr = friendlyError(e)
             }
         }
-        return ok to firstErr
+        return Triple(ok, fail, firstErr)
     }
 
     // 从剪贴板导入（照旧版 importProfileFromClipboard）：全是 http(s) 链接
@@ -825,11 +1157,11 @@ fun ProfilesPage(state: AppState) {
                 if (lines.isNotEmpty() &&
                     lines.all { it.startsWith("http://") || it.startsWith("https://") }
                 ) {
-                    val (ok, firstErr) = importLines(lines)
+                    val (ok, fail, firstErr) = importLines(lines)
                     Toast.makeText(
                         context,
                         "已从剪贴板导入 $ok 条订阅" +
-                            (firstErr?.let { "，失败：$it" } ?: ""),
+                            (if (fail > 0) "，失败 $fail 条：$firstErr" else ""),
                         Toast.LENGTH_LONG,
                     ).show()
                 } else {
@@ -888,6 +1220,78 @@ fun ProfilesPage(state: AppState) {
         )
     }
 
+    if (showImportChoices) {
+        AlertDialog(
+            onDismissRequest = { if (!importing) showImportChoices = false },
+            title = { Text("导入订阅") },
+            text = {
+                Column {
+                    @Composable
+                    fun choiceRow(label: String, desc: String, act: () -> Unit) {
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !importing) { act() }
+                                .padding(horizontal = 10.dp, vertical = 12.dp),
+                        ) {
+                            Text(label, fontSize = 15.sp, color = TextMain)
+                            Text(desc, fontSize = 12.sp, color = TextSub)
+                        }
+                    }
+                    choiceRow("从文件导入", "选择 .yaml / .yml / .txt 配置或订阅文件") {
+                        showImportChoices = false
+                        configPicker()
+                    }
+                    choiceRow("从链接导入", "支持一次粘贴多条订阅链接，批量导入") {
+                        showImportChoices = false
+                        showImport = true
+                    }
+                    choiceRow("从剪贴板导入", "自动识别订阅链接或 YAML 内容") {
+                        showImportChoices = false
+                        importFromClipboard()
+                    }
+                    choiceRow("新建空白配置", "从最小 YAML 开始自己编写") {
+                        showImportChoices = false
+                        if (!importing) {
+                            importing = true
+                            scope.launch {
+                                try {
+                                    val existing = (profiles ?: emptyList()).map { it.name }
+                                    var name = "空白配置"
+                                    var n = 2
+                                    while (name in existing) {
+                                        name = "空白配置 ($n)"
+                                        n++
+                                    }
+                                    Api.request(
+                                        "POST", "/api/profiles/import",
+                                        JSONObject().put("name", name).put(
+                                            "content",
+                                            "mixed-port: 7890\nmode: rule\nproxies: []\n" +
+                                                "proxy-groups: []\nrules:\n  - MATCH,DIRECT\n",
+                                        ),
+                                        60_000,
+                                    )
+                                    Toast.makeText(context, "已新建「$name」", Toast.LENGTH_SHORT).show()
+                                    load()
+                                } catch (e: Exception) {
+                                    showErrorToast(context, e)
+                                } finally {
+                                    importing = false
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(enabled = !importing, onClick = { showImportChoices = false }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+
     if (showImport) {
         AlertDialog(
             onDismissRequest = { if (!importing) showImport = false },
@@ -917,13 +1321,13 @@ fun ProfilesPage(state: AppState) {
                         }
                         importing = true
                         scope.launch {
-                            val (ok, firstErr) = importLines(lines)
+                            val (ok, fail, firstErr) = importLines(lines)
                             importing = false
                             showImport = false
                             importText = ""
                             Toast.makeText(
                                 context,
-                                "已导入 $ok 条订阅" + (firstErr?.let { "，失败：$it" } ?: ""),
+                                "已导入 $ok 条订阅" + (if (fail > 0) "，失败 $fail 条：$firstErr" else ""),
                                 Toast.LENGTH_LONG,
                             ).show()
                             load()
@@ -982,6 +1386,7 @@ fun ProfilesPage(state: AppState) {
                                             JSONObject().put("clear", true),
                                         )
                                         showQuotaManual = false
+                                        Toast.makeText(context, "已清除手动配额", Toast.LENGTH_SHORT).show()
                                         load()
                                     } catch (e: Exception) {
                                         showErrorToast(context, e)
@@ -1010,7 +1415,16 @@ fun ProfilesPage(state: AppState) {
                             try {
                                 val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                                 fmt.isLenient = false
-                                expireSec = (fmt.parse(expireText)?.time ?: 0L) / 1000
+                                val parsed = fmt.parse(expireText)
+                                    ?: throw IllegalArgumentException("bad date")
+                                // 同 Web 壳：到期日按当天 23:59:59，不是零点。
+                                val cal = java.util.Calendar.getInstance()
+                                cal.time = parsed
+                                cal.set(java.util.Calendar.HOUR_OF_DAY, 23)
+                                cal.set(java.util.Calendar.MINUTE, 59)
+                                cal.set(java.util.Calendar.SECOND, 59)
+                                cal.set(java.util.Calendar.MILLISECOND, 0)
+                                expireSec = cal.timeInMillis / 1000
                             } catch (e: Exception) {
                                 Toast.makeText(
                                     context, "到期日期格式不对（yyyy-MM-dd）", Toast.LENGTH_SHORT,
@@ -1030,6 +1444,7 @@ fun ProfilesPage(state: AppState) {
                                         .put("expire", expireSec),
                                 )
                                 showQuotaManual = false
+                                Toast.makeText(context, "配额已保存", Toast.LENGTH_SHORT).show()
                                 load()
                             } catch (e: Exception) {
                                 showErrorToast(context, e)
@@ -1048,35 +1463,565 @@ fun ProfilesPage(state: AppState) {
         )
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+    if (showDiagnose) {
+        AlertDialog(
+            onDismissRequest = { showDiagnose = false },
+            title = { Text("配置节点诊断") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (diagnoseBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = Teal, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("正在诊断…", color = TextSub)
+                        }
+                    } else {
+                        Text(diagnoseVerdict, fontSize = 13.sp, color = TextMain)
+                        if (diagnoseText.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                diagnoseText, fontSize = 12.5.sp, color = TextSub,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !diagnoseBusy && diagnoseText.isNotBlank(),
+                    onClick = {
+                        clipboard.setText(AnnotatedString(diagnoseText))
+                        // 文案按实际复制内容：Web 壳 copyText 共用提示，
+                        // 诊断复制也误报「已复制订阅链接」，这里不学、写正确文案。
+                        Toast.makeText(context, "已复制诊断结果", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("复制结果", color = TealDark) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(enabled = !diagnoseBusy, onClick = { openDiagnose() }) {
+                        Text("重新诊断", color = TextSub)
+                    }
+                    TextButton(onClick = { showDiagnose = false }) {
+                        Text("关闭", color = TextSub)
+                    }
+                }
+            },
+        )
+    }
+
+    editYamlProfile?.let { p ->
+        val hh = hostOverride
+        val hostVal = hh?.optString("host", "") ?: ""
+        AlertDialog(
+            onDismissRequest = { if (!yamlBusy) editYamlProfile = null },
+            title = { Text("编辑配置 · ${p.name}") },
+            text = {
+                Column {
+                    if (hostVal.isNotBlank()) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SoftColor)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                "自定义 Host $hostVal " + if (hh?.optBoolean("enabled") == true) {
+                                    "已启用，已写入本订阅原文（下方节点里能看到；更新订阅后自动重新写入）"
+                                } else {
+                                    "已保存，未启用"
+                                },
+                                fontSize = 13.sp, color = TextMain,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    if (yamlBusy && yamlText.isEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = Teal, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("正在读取…", color = TextSub)
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = yamlText,
+                            onValueChange = { yamlText = it },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp),
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                            ),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !yamlBusy,
+                    onClick = {
+                        yamlBusy = true
+                        scope.launch {
+                            try {
+                                val out = Api.request(
+                                    "PUT",
+                                    "/api/profiles/" + Api.enc(p.name) + "/raw",
+                                    JSONObject().put("content", yamlText),
+                                )
+                                editYamlProfile = null
+                                Toast.makeText(
+                                    context,
+                                    if (out.optBoolean("restarted")) "已保存并重启内核" else "已保存",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                load()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            } finally {
+                                yamlBusy = false
+                            }
+                        }
+                    },
+                ) { Text(if (yamlBusy) "保存中…" else "保存并应用", color = TealDark) }
+            },
+            dismissButton = {
+                TextButton(enabled = !yamlBusy, onClick = { editYamlProfile = null }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+
+    menuProfile?.let { p ->
+        // 长按浮动菜单（同 Web 壳 ctxMenu）：按手指坐标定位，横向以手指为
+        // 中心并夹在屏内 12dp，纵向在手指下方 12dp、放不下翻到上方；
+        // 点菜单外关闭。功能项与原对话框菜单一致，只是换成浮动定位。
+        val anchor = menuAnchor
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val marginPx = with(density) { 12.dp.roundToPx() }
+        Popup(
+            popupPositionProvider = remember(anchor, marginPx) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: IntRect,
+                        windowSize: IntSize,
+                        layoutDirection: LayoutDirection,
+                        popupContentSize: IntSize,
+                    ): IntOffset {
+                        val margin = marginPx // Web 同为 12 边距
+                        val gap = marginPx
+                        var left = anchor.x - popupContentSize.width / 2
+                        left = left.coerceIn(
+                            margin,
+                            (windowSize.width - popupContentSize.width - margin)
+                                .coerceAtLeast(margin),
+                        )
+                        var top = anchor.y + gap
+                        if (top + popupContentSize.height > windowSize.height - margin) {
+                            top = (anchor.y - popupContentSize.height - gap)
+                                .coerceAtLeast(margin)
+                        }
+                        return IntOffset(left, top)
+                    }
+                }
+            },
+            onDismissRequest = { menuProfile = null; menuMore = false },
+            properties = PopupProperties(focusable = true),
+        ) {
+            Column(
+                Modifier.width(212.dp)
+                    .shadow(18.dp, RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(CardColor)
+                    .border(1.dp, BorderColor, RoundedCornerShape(24.dp))
+                    .padding(8.dp)
+            ) {
+                @Composable
+                fun menuRow(
+                    icon: String,
+                    label: String,
+                    danger: Boolean = false,
+                    enabled: Boolean = true,
+                    chev: Boolean = false,
+                    muted: Boolean = false,
+                    act: () -> Unit,
+                ) {
+                    val tint = when {
+                        !enabled -> TextSub.copy(alpha = 0.4f)
+                        danger -> Color(0xFFC62828)
+                        muted -> TextSub
+                        else -> TextMain
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .clickable(enabled = enabled) { act() }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LineIcon(icon, tint, 19.dp)
+                        Spacer(Modifier.width(13.dp))
+                        Text(
+                            label,
+                            fontSize = if (muted) 13.sp else 15.sp,
+                            color = tint,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                        )
+                        if (chev) LineIcon("chev", TextSub, 16.dp)
+                    }
+                }
+                if (!menuMore) {
+                    menuRow("edit", "编辑") {
+                        menuProfile = null
+                        editName = p.name; editUrl = p.sourceUrl; editProfile = p
+                    }
+                    menuRow("resource", "扩展") {
+                        menuProfile = null
+                        onOpenResources(p.name, true)
+                    }
+                    menuRow("refresh", "同步", enabled = p.sourceUrl.isNotBlank()) {
+                        menuProfile = null
+                        busyName = p.name
+                        scope.launch {
+                            try {
+                                Api.request(
+                                    "POST",
+                                    "/api/profiles/" + Api.enc(p.name) + "/refresh",
+                                    JSONObject(), 60_000,
+                                )
+                                Toast.makeText(context, "订阅已更新", Toast.LENGTH_SHORT).show()
+                                load()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            } finally {
+                                busyName = null
+                            }
+                        }
+                    }
+                    menuRow("more", "更多", chev = true) { menuMore = true }
+                    menuRow("trash", "删除", danger = true) {
+                        menuProfile = null
+                        deleting = p
+                    }
+                } else {
+                    menuRow("back", "返回", muted = true) { menuMore = false }
+                    if (!p.active) {
+                        menuRow("power", "设为当前配置") {
+                            menuProfile = null; menuMore = false
+                            busyName = p.name
+                            scope.launch {
+                                try {
+                                    Api.request(
+                                        "POST",
+                                        "/api/profiles/" + Api.enc(p.name) + "/activate",
+                                        JSONObject(),
+                                    )
+                                    Toast.makeText(context, "已启用 ${p.name}", Toast.LENGTH_SHORT).show()
+                                    load()
+                                } catch (e: Exception) {
+                                    showErrorToast(context, e)
+                                } finally {
+                                    busyName = null
+                                }
+                            }
+                        }
+                    }
+                    menuRow("code", "编辑 YAML") {
+                        menuProfile = null; menuMore = false
+                        openEditYaml(p)
+                    }
+                    if (p.active) {
+                        menuRow("refresh", "刷新配额") {
+                            menuProfile = null; menuMore = false
+                            quotaBusy = true
+                            scope.launch {
+                                try {
+                                    Api.request("POST", "/api/quota/refresh", JSONObject(), 30_000)
+                                    Toast.makeText(context, "配额已刷新", Toast.LENGTH_SHORT).show()
+                                } catch (e: Exception) {
+                                    showErrorToast(context, e)
+                                } finally {
+                                    quotaBusy = false
+                                    load()
+                                }
+                            }
+                        }
+                        menuRow("edit", "手动设置配额") {
+                            menuProfile = null; menuMore = false
+                            val gb = 1024.0 * 1024.0 * 1024.0
+                            val qTotal = if (p.quotaTotal > 0) p.quotaTotal
+                                else quota?.optLong("total") ?: 0L
+                            val qUsed = if (p.quotaTotal > 0) p.quotaUsed
+                                else quota?.optLong("used") ?: 0L
+                            val qExpire = if (p.quotaTotal > 0) p.quotaExpire
+                                else quota?.optLong("expire") ?: 0L
+                            manualUsed = if (qTotal > 0) String.format(Locale.US, "%.2f", qUsed / gb) else ""
+                            manualTotal = if (qTotal > 0) String.format(Locale.US, "%.2f", qTotal / gb) else ""
+                            manualExpire = if (qExpire > 0) {
+                                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(qExpire * 1000))
+                            } else {
+                                ""
+                            }
+                            showQuotaManual = true
+                        }
+                    }
+                    menuRow("copy", "复制订阅链接", enabled = p.sourceUrl.isNotBlank()) {
+                        menuProfile = null; menuMore = false
+                        clipboard.setText(AnnotatedString(p.sourceUrl))
+                        Toast.makeText(context, "已复制订阅链接", Toast.LENGTH_SHORT).show()
+                    }
+                    menuRow("info", "配置详情") {
+                        menuProfile = null; menuMore = false
+                        infoProfile = p
+                    }
+                }
+            }
+        }
+    }
+
+    editProfile?.let { p ->
+        AlertDialog(
+            onDismissRequest = { if (busyName == null) editProfile = null },
+            title = { Text("编辑配置") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = editName, onValueChange = { editName = it },
+                        label = { Text("配置名称") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = editUrl, onValueChange = { editUrl = it },
+                        label = { Text("订阅链接（URL，留空表示手动配置）") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { editProfile = null; openEditYaml(p) }) {
+                        Text("编辑 YAML 内容", color = TealDark)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = busyName == null,
+                    onClick = {
+                        val name = editName.trim()
+                        val url = editUrl.trim()
+                        if (name.isEmpty()) {
+                            Toast.makeText(context, "配置名称不能为空", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        val payload = JSONObject()
+                        if (name != p.name) payload.put("name", name)
+                        if (url != p.sourceUrl) payload.put("source_url", url)
+                        if (payload.length() == 0) {
+                            editProfile = null
+                            return@TextButton
+                        }
+                        busyName = p.name
+                        scope.launch {
+                            try {
+                                val out = Api.request(
+                                    "PATCH", "/api/profiles/" + Api.enc(p.name), payload,
+                                )
+                                editProfile = null
+                                Toast.makeText(
+                                    context,
+                                    if (out.optBoolean("restarted")) "已保存并重启内核" else "已保存",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                load()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            } finally {
+                                busyName = null
+                            }
+                        }
+                    },
+                ) { Text(if (busyName == p.name) "保存中…" else "保存", color = TealDark) }
+            },
+            dismissButton = {
+                TextButton(enabled = busyName == null, onClick = { editProfile = null }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+
+    infoProfile?.let { p ->
+        AlertDialog(
+            onDismissRequest = { infoProfile = null },
+            title = { Text("配置详情") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((k, v) in listOf(
+                        "配置名称" to p.name,
+                        "状态" to if (p.active) "使用中" else "未启用",
+                        "大小" to fmtBytes(p.size),
+                        "更新时间" to p.updatedAt.ifBlank { "—" },
+                        "订阅链接" to p.sourceUrl.ifBlank { "手动配置" },
+                    )) {
+                        Row {
+                            Text(k, fontSize = 13.sp, color = TextSub, modifier = Modifier.width(72.dp))
+                            Text(v, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { infoProfile = null }) { Text("关闭", color = TealDark) }
+            },
+        )
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        // 页头同 Web 壳：标题 + 右上 覆写 / 配置节点诊断 / 导入订阅 圆按钮
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("订阅", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { configPicker() }) {
-                Text("⬆ 上传配置", color = TealDark, maxLines = 1)
+            @Composable
+            fun headRound(icon: String, desc: String, act: () -> Unit) {
+                Box(
+                    Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(SoftColor.copy(alpha = 0.55f))
+                        .clickable { act() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LineIcon(icon, TextMain, 18.dp)
+                }
+                Spacer(Modifier.width(8.dp))
             }
-            IconButton(onClick = { showImport = true }) {
-                Icon(Icons.Filled.Add, contentDescription = "导入订阅", tint = TealDark)
+            headRound("resource", "覆写") {
+                // 同 Web 壳：进当前配置的配置资源页（按配置作用域）
+                onOpenResources(profiles?.firstOrNull { it.active }?.name ?: "", false)
+            }
+            headRound("diag", "配置节点诊断") { openDiagnose() }
+            Box(
+                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(SoftColor.copy(alpha = 0.55f))
+                    .clickable { showImportChoices = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "导入订阅", tint = TextMain, modifier = Modifier.size(18.dp))
             }
         }
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(
                 enabled = !importing,
                 onClick = { importFromClipboard() },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
             ) {
                 Text(
                     if (importing) "导入中…" else "从剪贴板导入",
-                    color = TealDark, maxLines = 1,
+                    color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 )
             }
-            Text(
-                "自动识别订阅链接或 YAML 内容",
-                fontSize = 12.sp, color = TextSub, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = { configPicker() },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+            ) {
+                LineIcon("upload", TealDark, 15.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("上传配置", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
         }
-        Spacer(Modifier.height(6.dp))
+        // 自定义覆写生效提示 + 关闭覆写（同 Web 壳）
+        val ovLite = overrideLite?.optJSONObject("override")
+        if (ovLite != null && ovLite.optBoolean("enabled") &&
+            (ovLite.optBoolean("has_content") || ovLite.optString("content").isNotBlank())
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "自定义覆写「" + ovLite.optString("name") + "」生效中，当前配置原文被盖住",
+                    fontSize = 12.sp, color = TextSub, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                val res = Api.request(
+                                    "PUT", "/api/override",
+                                    JSONObject().put("override", JSONObject.NULL),
+                                )
+                                val warnings = res.optJSONArray("warnings")
+                                val warn = if (warnings != null && warnings.length() > 0) {
+                                    warnings.optString(0)
+                                } else ""
+                                Toast.makeText(
+                                    context,
+                                    "已关闭覆写，当前配置原文生效" +
+                                        if (warn.isNotBlank()) "（$warn）" else "",
+                                    if (warn.isNotBlank()) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                                ).show()
+                                load()
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            }
+                        }
+                    },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                ) { Text("关闭覆写", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+        // 自定义 Host 行（保存后订阅页能看到，同 Web 壳）
+        val hh = hostOverride
+        val hostVal = hh?.optString("host", "") ?: ""
+        if (hostVal.isNotBlank()) {
+            val hostOn = hh?.optBoolean("enabled") == true
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SoftColor)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "自定义 Host $hostVal", fontSize = 13.sp, color = TextMain,
+                    )
+                    Text(
+                        if (hostOn) {
+                            "已启用" + (if (hh?.optBoolean("sync_sni", true) != false) " · 同步 SNI" else "") +
+                                " · 已写入订阅原文"
+                        } else {
+                            "已保存，未启用"
+                        },
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                TextButton(
+                    onClick = onOpenHost,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                ) { Text("修改", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         when {
+            profiles == null && loadError != null -> WhiteCard {
+                Text("订阅加载失败", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Text(
+                    loadError ?: "", fontSize = 13.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                TextButton(
+                    enabled = !loadBusy,
+                    onClick = { scope.launch { load() } },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        if (loadBusy) "重试中…" else "重试",
+                        color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             profiles == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Teal)
             }
@@ -1085,11 +2030,39 @@ fun ProfilesPage(state: AppState) {
             }
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(profiles!!) { p ->
-                    WhiteCard {
+                    // 长按坐标：Initial 通道只记录落指位置不消费事件，
+                    // 不影响卡内按钮；卡片窗口坐标 + 卡内落点 = 手指坐标。
+                    var cardWindowPos by remember(p.name) { mutableStateOf(Offset.Zero) }
+                    var touchInCard by remember(p.name) { mutableStateOf(Offset.Zero) }
+                    @OptIn(ExperimentalFoundationApi::class)
+                    WhiteCard(
+                        modifier = Modifier
+                            .onGloballyPositioned { cardWindowPos = it.positionInWindow() }
+                            .pointerInput(p.name) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        event.changes.firstOrNull { it.pressed }?.let {
+                                            touchInCard = it.position
+                                        }
+                                    }
+                                }
+                            }
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    menuAnchor = IntOffset(
+                                        (cardWindowPos.x + touchInCard.x).toInt(),
+                                        (cardWindowPos.y + touchInCard.y).toInt(),
+                                    )
+                                    menuProfile = p; menuMore = false
+                                },
+                            )
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    p.name, fontWeight = FontWeight.SemiBold, color = TextMain,
+                                    p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 val sub = listOf(p.updatedAt, p.sourceUrl)
@@ -1100,6 +2073,24 @@ fun ProfilesPage(state: AppState) {
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+                            // 完整配置标签（同 Web 壳：覆写 kind=full 且来源是本条）
+                            val ovFull = overrideLite?.optJSONObject("override")
+                            if (ovFull != null && ovFull.optBoolean("enabled") &&
+                                (ovFull.optBoolean("has_content") ||
+                                    ovFull.optString("content").isNotBlank()) &&
+                                ovFull.optString("kind") == "full" &&
+                                ovFull.optString("source") == "profile:" + p.name
+                            ) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(SoftColor)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("完整配置", fontSize = 12.sp, color = TealDark)
+                                }
+                                Spacer(Modifier.width(6.dp))
                             }
                             if (p.active) {
                                 Box(
@@ -1138,7 +2129,8 @@ fun ProfilesPage(state: AppState) {
                                 Text(
                                     String.format(
                                         Locale.US, "已用 %.1f%%",
-                                        qUsed.toDouble() * 100.0 / qTotal.toDouble(),
+                                        (qUsed.toDouble() * 100.0 / qTotal.toDouble())
+                                            .coerceIn(0.0, 100.0),
                                     ),
                                     fontSize = 12.sp, color = TextSub,
                                 )
@@ -1181,33 +2173,45 @@ fun ProfilesPage(state: AppState) {
                                 fontSize = 12.sp, color = TextSub,
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // 一行搞定：启动 / 更新订阅 / 编辑 YAML / 删除（同 Web 壳）；
+                        // 刷新配额/手动设置在长按卡片「更多」里。
+                        Row(
+                            Modifier.padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             if (!p.active) {
-                                Button(
-                                    enabled = busyName == null,
-                                    onClick = {
-                                        busyName = p.name
-                                        scope.launch {
-                                            try {
-                                                Api.request(
-                                                    "POST",
-                                                    "/api/profiles/" + Api.enc(p.name) + "/activate",
-                                                    JSONObject(),
-                                                )
-                                                Toast.makeText(
-                                                    context, "已启用 ${p.name}", Toast.LENGTH_SHORT,
-                                                ).show()
-                                                load()
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            } finally {
-                                                busyName = null
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(50))
+                                        .background(if (busyName == null) Teal else Teal.copy(alpha = 0.5f))
+                                        .clickable(enabled = busyName == null) {
+                                            busyName = p.name
+                                            scope.launch {
+                                                try {
+                                                    Api.request(
+                                                        "POST",
+                                                        "/api/profiles/" + Api.enc(p.name) + "/activate",
+                                                        JSONObject(),
+                                                    )
+                                                    Toast.makeText(
+                                                        context, "已启用 ${p.name}", Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                    load()
+                                                } catch (e: Exception) {
+                                                    showErrorToast(context, e)
+                                                } finally {
+                                                    busyName = null
+                                                }
                                             }
                                         }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Teal),
-                                ) { Text(if (busyName == p.name) "处理中…" else "启动") }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        if (busyName == p.name) "处理中…" else "启动",
+                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                        color = Color.White, maxLines = 1,
+                                    )
+                                }
                             }
                             if (p.sourceUrl.isNotBlank()) {
                                 TextButton(
@@ -1232,66 +2236,336 @@ fun ProfilesPage(state: AppState) {
                                             }
                                         }
                                     },
-                                ) { Text("更新订阅", color = TealDark) }
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                ) { Text("更新订阅", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                             }
-                            if (p.active) {
-                                TextButton(
-                                    enabled = !quotaBusy,
-                                    onClick = {
-                                        quotaBusy = true
-                                        scope.launch {
-                                            try {
-                                                Api.request(
-                                                    "POST", "/api/quota/refresh",
-                                                    JSONObject(), 30_000,
-                                                )
-                                                Toast.makeText(
-                                                    context, "配额已刷新",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            } finally {
-                                                quotaBusy = false
-                                                load()
-                                            }
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        if (quotaBusy) "刷新中…" else "刷新配额",
-                                        color = TealDark,
-                                    )
-                                }
-                                TextButton(
-                                    enabled = !quotaBusy,
-                                    onClick = {
-                                        val gb = 1024.0 * 1024.0 * 1024.0
-                                        manualUsed = if (qTotal > 0)
-                                            String.format(Locale.US, "%.2f", qUsed / gb)
-                                        else ""
-                                        manualTotal = if (qTotal > 0)
-                                            String.format(Locale.US, "%.2f", qTotal / gb)
-                                        else ""
-                                        manualExpire = if (qExpire > 0)
-                                            SimpleDateFormat("yyyy-MM-dd", Locale.US)
-                                                .format(Date(qExpire * 1000))
-                                        else ""
-                                        showQuotaManual = true
-                                    },
-                                ) { Text("手动设置", color = TealDark) }
-                            }
-                        }
+                            TextButton(
+                                enabled = busyName == null,
+                                onClick = { openEditYaml(p) },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) { Text("编辑 YAML", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                             if (!p.active) {
                                 TextButton(
                                     enabled = busyName == null,
                                     onClick = { deleting = p },
-                                ) { Text("删除", color = Color(0xFFC62828)) }
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                ) { Text("删除", color = Color(0xFFC24141), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                             }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+
+// ---------------------------------------------------------------- 选项 / 常规
+
+@Composable
+private fun OptSwitchRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = enabled) { onChange(!checked) }
+            .padding(horizontal = 2.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                color = if (enabled) TextMain else TextSub,
+            )
+            if (desc.isNotBlank()) {
+                Text(desc, fontSize = 12.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        // 44x26 自绘开关（同 Web 壳 .switch），不用 Material 默认大开关
+        WebSwitch(checked = checked, enabled = enabled, onChange = onChange)
+    }
+}
+
+@Composable
+fun OptionsPage(state: AppState, onBack: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(SoftColor.copy(alpha = 0.55f))
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) { LineIcon("back", TextMain, 18.dp) }
+            Spacer(Modifier.width(10.dp))
+            Text("选项", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
+        }
+        WhiteCard(contentPadding = 14.dp) { OptionsBody(state) }
+    }
+}
+
+/** 选项内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。 */
+@Composable
+private fun OptionsBody(state: AppState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var ks by remember { mutableStateOf<JSONObject?>(null) }
+    var busyKey by remember { mutableStateOf<String?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        try {
+            ks = Api.request("GET", "/api/kernel-settings")
+        } catch (e: Exception) {
+            loadError = friendlyError(e)
+        }
+    }
+
+    fun toggle(key: String, next: Boolean) {
+        if (busyKey != null) return
+        busyKey = key
+        scope.launch {
+            try {
+                val res = Api.request(
+                    "PUT", "/api/kernel-settings", JSONObject().put(key, next),
+                )
+                ks = JSONObject((ks ?: JSONObject()).toString()).put(key, next)
+                Toast.makeText(
+                    context,
+                    if (res.optBoolean("restarted")) "已保存，内核重启中" else "已保存",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            } finally {
+                busyKey = null
+            }
+        }
+    }
+
+    Column {
+        when {
+                ks == null && loadError == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = Teal, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在读取设置…", color = TextSub)
+                }
+                ks == null -> Text(loadError ?: "读取失败", color = TextSub)
+                else -> {
+                    val data = ks!!
+                    OptSwitchRow(
+                        "跳过服务器证书验证", "全部节点不校验证书，订阅节点同步",
+                        data.optBoolean("opt_skip_cert_verify"), busyKey == null,
+                    ) { toggle("opt_skip_cert_verify", it) }
+                    HorizontalDivider(color = BorderColor)
+                    OptSwitchRow(
+                        "阻止 QUIC", "拒绝 UDP 443，强制走 TCP（规则模式生效）",
+                        data.optBoolean("opt_block_quic", true), busyKey == null,
+                    ) { toggle("opt_block_quic", it) }
+                    HorizontalDivider(color = BorderColor)
+                    OptSwitchRow(
+                        "HTTP/2", "全部节点 ALPN 优先 h2",
+                        data.optBoolean("opt_http2"), busyKey == null,
+                    ) { toggle("opt_http2", it) }
+                    HorizontalDivider(color = BorderColor)
+                    // 内核没有 MITM，死开关如实标注不支持（同 Web 壳）
+                    OptSwitchRow(
+                        "本机未信任时也解密", "内核不支持 MITM 解密，此项不可用",
+                        false, enabled = false,
+                    ) {}
+                }
+        }
+        Text(
+            "切换后保存并自动重启内核。", fontSize = 11.5.sp, color = TextSub,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+fun GeneralPage(state: AppState, onBack: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(SoftColor.copy(alpha = 0.55f))
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) { LineIcon("back", TextMain, 18.dp) }
+            Spacer(Modifier.width(10.dp))
+            Text("常规", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
+        }
+        GeneralBody(state)
+    }
+}
+
+/** 常规内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。 */
+@Composable
+private fun GeneralBody(state: AppState) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    var showOnDemand by remember { mutableStateOf(false) }
+    // tick 变化重读 SharedPreferences
+    val cfg = remember(tick) {
+        mapOf(
+            com.mihomobox.app.AppGeneralStore.KEY_BOOT to
+                com.mihomobox.app.AppGeneralStore.get(context, com.mihomobox.app.AppGeneralStore.KEY_BOOT),
+            com.mihomobox.app.AppGeneralStore.KEY_AUTO_RUN to
+                com.mihomobox.app.AppGeneralStore.get(context, com.mihomobox.app.AppGeneralStore.KEY_AUTO_RUN),
+            com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND to
+                com.mihomobox.app.AppGeneralStore.get(context, com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND),
+            com.mihomobox.app.AppGeneralStore.KEY_MINIMIZE to
+                com.mihomobox.app.AppGeneralStore.get(context, com.mihomobox.app.AppGeneralStore.KEY_MINIMIZE),
+            com.mihomobox.app.AppGeneralStore.KEY_HIDE_RECENTS to
+                com.mihomobox.app.AppGeneralStore.get(context, com.mihomobox.app.AppGeneralStore.KEY_HIDE_RECENTS),
+            com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP to
+                com.mihomobox.app.AppGeneralStore.get(context, com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP),
+        )
+    }
+    val whenKey = remember(tick) { com.mihomobox.app.AppGeneralStore.getOnDemandWhen(context) }
+    val whenLabel = when (whenKey) {
+        "mobile" -> "使用移动数据时"
+        "any" -> "任意网络"
+        else -> "连接 Wi-Fi 时"
+    }
+
+    fun set(key: String, value: Boolean) {
+        com.mihomobox.app.AppGeneralStore.set(context, key, value)
+        when (key) {
+            com.mihomobox.app.AppGeneralStore.KEY_HIDE_RECENTS ->
+                com.mihomobox.app.AppSettingsBridge.applyHideRecents(context, value)
+            com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND ->
+                com.mihomobox.app.OnDemandWatcher.refresh(context)
+            com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP -> {
+                try {
+                    if (mobilebox.Mobilebox.running()) {
+                        val intent = Intent(context, com.mihomobox.app.MihomoVpnService::class.java)
+                        intent.action = com.mihomobox.app.MihomoVpnService.ACTION_REFRESH_NOTIFICATION
+                        context.startService(intent)
+                    }
+                } catch (e: Exception) {
+                    // 通知刷新失败不阻塞保存
+                }
+            }
+        }
+        tick++
+        Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+    }
+
+    if (showOnDemand) {
+        AlertDialog(
+            onDismissRequest = { showOnDemand = false },
+            title = { Text("按需运行") },
+            text = {
+                Column {
+                    OptSwitchRow(
+                        "按需运行", "满足条件自动启动，条件消失自动停止",
+                        cfg[com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND] == true,
+                    ) { set(com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND, it) }
+                    for ((k, label) in listOf(
+                        "wifi" to "连接 Wi-Fi 时",
+                        "mobile" to "使用移动数据时",
+                        "any" to "任意网络",
+                    )) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    com.mihomobox.app.AppGeneralStore.setOnDemandWhen(context, k)
+                                    com.mihomobox.app.OnDemandWatcher.refresh(context)
+                                    tick++
+                                    showOnDemand = false
+                                    Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 2.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
+                            if (whenKey == k) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp)).background(SoftColor)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) { Text("当前", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TealDark) }
+                            } else {
+                                LineIcon("chev", TextSub, 16.dp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOnDemand = false }) { Text("关闭", color = TealDark) }
+            },
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "启动与后台", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+        WhiteCard(contentPadding = 14.dp) {
+            OptSwitchRow(
+                "自启动", "开机后自动启动代理（需已授予 VPN 权限）",
+                cfg[com.mihomobox.app.AppGeneralStore.KEY_BOOT] == true,
+            ) { set(com.mihomobox.app.AppGeneralStore.KEY_BOOT, it) }
+            HorizontalDivider(color = BorderColor)
+            OptSwitchRow(
+                "自动运行", "打开应用时启动代理",
+                cfg[com.mihomobox.app.AppGeneralStore.KEY_AUTO_RUN] == true,
+            ) { set(com.mihomobox.app.AppGeneralStore.KEY_AUTO_RUN, it) }
+            HorizontalDivider(color = BorderColor)
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { showOnDemand = true }
+                    .padding(horizontal = 2.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("按需运行", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Text(
+                        if (cfg[com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND] == true) {
+                            whenLabel + "自动启动，条件消失自动停止"
+                        } else {
+                            "关闭"
+                        },
+                        fontSize = 12.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                LineIcon("chev", TextSub, 16.dp)
+            }
+            HorizontalDivider(color = BorderColor)
+            OptSwitchRow(
+                "退出时最小化", "返回键退到后台；关闭则关闭界面（代理照常运行）",
+                cfg[com.mihomobox.app.AppGeneralStore.KEY_MINIMIZE] == true,
+            ) { set(com.mihomobox.app.AppGeneralStore.KEY_MINIMIZE, it) }
+            HorizontalDivider(color = BorderColor)
+            OptSwitchRow(
+                "从最近任务中隐藏", "",
+                cfg[com.mihomobox.app.AppGeneralStore.KEY_HIDE_RECENTS] == true,
+            ) { set(com.mihomobox.app.AppGeneralStore.KEY_HIDE_RECENTS, it) }
+            HorizontalDivider(color = BorderColor)
+            OptSwitchRow(
+                "通知栏显示停止按钮", "",
+                cfg[com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP] == true,
+            ) { set(com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP, it) }
+        }
+        Text(
+            "自动运行会在打开应用时启动代理；按需运行只停它自己启动的那一次，手动启动的不受影响。",
+            fontSize = 11.5.sp, color = TextSub,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
     }
 }
 
@@ -1319,7 +2593,8 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     // TUN 栈（设置-通用）：mips / gvisor，null=未拉到先不亮
     var tunStackType by remember { mutableStateOf<String?>(null) }
     var tunStackBusy by remember { mutableStateOf(false) }
-    var tunStackOpen by remember { mutableStateOf(false) } // TUN 栈折叠，默认收起
+    // 手风琴单开（同 Web 壳 toolsTab）：点行展开、再点收起、开新行关旧行。
+    var openSection by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadCores() {
         try {
@@ -1510,236 +2785,299 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
         )
     }
 
+    // 手风琴行/展开区（同 Web 壳 bb-tool-row / bb-tool-body）：
+    // 网络/常规两组都在组卡内展开，不再跳子页；运行参数/DNS/嗅探拆成
+    // 三行各自展开。展开区内嵌现有子页组件（KernelSettingsPage 等在
+    // 其他文件、带自己的页头与滚动），故给固定高度窗格内滚；选项/常规
+    // 本体在本文件，已抽成无页头 Body 直接内嵌展开。
+    @Composable
+    fun accRow(id: String, icon: String, title: String, desc: String, value: String? = null) {
+        val open = openSection == id
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { openSection = if (open) null else id }
+                .padding(horizontal = 8.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
+                    .background(SoftColor.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) { LineIcon(icon, TextSub, 18.dp) }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Text(
+                    desc, fontSize = 11.5.sp, color = TextSub,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (value != null) {
+                Text(value, fontSize = 13.sp, color = TextSub)
+                Spacer(Modifier.width(6.dp))
+            }
+            LineIcon(if (open) "chevDown" else "chev", TextSub, 16.dp)
+        }
+    }
+
+    @Composable
+    fun accBody(id: String, content: @Composable () -> Unit) {
+        AnimatedVisibility(
+            visible = openSection == id,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 14.dp)) {
+                content()
+            }
+        }
+    }
+
+    @Composable
+    fun accDivider() {
+        HorizontalDivider(color = BorderColor, modifier = Modifier.padding(start = 54.dp))
+    }
+
+    // 内嵌现有子页：固定高度窗格（子页自带滚动），返回键=收起本行。
+    @Composable
+    fun embeddedSubPage(content: @Composable () -> Unit) {
+        Box(
+            Modifier.fillMaxWidth().height(560.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
+        ) { content() }
+    }
+
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-        }
-        item {
-            Text("内核管理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-        }
-        item {
-            WhiteCard {
-                when {
-                    cores == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(color = Teal, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("正在读取…", color = TextSub)
-                    }
-                    cores!!.isEmpty() -> Text("没有可用内核", color = TextSub)
-                    else -> Column {
-                        cores!!.forEach { c ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (c.id == currentCore) SoftColor
-                                        else Color.Transparent
-                                    )
-                                    .clickable(enabled = c.id != currentCore) {
-                                        scope.launch {
-                                            try {
-                                                val res = Api.request(
-                                                    "PUT", "/api/cores/current",
-                                                    JSONObject().put("id", c.id),
-                                                )
-                                                currentCore = c.id
-                                                Toast.makeText(
-                                                    context,
-                                                    if (res.optBoolean("restarting")) {
-                                                        "已切换内核，正在重启…"
-                                                    } else {
-                                                        "已切换内核"
-                                                    },
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                                loadCores()
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(c.name, color = TextMain, fontWeight = FontWeight.SemiBold)
-                                    val meta = listOf(
-                                        c.version.ifBlank { "版本未知" },
-                                        c.arch,
-                                        if (c.size > 0) fmtBytes(c.size) else "",
-                                        if (c.preset) "预置" else "",
-                                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                                    Text(meta, fontSize = 12.sp, color = TextSub)
-                                }
-                                if (c.id == currentCore) {
-                                    Icon(
-                                        Icons.Filled.Check,
-                                        contentDescription = "当前内核",
-                                        tint = Teal,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                if (!c.preset) {
-                                    IconButton(
-                                        enabled = !coreDeleteBusy,
-                                        onClick = { deletingCore = c },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Delete,
-                                            contentDescription = "删除内核 ${c.name}",
-                                            tint = Color(0xFFC62828),
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                // 导入入口常显：旧版只在列表非空时显示，列表读取失败/为空
-                // 时整个入口消失，看着像导入功能没了。
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    enabled = !importingCore,
-                    onClick = {
-                        try {
-                            corePicker.launch(arrayOf("*/*"))
-                        } catch (e: Exception) {
-                            showErrorToast(context, e)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Teal),
-                ) {
-                    Text(if (importingCore) "导入中…" else "导入内核文件")
-                }
-                Text(
-                    "支持裸内核、.gz、.tar.gz、.zip（arm64）",
-                    fontSize = 12.sp,
-                    color = TextSub,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(SoftColor.copy(alpha = 0.55f))
+                        .clickable { onOpen("主题") },
+                    contentAlignment = Alignment.Center,
+                ) { LineIcon("moon", TextMain, 18.dp) }
             }
         }
         item {
-            Text("通用", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+            Text(
+                "网络", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
         }
         item {
-            WhiteCard {
-                // 运行参数/DNS/嗅探均走原生页面；主题/关于放 TUN 栈下面
-                listOf(
-                    "运行参数" to "端口、局域网、IPv6、日志与 TUN 栈",
-                    "DNS 设置" to "Fake-IP、上游 DNS、域名策略",
-                    "域名嗅探" to "从连接中嗅探 TLS / HTTP / QUIC 域名",
-                    "分应用代理" to "选应用走 / 不走代理",
-                ).forEach { (title, desc) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpen(title) }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(title, color = TextMain)
-                            Text(desc, fontSize = 12.sp, color = TextSub)
-                        }
-                        Text("›", color = TextSub)
+            WhiteCard(contentPadding = 6.dp) {
+                accRow("params", "tune", "运行参数", "端口、局域网、IPv6、日志与 TUN 栈")
+                accBody("params") {
+                    embeddedSubPage {
+                        KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "params")
                     }
                 }
-                HorizontalDivider(color = SoftColor, modifier = Modifier.padding(vertical = 6.dp))
-                // TUN 栈折叠行：点行展开/收起，收起时右侧显示当前栈
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { tunStackOpen = !tunStackOpen }
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("TUN 栈", color = TextMain)
-                        Text("接管方式为 TUN 时生效，切换后重启内核", fontSize = 12.sp, color = TextSub)
+                accDivider()
+                accRow("dns", "globe", "DNS 设置", "Fake-IP、上游 DNS、域名策略")
+                accBody("dns") {
+                    embeddedSubPage {
+                        KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "dns")
                     }
-                    Text(tunStackType ?: "--", fontSize = 13.sp, color = TextSub)
-                    Text(
-                        if (tunStackOpen) "▾" else "›",
-                        color = TextSub,
-                        modifier = Modifier.padding(start = 6.dp),
-                    )
                 }
-                if (tunStackOpen) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        listOf("mips", "gvisor").forEach { opt ->
-                            val selected = tunStackType == opt
-                            Box(
-                                Modifier
-                                    .padding(start = 8.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (selected) Teal else SoftColor)
-                                    .clickable(enabled = !tunStackBusy && !selected) {
-                                        tunStackBusy = true
-                                        scope.launch {
-                                            try {
-                                                val res = Api.request(
-                                                    "PUT", "/api/tun-stack",
-                                                    JSONObject().put("tun_stack", opt),
+                accDivider()
+                accRow("sniffer", "filter", "域名嗅探", "从连接中嗅探 TLS / HTTP / QUIC 域名")
+                accBody("sniffer") {
+                    embeddedSubPage {
+                        KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "sniffer")
+                    }
+                }
+                accDivider()
+                accRow("perapp", "providers", "分应用代理", "全部 / 仅选中走 / 选中不走，重启后生效")
+                accBody("perapp") {
+                    embeddedSubPage { PerAppProxyPage(state) { openSection = null } }
+                }
+                accDivider()
+                accRow("options", "config", "选项", "跳过证书验证、阻止 QUIC、HTTP/2")
+                accBody("options") {
+                    Box(Modifier.padding(horizontal = 6.dp)) { OptionsBody(state) }
+                }
+                accDivider()
+                accRow("cores", "chip", "内核管理", "Dance RS / 导入 / 切换内核")
+                accBody("cores") {
+                    Column(Modifier.padding(horizontal = 6.dp)) {
+                        when {
+                            cores == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(color = Teal, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("正在读取…", color = TextSub)
+                            }
+                            cores!!.isEmpty() -> Text("没有可用内核", color = TextSub)
+                            else -> Column {
+                                cores!!.forEach { c ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (c.id == currentCore) SoftColor
+                                                else Color.Transparent
+                                            )
+                                            .clickable(enabled = c.id != currentCore) {
+                                                scope.launch {
+                                                    try {
+                                                        val res = Api.request(
+                                                            "PUT", "/api/cores/current",
+                                                            JSONObject().put("id", c.id),
+                                                        )
+                                                        currentCore = c.id
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (res.optBoolean("restarting")) {
+                                                                "已切换内核，正在重启…"
+                                                            } else {
+                                                                "已切换内核"
+                                                            },
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                        loadCores()
+                                                    } catch (e: Exception) {
+                                                        showErrorToast(context, e)
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(c.name, color = TextMain, fontWeight = FontWeight.SemiBold)
+                                            val meta = listOf(
+                                                c.version.ifBlank { "版本未知" },
+                                                c.arch,
+                                                if (c.size > 0) fmtBytes(c.size) else "",
+                                                if (c.preset) "预置" else "",
+                                            ).filter { it.isNotBlank() }.joinToString(" · ")
+                                            Text(meta, fontSize = 12.sp, color = TextSub)
+                                        }
+                                        if (c.id == currentCore) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "当前内核",
+                                                tint = Teal,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        if (!c.preset) {
+                                            IconButton(
+                                                enabled = !coreDeleteBusy,
+                                                onClick = { deletingCore = c },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = "删除内核 ${c.name}",
+                                                    tint = Color(0xFFC62828),
+                                                    modifier = Modifier.size(18.dp),
                                                 )
-                                                tunStackType =
-                                                    res.optString("tun_stack", opt).ifBlank { opt }
-                                                Toast.makeText(
-                                                    context,
-                                                    if (res.optBoolean("restarted")) {
-                                                        "TUN 栈已切换为 $opt，内核重启中"
-                                                    } else {
-                                                        "TUN 栈已切换为 $opt"
-                                                    },
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            } finally {
-                                                tunStackBusy = false
                                             }
                                         }
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    opt,
-                                    fontSize = 13.sp,
-                                    color = if (selected) Color.White else TextMain,
-                                )
+                                }
+                            }
+                        }
+                        // 导入入口常显：旧版只在列表非空时显示，列表读取失败/为空
+                        // 时整个入口消失，看着像导入功能没了。
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            enabled = !importingCore,
+                            onClick = {
+                                try {
+                                    corePicker.launch(arrayOf("*/*"))
+                                } catch (e: Exception) {
+                                    showErrorToast(context, e)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Teal),
+                        ) {
+                            Text(if (importingCore) "导入中…" else "导入内核文件")
+                        }
+                        Text(
+                            "支持裸内核、.gz、.tar.gz、.zip（arm64）",
+                            fontSize = 12.sp,
+                            color = TextSub,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            Text(
+                "常规", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        item {
+            WhiteCard(contentPadding = 6.dp) {
+                accRow("general", "gear", "常规", "自启动、自动运行、按需运行与后台")
+                accBody("general") {
+                    Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(state) }
+                }
+                accDivider()
+                accRow(
+                    "tunstack", "tune", "TUN 栈",
+                    "mips / gvisor，接管方式为 TUN 时生效",
+                    value = tunStackType ?: "--",
+                )
+                accBody("tunstack") {
+                    Column(Modifier.padding(horizontal = 6.dp)) {
+                        Text(
+                            "接管方式为 TUN 时生效，切换后会自动重启内核。",
+                            fontSize = 12.sp, color = TextSub,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        WebSegmented(
+                            options = listOf("mips" to "mips", "gvisor" to "gvisor"),
+                            selected = tunStackType ?: "",
+                            enabled = !tunStackBusy,
+                        ) { opt ->
+                            tunStackBusy = true
+                            scope.launch {
+                                try {
+                                    val res = Api.request(
+                                        "PUT", "/api/tun-stack",
+                                        JSONObject().put("tun_stack", opt),
+                                    )
+                                    tunStackType =
+                                        res.optString("tun_stack", opt).ifBlank { opt }
+                                    Toast.makeText(
+                                        context,
+                                        if (res.optBoolean("restarted")) {
+                                            "TUN 栈已切换为 $opt，内核重启中"
+                                        } else {
+                                            "TUN 栈已切换为 $opt"
+                                        },
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } catch (e: Exception) {
+                                    showErrorToast(context, e)
+                                } finally {
+                                    tunStackBusy = false
+                                }
                             }
                         }
                     }
                 }
-                HorizontalDivider(color = SoftColor, modifier = Modifier.padding(vertical = 6.dp))
-                // 主题/关于放通用卡最下面（TUN 栈之下，与 web 壳顺序一致）
-                listOf(
-                    "主题" to "背景图、透明度、深浅色",
-                    "关于" to "版本与免责声明",
-                ).forEach { (title, desc) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpen(title) }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(title, color = TextMain)
-                            Text(desc, fontSize = 12.sp, color = TextSub)
-                        }
-                        Text("›", color = TextSub)
-                    }
+                accDivider()
+                accRow("theme", "moon", "主题", "背景图、透明度、深浅色")
+                accBody("theme") {
+                    embeddedSubPage { ThemePage(state) { openSection = null } }
+                }
+                accDivider()
+                accRow("about", "info", "关于", "版本与免责声明")
+                accBody("about") {
+                    embeddedSubPage { AboutPage(state) { openSection = null } }
                 }
             }
         }
@@ -1749,14 +3087,14 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
 
 private fun fmtBytes(n: Long): String {
     if (n <= 0) return "0 B"
-    val units = arrayOf("B", "KB", "MB", "GB")
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
     var v = n.toDouble()
     var i = 0
     while (v >= 1024 && i < units.lastIndex) {
         v /= 1024
         i++
     }
-    return if (i == 0) "$n B" else String.format("%.1f %s", v, units[i])
+    return if (i == 0) "$n B" else String.format(java.util.Locale.US, "%.2f %s", v, units[i])
 }
 
 private fun queryFileSize(context: android.content.Context, uri: Uri): Long {

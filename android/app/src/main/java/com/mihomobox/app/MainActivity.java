@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
     private int healthSeq = 0;
     private int loadSeq = 0;
     private int frozenStreak = 0;
+    private int probeTimeoutStreak = 0;
     private boolean destroyed = false;
 
     @Override
@@ -119,7 +120,7 @@ public class MainActivity extends Activity {
                 // 加载完成不等于画出来了：JS 崩了 DOM 是空的也会走这里。
                 // 延迟探一次，空页自动重载（次数与主框架失败共用上限防死循环）。
                 mainHandler.postDelayed(() -> {
-                    if (!destroyed && webView == v) checkPageAlive();
+                    if (!destroyed && webView == v) checkPageAlive(true);
                 }, 2_500);
             }
 
@@ -232,7 +233,9 @@ public class MainActivity extends Activity {
     // 长时间后台后回前台自检：探 JS 是否还活着、DOM 是否还在。
     // 探针无响应（渲染进程冻结/已死）就重建，DOM 空了就重载，
     // 都正常则强制重绘一帧（部分机型回前台合成层不刷新会白屏但 DOM 还在）。
-    private void checkPageAlive() {
+    private void checkPageAlive() { checkPageAlive(false); }
+
+    private void checkPageAlive(boolean blankOnly) {
         if (destroyed || webView == null || !MihomoBoxApp.initOk) return;
         final int seq = ++healthSeq;
         final boolean[] answered = {false};
@@ -242,11 +245,14 @@ public class MainActivity extends Activity {
                 "(function(){try{var v=document.getElementById('view');"
                 + "var t=document.getElementById('tabbar');"
                 + "return JSON.stringify({v:v?v.innerHTML.length:0,t:t?t.innerHTML.length:0,"
+                + "b:document.body?document.body.innerText.trim().length:0,"
+                + "vh:v?v.offsetHeight:0,iw:window.innerWidth,ih:window.innerHeight,"
                 + "r:document.readyState,h:window.__mbHeartbeat?Date.now()-window.__mbHeartbeat:-1});"
                 + "}catch(e){return 'err';}})()",
                 value -> {
                     if (seq != healthSeq || destroyed || webView != view) return;
                     answered[0] = true;
+                    probeTimeoutStreak = 0;
                     String flat = value == null ? "" : value.replace("\\", "");
                     if (flat.contains("\"r\":\"loading\"") || flat.contains("\"r\":\"interactive\"")) {
                         // 还在加载就别判白屏重载，1.5 秒后再探一次
@@ -256,7 +262,9 @@ public class MainActivity extends Activity {
                         return;
                     }
                     boolean blank = value == null || "null".equals(value) || "\"err\"".equals(value)
-                            || (flat.contains("\"v\":0") && flat.contains("\"t\":0"));
+                            || flat.contains("\"v\":0") || flat.contains("\"t\":0")
+                            || flat.contains("\"b\":0") || flat.contains("\"vh\":0")
+                            || flat.contains("\"iw\":0") || flat.contains("\"ih\":0");
                     // 心跳停了说明页面定时器被冻住（evaluate 还能回），重载恢复
                     boolean frozen = false;
                     try {
@@ -265,7 +273,7 @@ public class MainActivity extends Activity {
                             int hj = hi + 4;
                             while (hj < flat.length() && "-0123456789".indexOf(flat.charAt(hj)) >= 0) hj++;
                             long age = Long.parseLong(flat.substring(hi + 4, hj));
-                            frozen = age > 5_000;
+                            frozen = !blankOnly && age > 5_000;
                         }
                     } catch (Throwable ignored) {
                     }
@@ -283,6 +291,13 @@ public class MainActivity extends Activity {
                             Log.w(MihomoBoxApp.TAG, "page blank/frozen, reloading "
                                     + loadRetryCount + ": " + value);
                             loadHome(view);
+                        } else {
+                            // 重试耗尽不能就此白屏到杀进程：换新 WebView，
+                            // 预算清零，下次回前台还有完整恢复机会。
+                            Log.w(MihomoBoxApp.TAG, "page blank/frozen, rebuilding: " + value);
+                            loadRetryCount = 0;
+                            frozenStreak = 0;
+                            rebuildWebView();
                         }
                     } else {
                         frozenStreak = 0;
@@ -297,10 +312,17 @@ public class MainActivity extends Activity {
         }
         mainHandler.postDelayed(() -> {
             if (seq == healthSeq && !answered[0] && !destroyed && webView == view) {
-                Log.w(MihomoBoxApp.TAG, "page probe timeout, rebuilding");
-                rebuildWebView();
+                if (probeTimeoutStreak == 0) {
+                    // JS 正忙时回调也会迟到，先复探一次防误杀健康页面
+                    probeTimeoutStreak = 1;
+                    checkPageAlive(blankOnly);
+                } else {
+                    probeTimeoutStreak = 0;
+                    Log.w(MihomoBoxApp.TAG, "page probe timeout, rebuilding");
+                    rebuildWebView();
+                }
             }
-        }, 2_500);
+        }, 3_000);
     }
 
     private void forceRepaint(WebView view) {
@@ -309,8 +331,11 @@ public class MainActivity extends Activity {
             view.requestLayout();
             view.invalidate();
             view.postInvalidateOnAnimation();
+            view.scrollBy(0, 1);
+            view.scrollBy(0, -1);
             view.evaluateJavascript(
-                "window.dispatchEvent(new Event('resize'))", null);
+                "window.dispatchEvent(new Event('resize'));"
+                + "window.dispatchEvent(new Event('mb-resume'))", null);
         } catch (Throwable ignored) {
         }
     }
@@ -397,11 +422,9 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         pausedAtMs = System.currentTimeMillis();
-        // 只暂停本 WebView。pauseTimers() 是全局的，一旦恢复路径没走全
-        // 所有页面定时器就一直冻着，看起来就是白屏/点不动，不要用。
-        if (webView != null) {
-            try { webView.onPause(); } catch (Throwable ignored) { }
-        }
+        // 不调 webView.onPause()：它会冻 JS 定时器并丢弃渲染图块，
+        // 回前台合成层不刷新就是白屏/点不动。页面轮询已按
+        // document.hidden 自行停，地球 rAF 后台自动停，不费电。
     }
 
     @Override
@@ -420,9 +443,15 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
-        if (pausedAtMs > 0 && System.currentTimeMillis() - pausedAtMs > LONG_BACKGROUND_MS) {
-            // 等渲染进程恢复一拍再探，太早探会误判
+        long awayMs = pausedAtMs > 0 ? System.currentTimeMillis() - pausedAtMs : 0;
+        if (awayMs > LONG_BACKGROUND_MS) {
+            // 每次回前台都是新一轮恢复：重试预算清零，不跨次累积耗尽
+            loadRetryCount = 0;
+            frozenStreak = 0;
+            if (webView != null) forceRepaint(webView);
+            // 等渲染进程恢复一拍再探，太早探会误判；再补探一次兜底
             mainHandler.postDelayed(this::checkPageAlive, 700);
+            mainHandler.postDelayed(this::checkPageAlive, 2_500);
         }
         pausedAtMs = 0;
     }
@@ -438,7 +467,9 @@ public class MainActivity extends Activity {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        // UI_HIDDEN 每次退后台都触发，全量 GC+归还页会让回前台卡顿/白屏，
+        // 只在真内存压力（MODERATE 及以上）才释放。
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             releaseCoreMemory();
         }
     }

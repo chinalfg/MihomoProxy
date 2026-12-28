@@ -60,9 +60,10 @@ internal fun overrideActive(ov: JSONObject?): Boolean =
     ov != null && ov.optBoolean("enabled") && ov.optString("content").isNotBlank()
 
 /**
- * 上传文件配置（yaml/js）：选本地文件 → 按扩展名/内容判类型 →
- * PUT /api/override 启用。仅订阅页右上角使用。
- * 返回启动选文件器的 lambda；成功回调带最新 GET /api/override 数据。
+ * 上传配置（同 Web 壳 importProfileFromFile）：选本地文件 → 生成一条订阅
+ * （POST /api/profiles/import），不再直接启用为全局覆写盖住当前配置。
+ * 文件内容是单条 http(s) 链接时按链接导入，其余按 YAML/订阅内容导入。
+ * 返回启动选文件器的 lambda；成功回调后订阅页刷新列表。
  */
 @Composable
 fun rememberConfigFilePicker(onUploaded: (JSONObject?) -> Unit): () -> Unit {
@@ -84,17 +85,19 @@ fun rememberConfigFilePicker(onUploaded: (JSONObject?) -> Unit): () -> Unit {
                     if (bytes.size > 2 * 1024 * 1024) throw Exception("文件太大（上限 2MB）")
                     name to bytes.toString(Charsets.UTF_8)
                 }
-                if (text.isBlank()) throw Exception("文件是空的")
-                val lower = fileName.lowercase()
-                val kind = if (lower.endsWith(".js") || text.contains("function main")) "js" else "yaml"
-                val display = fileName.substringBeforeLast('.').ifBlank { "上传配置" }
-                val payload = JSONObject()
-                    .put("name", display).put("enabled", true)
-                    .put("kind", kind).put("content", text)
-                Api.request("PUT", "/api/override", JSONObject().put("override", payload))
-                val fresh = try { Api.request("GET", "/api/override") } catch (e: Exception) { null }
-                Toast.makeText(context, "已上传并启用「$display」", Toast.LENGTH_SHORT).show()
-                onUploaded(fresh)
+                if (text.isBlank()) throw Exception("文件内容为空")
+                val display = fileName.substringBeforeLast('.').trim()
+                val trimmed = text.trim()
+                val isUrl = Regex("^https?://\\S+$").matches(trimmed)
+                val payload = JSONObject().put("name", display.ifBlank { "上传配置" })
+                if (isUrl) payload.put("url", trimmed) else payload.put("content", text)
+                Api.request("POST", "/api/profiles/import", payload, 60_000)
+                Toast.makeText(
+                    context,
+                    "已从文件导入「${display.ifBlank { "配置" }}」",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                onUploaded(null)
             } catch (e: Exception) {
                 showErrorToast(context, e)
             }
@@ -172,10 +175,18 @@ fun OverrideDialog(
     suspend fun submit(override: JSONObject?, toastText: String) {
         val body = JSONObject()
         if (override == null) body.put("override", JSONObject.NULL) else body.put("override", override)
-        Api.request("PUT", "/api/override", body)
+        val res = Api.request("PUT", "/api/override", body)
         val fresh = try { Api.request("GET", "/api/override") } catch (e: Exception) { null }
         onChanged(fresh)
-        Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+        val warnings = res.optJSONArray("warnings")
+        val warn = if (warnings != null && warnings.length() > 0) {
+            warnings.optString(0)
+        } else ""
+        Toast.makeText(
+            context,
+            if (warn.isNotBlank()) "$toastText（$warn）" else toastText,
+            if (warn.isNotBlank()) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+        ).show()
     }
 
     @Composable

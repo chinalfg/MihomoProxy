@@ -83,9 +83,10 @@ import kotlin.math.roundToInt
 
 // ================================================================ 主题状态
 //
-// 旧版主题全部存在前端 localStorage（mihomo-theme-mode / mihomo-accent /
-// mihomo-pure-black / mihomo-text-scale / mihomo-bg / mihomo-bg-opacity），
-// 原生版对应存 SharedPreferences（键名尽量与旧版一致，背景图改存本地文件）。
+// 主题两壳共享存后端 /api/ui-prefs（theme_mode / accent / pure_black /
+// text_scale / bg_opacity / delay_timeout），后端为准；本地 SharedPreferences
+// 只作缓存（键名与 Web localStorage 一致），启动/进页时 syncFromBackend 拉取，
+// 修改时写本地缓存并 PUT 后端。背景图本体不共享（Web 存 dataURL、原生存文件）。
 //
 // 全局接线点（主代理在 NativeActivity 里接）：
 //   1. onCreate 里 setContent 之前调 ThemeStore.init(this)；
@@ -148,30 +149,129 @@ object ThemeStore {
         prefs?.edit()?.apply(block)?.apply()
     }
 
+    // ---- 两壳共享存储（/api/ui-prefs）：后端为准，本地仅缓存 ----
+    private var lastUiPrefsSyncMs = 0L
+    private var bgOpacityPushJob: kotlinx.coroutines.Job? = null
+
+    private fun pushUiPrefs(patch: JSONObject) {
+        AppScope.launch {
+            try {
+                Api.request("PUT", "/api/ui-prefs", patch)
+            } catch (e: Exception) {
+                // 写后端失败保留本地缓存，下次 sync 时后端已有值仍为准
+            }
+        }
+    }
+
+    /**
+     * 从后端拉共享偏好覆盖本地缓存；后端缺的键用本地值种子写入
+     * （首次迁移：哪边先启动哪边的现有设置成为共享值）。
+     * 5 秒内不重复拉（rememberThemePalette 每页都会触发），force 跳过节流。
+     */
+    suspend fun syncFromBackend(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        synchronized(this) {
+            if (!force && now - lastUiPrefsSyncMs < 5_000) return
+            lastUiPrefsSyncMs = now
+        }
+        try {
+            val remote = Api.request("GET", "/api/ui-prefs")
+            val seed = JSONObject()
+            var next = _state.value
+            val mode = remote.optString("theme_mode", "")
+            if (mode in listOf("auto", "light", "dark")) {
+                next = next.copy(mode = mode)
+            } else {
+                seed.put("theme_mode", next.mode)
+            }
+            val accent = remote.optString("accent", "")
+            if (Regex("^#[0-9a-fA-F]{6}$").matches(accent)) {
+                next = next.copy(accentHex = accent)
+            } else {
+                seed.put("accent", next.accentHex)
+            }
+            if (remote.opt("pure_black") is Boolean) {
+                next = next.copy(pureBlack = remote.optBoolean("pure_black"))
+            } else {
+                seed.put("pure_black", next.pureBlack)
+            }
+            val scale = remote.optString("text_scale", "")
+            if (scale in listOf("sm", "md", "lg")) {
+                next = next.copy(textScale = scale)
+            } else {
+                seed.put("text_scale", next.textScale)
+            }
+            if (bgOpacityPushJob?.isActive == true) {
+                // 本地滑杆防抖写后端在途，不用旧后端值打回
+            } else if (remote.opt("bg_opacity") is Number) {
+                next = next.copy(
+                    bgOpacity = remote.optDouble("bg_opacity").roundToInt().coerceIn(20, 100)
+                )
+            } else {
+                seed.put("bg_opacity", next.bgOpacity)
+            }
+            if (remote.opt("delay_timeout") is Number) {
+                val ms = remote.optDouble("delay_timeout").roundToInt().coerceIn(1000, 15000)
+                persist { putInt("mihomo-delay-timeout", ms) }
+            } else {
+                seed.put("delay_timeout", delayTimeoutMs())
+            }
+            _state.value = next
+            persist {
+                putString("mihomo-theme-mode", next.mode)
+                putString("mihomo-accent", next.accentHex)
+                putBoolean("mihomo-pure-black", next.pureBlack)
+                putString("mihomo-text-scale", next.textScale)
+                putInt("mihomo-bg-opacity", next.bgOpacity)
+            }
+            if (seed.length() > 0) {
+                Api.request("PUT", "/api/ui-prefs", seed)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 后端不可达时用本地缓存，不打扰页面
+        }
+    }
+
     fun setMode(mode: String) {
         _state.update { it.copy(mode = mode) }
         persist { putString("mihomo-theme-mode", mode) }
+        pushUiPrefs(JSONObject().put("theme_mode", mode))
     }
 
     fun setAccent(hex: String) {
         _state.update { it.copy(accentHex = hex) }
         persist { putString("mihomo-accent", hex) }
+        pushUiPrefs(JSONObject().put("accent", hex))
     }
 
     fun setPureBlack(on: Boolean) {
         _state.update { it.copy(pureBlack = on) }
         persist { putBoolean("mihomo-pure-black", on) }
+        pushUiPrefs(JSONObject().put("pure_black", on))
     }
 
     fun setTextScale(scale: String) {
         _state.update { it.copy(textScale = scale) }
         persist { putString("mihomo-text-scale", scale) }
+        pushUiPrefs(JSONObject().put("text_scale", scale))
     }
 
     fun setBgOpacity(opacity: Int) {
         val v = opacity.coerceIn(20, 100)
         _state.update { it.copy(bgOpacity = v) }
         persist { putInt("mihomo-bg-opacity", v) }
+        // 滑杆连续触发，防抖 400ms 再写后端，避免请求洪水
+        bgOpacityPushJob?.cancel()
+        bgOpacityPushJob = AppScope.launch {
+            delay(400)
+            try {
+                Api.request("PUT", "/api/ui-prefs", JSONObject().put("bg_opacity", v))
+            } catch (e: Exception) {
+                // 同 pushUiPrefs：失败保留本地缓存
+            }
+        }
     }
 
     fun setBgPath(path: String?) {
@@ -181,11 +281,12 @@ object ThemeStore {
         }
     }
 
-    /** 延迟测试超时（旧版 localStorage mihomo-delay-timeout，默认 5000ms）。 */
+    /** 延迟测试超时（后端 ui-prefs delay_timeout 为准，本地缓存同名键，默认 5000ms）。 */
     fun delayTimeoutMs(): Int = prefs?.getInt("mihomo-delay-timeout", 5000) ?: 5000
 
     fun setDelayTimeoutMs(ms: Int) {
         persist { putInt("mihomo-delay-timeout", ms) }
+        pushUiPrefs(JSONObject().put("delay_timeout", ms))
     }
 
     /** 代理页排序（旧版 proxyView.sort：default/lat-asc/lat-desc/name）。 */
@@ -234,21 +335,21 @@ object ThemeStore {
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
-        // 毛玻璃：卡片恒半透明。有背景图时 alpha = opacity/100 * 0.55，
-        // 无背景图也保持 0.62 透出底色渐变；背景图层真模糊（API31+）垫底。
+        // 与 Web 壳一致：无背景图卡片实色；有背景图时半透明毛玻璃，
+        // alpha = opacity/100 * 0.55。
         val cardAlpha = if (p.bgPath != null) {
             (p.bgOpacity / 100f * 0.55f).coerceIn(0.15f, 0.55f)
         } else {
-            0.62f
+            1f
         }
         return if (dark) {
             ThemePalette(
                 dark = true,
-                bg = if (p.pureBlack) Color.Black else Color(0xFF101613),
-                card = if (p.pureBlack) Color(0xFF141414) else Color(0xFF1C2320),
-                text = Color(0xFFF2F5F3),
-                sub = Color(0xFF9AA7A0),
-                border = Color(0xFF2C3631),
+                bg = if (p.pureBlack) Color.Black else Color(0xFF0E1513),
+                card = if (p.pureBlack) Color(0xFF0C110F) else Color(0xFF141D1A),
+                text = Color(0xFFDCE5E2),
+                sub = Color(0xFF93A39F),
+                border = Color(0xFF2A3833),
                 primary = primary,
                 primarySoft = accent.copy(alpha = 0.20f),
                 cardAlpha = cardAlpha,
@@ -256,13 +357,13 @@ object ThemeStore {
         } else {
             ThemePalette(
                 dark = false,
-                bg = Color(0xFFF4F7F5),
+                bg = Color(0xFFF4F8F6),
                 card = Color.White,
-                text = Color(0xFF1A1D21),
-                sub = Color(0xFF7A828E),
-                border = Color(0xFFE1E8E4),
+                text = Color(0xFF171D1B),
+                sub = Color(0xFF5F6E69),
+                border = Color(0xFFE3EBE7),
                 primary = primary,
-                primarySoft = accent.copy(alpha = 0.14f),
+                primarySoft = Color(0xFFD3F0EA),
                 cardAlpha = cardAlpha,
             )
         }
@@ -274,6 +375,8 @@ object ThemeStore {
 fun rememberThemePalette(): ThemePalette {
     val context = LocalContext.current
     remember { ThemeStore.init(context) }
+    // 进页拉一次后端共享主题（5 秒节流在 ThemeStore 内），Web 壳改过的能跟上
+    LaunchedEffect(Unit) { ThemeStore.syncFromBackend() }
     val prefs by ThemeStore.state.collectAsState()
     val systemDark = isSystemInDarkTheme()
     return remember(prefs, systemDark) { ThemeStore.palette(prefs, systemDark) }
@@ -328,16 +431,18 @@ private fun S2Page(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "‹",
-                    fontSize = 30.sp,
-                    color = palette.text,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onBack() }
-                        .padding(horizontal = 8.dp),
-                )
-                Spacer(Modifier.width(4.dp))
+                // 返回键与 Web .round-btn / 原生选项页一致：38dp 圆形
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(palette.primarySoft.copy(alpha = 0.55f))
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("‹", fontSize = 20.sp, color = palette.text, maxLines = 1)
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     title,
                     fontSize = 22.sp,
@@ -650,6 +755,8 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     var snOverride by remember { mutableStateOf(false) }
     var snTls by remember { mutableStateOf(false) }
     var snHttp by remember { mutableStateOf(false) }
+    var snQuic by remember { mutableStateOf(false) }
+    var takeover by remember { mutableStateOf<String?>(null) }
     // 双标志：哪页保存过哪页为 true；旧后端只有 configured 时两页都按它回填。
     var dnsConfigured by remember { mutableStateOf(false) }
     var snifferConfigured by remember { mutableStateOf(false) }
@@ -681,7 +788,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         snOverride = ks.optBoolean("sniffer_override")
         snTls = ks.optBoolean("sniff_tls")
         snHttp = ks.optBoolean("sniff_http")
-        // QUIC 嗅探已下掉（Dance RS 不支持），不再读/写 sniff_quic。
+        snQuic = ks.optBoolean("sniff_quic")
         dnsConfigured =
             if (ks.has("dns_configured")) ks.optBoolean("dns_configured")
             else ks.optBoolean("configured")
@@ -712,8 +819,16 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
 
     LaunchedEffect(Unit) {
         ThemeStore.init(context)
+        ThemeStore.syncFromBackend(force = true)
         delayTimeout = ThemeStore.delayTimeoutMs()
         loadKernelSettings()
+        try {
+            val ts = Api.request("GET", "/api/tun-stack")
+            val stack = ts.optString("stack", "tun")
+            takeover = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
+        } catch (e: Exception) {
+            // 接管方式读不到显示 —
+        }
     }
 
     // PATCH /api/mihomo/configs {key: val}（旧版 data-cfg 同逻辑），保存后内核重启。
@@ -798,7 +913,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     payload.put("sniffer_override", snOverride)
                     payload.put("sniff_tls", snTls)
                     payload.put("sniff_http", snHttp)
-                    // 不提交 sniff_quic：QUIC 嗅探开关已下掉。
+                    payload.put("sniff_quic", snQuic)
                     payload.put("sniffer_configured", true)
                 }
                 val res = Api.request("PUT", "/api/kernel-settings", payload)
@@ -826,8 +941,13 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         busy = "ks-reset"
         scope.launch {
             try {
+                // 分组恢复（同 Web 壳）：只清当前页这一组，
+                // 不再 reset:true 连带清掉嗅探/选项全部内核设置
                 val res = Api.request(
-                    "PUT", "/api/kernel-settings", JSONObject().put("reset", true)
+                    "PUT", "/api/kernel-settings",
+                    JSONObject().put(
+                        if (tab == "dns") "dns_configured" else "sniffer_configured", false,
+                    ),
                 )
                 toast(
                     context,
@@ -866,17 +986,12 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         ValueRow(p, "混合端口", ps.mixedPort?.toString() ?: "—", busy == null) {
                             portDialog = "mixed-port" to "混合端口"
                         }
-                        // SOCKS/HTTP 由混合端口统一提供，不可单独改（只读展示）。
-                        ValueRow(
-                            p, "SOCKS 端口",
-                            ps.mixedPort?.toString() ?: "—",
-                            desc = "由混合端口提供，不可单独修改",
-                        )
-                        ValueRow(
-                            p, "HTTP 端口",
-                            ps.mixedPort?.toString() ?: "—",
-                            desc = "由混合端口提供，不可单独修改",
-                        )
+                        ValueRow(p, "SOCKS 端口", ps.socksPort?.toString() ?: "—", busy == null) {
+                            portDialog = "socks-port" to "SOCKS 端口"
+                        }
+                        ValueRow(p, "HTTP 端口", ps.httpPort?.toString() ?: "—", busy == null) {
+                            portDialog = "port" to "HTTP 端口"
+                        }
                         SwitchRow(p, "允许局域网", ps.allowLan, busy == null) { on ->
                             patchConfig("allow-lan", on) {
                                 params = params?.copy(allowLan = on)
@@ -894,6 +1009,54 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             if (ps.tunEnable) "开启" else "关闭",
                             desc = "由系统 VPN 决定，此处不可关闭",
                         )
+                        ValueRow(
+                            p, "接管方式",
+                            when (takeover) {
+                                "ebpf" -> "eBPF"
+                                "tproxy" -> "TProxy"
+                                "tun" -> "TUN"
+                                else -> "—"
+                            },
+                            busy == null && takeover != null,
+                            desc = "点一下轮换 TUN / eBPF / TProxy（eBPF/TProxy 需要 root）",
+                        ) {
+                            val next = when (takeover) {
+                                "tun" -> "ebpf"
+                                "ebpf" -> "tproxy"
+                                else -> "tun"
+                            }
+                            val prev = takeover
+                            takeover = next
+                            busy = "takeover"
+                            scope.launch {
+                                try {
+                                    val res = Api.request(
+                                        "PUT", "/api/tun-stack",
+                                        JSONObject().put("stack", next),
+                                    )
+                                    val actual = res.optString("stack", next)
+                                        .takeIf { it == "ebpf" || it == "tproxy" } ?: "tun"
+                                    takeover = actual
+                                    // 与 Web 壳统一：root 提示 + 按 restarted 实况报重启
+                                    val suffix = (if (actual != "tun") "（需要 root）" else "") +
+                                        (if (res.optBoolean("restarted")) "，内核重启中" else "")
+                                    toast(
+                                        context,
+                                        "接管方式已切换为 " + when (actual) {
+                                            "ebpf" -> "eBPF"
+                                            "tproxy" -> "TProxy"
+                                            else -> "TUN"
+                                        } + suffix,
+                                    )
+                                    refreshOverviewDelayed()
+                                } catch (e: Exception) {
+                                    takeover = prev
+                                    toast(context, friendlyError(e), long = true)
+                                } finally {
+                                    busy = null
+                                }
+                            }
+                        }
                         ValueRow(p, "延迟测试超时", "$delayTimeout ms", busy == null) {
                             showDelayDialog = true
                         }
@@ -1007,6 +1170,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             Text("嗅探协议", fontSize = 13.sp, color = p.sub, maxLines = 1)
                             SwitchRow(p, "TLS (443)", snTls) { snTls = it }
                             SwitchRow(p, "HTTP (80)", snHttp) { snHttp = it }
+                            SwitchRow(p, "QUIC (443)", snQuic) { snQuic = it }
                         }
                     }
                 }
@@ -1034,7 +1198,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     val portDlg = portDialog
     if (portDlg != null) {
         val (key, title) = portDlg
-        val current = params?.mixedPort
+        val current = when (key) {
+            "socks-port" -> params?.socksPort
+            "port" -> params?.httpPort
+            else -> params?.mixedPort
+        }
         InputDialog(
             p,
             title = title,
@@ -1048,7 +1216,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                 toast(context, "端口无效（不能为 0，需 1-65535）")
             } else {
                 patchConfig(key, v) {
-                    params = params?.copy(mixedPort = v)
+                    params = when (key) {
+                        "socks-port" -> params?.copy(socksPort = v)
+                        "port" -> params?.copy(httpPort = v)
+                        else -> params?.copy(mixedPort = v)
+                    }
                 }
             }
         }
@@ -1269,10 +1441,12 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                 Text(currentName, fontSize = 13.sp, color = p.sub, maxLines = 1)
             }
             Spacer(Modifier.height(14.dp))
-            ACCENTS.chunked(3).forEach { rowItems ->
+            // 与 Web .swatch-grid 一致：5 列、色点 38dp、选中外圈、名 11sp
+            ACCENTS.chunked(5).forEachIndexed { rowIndex, rowItems ->
+                if (rowIndex > 0) Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     rowItems.forEach { (name, hex) ->
                         val on = hex.equals(prefs.accentHex, ignoreCase = true)
@@ -1280,16 +1454,22 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                             Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (on) p.primarySoft else Color.Transparent)
                                 .clickable { ThemeStore.setAccent(hex) }
-                                .padding(vertical = 10.dp),
+                                .padding(vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(
                                 Modifier
-                                    .size(36.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(android.graphics.Color.parseColor(hex))),
+                                    .background(Color(android.graphics.Color.parseColor(hex)))
+                                    .then(
+                                        if (on) {
+                                            Modifier.border(2.dp, p.primary, CircleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (on) {
@@ -1297,11 +1477,18 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
-                            Text(name, fontSize = 12.sp, color = p.text, maxLines = 1)
+                            Text(
+                                name,
+                                fontSize = 11.sp,
+                                color = if (on) p.text else p.sub,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                            )
                         }
                     }
+                    // 末行不足 5 个时占位，保持列宽与首行一致
+                    repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
 
@@ -1482,20 +1669,21 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
                         bitmap = logo,
                         contentDescription = "Mihomo Proxy",
                         contentScale = ContentScale.Crop,
+                        // 与 Web .about-avatar 一致：104dp、圆角 28dp
                         modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(18.dp)),
+                            .size(104.dp)
+                            .clip(RoundedCornerShape(28.dp)),
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
                 }
                 Text(
                     "Mihomo Proxy",
-                    fontSize = 20.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = p.text,
                     maxLines = 1,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
                         Modifier
@@ -1520,14 +1708,14 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
                         Text("专属客户端", fontSize = 12.sp, color = p.sub, maxLines = 1)
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 Text(
                     "基于 Dance RS 内核的代理客户端，简单易用，开源无广告。",
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     color = p.sub,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
                 PrimaryButton(
                     p,
                     if (checking) "正在检查…" else "↻ 检查更新",

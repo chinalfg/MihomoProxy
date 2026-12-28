@@ -152,6 +152,11 @@
     unicomOverlay: null,
     telecom: null,
     carrierTab: localStorage.getItem('mihomo-carrier') || 'unicom',
+    delayTimeout: (function () {
+      try { return Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; }
+      catch (e) { return 5000; }
+    })(),
+    egressFailed: false,
     textScale: localStorage.getItem('mihomo-text-scale') || 'md',
     pureBlack: localStorage.getItem('mihomo-pure-black') === '1',
     accent: (function () {
@@ -211,13 +216,13 @@
     }
   }
 
+  // 流量格式两壳统一：B 不带小数，其余固定 2 位小数，单位到 TB。
   function fmtBytes(n) {
-    n = Number(n) || 0;
+    n = Math.max(0, Number(n) || 0);
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     let i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
-    const digits = i === 0 ? 0 : (n >= 100 ? 1 : 2);
-    return n.toFixed(digits) + ' ' + units[i];
+    return n.toFixed(i === 0 ? 0 : 2) + ' ' + units[i];
   }
 
   function fmtSpeed(n) { return fmtBytes(n) + '/s'; }
@@ -317,7 +322,51 @@
     return state.themeMode === 'dark' ? 'dark' : 'light';
   }
 
-  function applyTheme() {
+  // 两壳共享存储：主题/延迟超时/运营商存后端 /api/ui-prefs，后端为准，
+  // localStorage 只作缓存。背景图本体不共享（Web dataURL / 原生文件）。
+  function saveUiPrefs(patch) {
+    api('/api/ui-prefs', { method: 'PUT', body: JSON.stringify(patch) }).catch(() => {});
+  }
+
+  async function loadUiPrefs() {
+    let remote = null;
+    try { remote = await api('/api/ui-prefs'); } catch (e) { return; }
+    if (!remote || typeof remote !== 'object') return;
+    const seed = {};
+    if (['auto', 'light', 'dark'].includes(remote.theme_mode)) state.themeMode = remote.theme_mode;
+    else seed.theme_mode = state.themeMode;
+    if (/^#[0-9a-fA-F]{6}$/.test(remote.accent || '')) state.accent = remote.accent;
+    else seed.accent = state.accent;
+    if (typeof remote.pure_black === 'boolean') state.pureBlack = remote.pure_black;
+    else seed.pure_black = state.pureBlack;
+    if (['sm', 'md', 'lg'].includes(remote.text_scale)) state.textScale = remote.text_scale;
+    else seed.text_scale = state.textScale;
+    if (typeof remote.bg_opacity === 'number') {
+      try { localStorage.setItem('mihomo-bg-opacity', String(Math.min(100, Math.max(20, Math.round(remote.bg_opacity))))); } catch (e) { /* ignore */ }
+    } else {
+      seed.bg_opacity = Number(localStorage.getItem('mihomo-bg-opacity')) || 78;
+    }
+    if (typeof remote.delay_timeout === 'number' && remote.delay_timeout >= 1000 && remote.delay_timeout <= 15000) {
+      state.delayTimeout = Math.round(remote.delay_timeout);
+      try { localStorage.setItem('mihomo-delay-timeout', String(state.delayTimeout)); } catch (e) { /* ignore */ }
+    } else {
+      seed.delay_timeout = state.delayTimeout;
+    }
+    // carrier 以 overlay.carrier 为准（loadUnicomOverlay 覆盖），这里只作缓存/种子
+    if (remote.carrier === 'unicom' || remote.carrier === 'telecom') {
+      state.carrierTab = remote.carrier;
+      try { localStorage.setItem('mihomo-carrier', state.carrierTab); } catch (e) { /* ignore */ }
+    } else {
+      seed.carrier = state.carrierTab === 'telecom' ? 'telecom' : 'unicom';
+    }
+    applyTheme();
+    applyBg();
+    if (Object.keys(seed).length) saveUiPrefs(seed);
+    if (state.tab === 'tools' && (state.toolsTab === 'theme' || state.toolsTab === 'params')) renderTools();
+    if (state.tab === 'unicom') render();
+  }
+
+  function applyTheme(sync) {
     state.theme = resolveTheme();
     const root = document.documentElement;
     root.setAttribute('data-theme', state.theme);
@@ -332,11 +381,20 @@
       localStorage.setItem('mihomo-pure-black', state.pureBlack ? '1' : '0');
       localStorage.setItem('mihomo-text-scale', state.textScale);
     } catch (e) { /* ignore */ }
+    // 只有用户主动改主题时写后端；启动/跟随系统/拉后端时不回写，避免互相覆盖
+    if (sync) {
+      saveUiPrefs({
+        theme_mode: state.themeMode,
+        accent: state.accent,
+        pure_black: state.pureBlack,
+        text_scale: state.textScale,
+      });
+    }
   }
 
   function setTheme(theme) {
     state.themeMode = theme === 'dark' ? 'dark' : 'light';
-    applyTheme();
+    applyTheme(true);
   }
 
   function renderTheme(box) {
@@ -388,7 +446,13 @@
       img.src = URL.createObjectURL(f);
     });
     const bgOp = el('bgOpacity');
-    if (bgOp) bgOp.addEventListener('input', () => { localStorage.setItem('mihomo-bg-opacity', bgOp.value); applyBg(); });
+    if (bgOp) bgOp.addEventListener('input', () => {
+      localStorage.setItem('mihomo-bg-opacity', bgOp.value);
+      applyBg();
+      // 滑杆连续触发，防抖 400ms 再写后端共享存储
+      clearTimeout(state.bgOpacityTimer);
+      state.bgOpacityTimer = setTimeout(() => saveUiPrefs({ bg_opacity: Number(bgOp.value) || 78 }), 400);
+    });
     const bgClear = el('bgClear');
     if (bgClear) bgClear.addEventListener('click', () => { localStorage.removeItem('mihomo-bg'); applyBg(); toast('背景已清除'); });
   }
@@ -436,14 +500,13 @@
     'res-icons': ['图标集', '给代理节点匹配图标'],
   };
 
-  // 顶部副标题跟随当前选中的内核变化，不再固定写死为 alpha-smart。
+  // 顶部副标题跟随当前选中的内核变化，内置内核是 Dance RS。
   function coreStatusText(ov) {
     ov = ov || {};
     const core = ov.core || {};
     const raw = String(ov.version || '').trim();
-    let name = core.builtin ? 'alpha-smart 内核'
-      : core.name ? String(core.name)
-      : (core.id && core.id !== 'builtin' ? '外部内核' : 'alpha-smart 内核');
+    let name = core.name ? String(core.name)
+      : (core.id && core.id !== 'builtin' ? '外部内核' : 'Dance RS');
     if (/Dance RS/i.test(name)) name = 'Dance RS';
     else if (/Clash RS/i.test(name)) name = 'Clash RS';
     let ver = raw.replace(/^alpha-smart-/, '').replace(/^(dance-rs|clash-rs|Mihomo Meta|mihomo)\s+/i, '').trim();
@@ -901,7 +964,7 @@
         '<div class="s-row" data-quick="restart"><span class="s-ic" style="background:#ff9500">↻</span><span class="s-main"><span class="s-name">重启内核</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="validate"><span class="s-ic" style="background:#5856d6">✓</span><span class="s-main"><span class="s-name">校验配置</span></span><span class="s-chev">›</span></div>' +
         '<div class="s-row" data-quick="refresh-sub"><span class="s-ic" style="background:#007aff">↓</span><span class="s-main"><span class="s-name">更新订阅</span></span><span class="s-chev">›</span></div>' +
-        '<div class="s-row" id="coreSwitchBtn"><span class="s-ic" style="background:#34c759">▣</span><span class="s-main"><span class="s-name">内核管理</span><span class="s-desc">导入 / 切换 mihomo 内核</span></span><span class="s-chev">›</span></div>' +
+        '<div class="s-row" id="coreSwitchBtn"><span class="s-ic" style="background:#34c759">▣</span><span class="s-main"><span class="s-name">内核管理</span><span class="s-desc">Dance RS / 导入 / 切换内核</span></span><span class="s-chev">›</span></div>' +
       '</div></div>' +
       '<div class="s-sec"><div class="s-sec-t">会话</div>' +
       '<div class="s-group" style="margin-top:12px">' +
@@ -1530,8 +1593,11 @@
     const proxied = el('egressProxied');
     if (!direct || !proxied) return;
     if (!data) {
-      direct.textContent = state.egressHidden ? '已隐藏' : '正在获取…';
-      proxied.textContent = state.egressHidden ? '已隐藏' : '正在获取…';
+      // 出口失败提示两壳统一文案，并保持到下次成功，不回退成「正在获取…」
+      direct.textContent = state.egressHidden ? '已隐藏'
+        : (state.egressFailed ? '获取失败，点网络检测重试' : '正在获取…');
+      proxied.textContent = state.egressHidden ? '已隐藏'
+        : (state.egressFailed ? '获取失败' : '正在获取…');
       return;
     }
     const fill = (node, item) => {
@@ -1673,13 +1739,13 @@
     try {
       const data = await api('/api/egress' + (force ? '?refresh=1' : ''), { timeoutMs: 12000 });
       state.egress = data;
+      state.egressFailed = false;
       centerGlobeOnEgress();
       renderEgress();
     } catch (e) {
       state.egress = null;
-      const dEl = el('egressDirect'); const pEl = el('egressProxied');
-      if (dEl) dEl.textContent = '获取失败，点网络检测重试';
-      if (pEl) pEl.textContent = '获取失败';
+      state.egressFailed = true;
+      renderEgress();
     } finally {
       state.egressLoading = false;
       if (btn) btn.classList.remove('spin');
@@ -1740,7 +1806,7 @@
   function updateLatencyCell(node, delay) {
     const view = el('view');
     if (!view || state.tab !== 'proxies' || state.subpage) return;
-    const nowText = typeof delay === 'number' && delay > 0 ? ' · ' + delay + 'ms' : '';
+    const nowText = typeof delay === 'number' && delay > 0 ? ' · ' + delay + ' ms' : '';
     view.querySelectorAll('[data-latency-now]').forEach((sp) => {
       if (sp.dataset.latencyNow === node) sp.textContent = nowText;
     });
@@ -1921,8 +1987,7 @@
         const node = queue.shift();
         let delay = 0;
         try {
-          let timeoutMs = 5000;
-          try { timeoutMs = Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; } catch (e) {}
+          const timeoutMs = state.delayTimeout || 5000;
           const url = '/api/mihomo/proxies/' + encodeURIComponent(node) +
             '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
           const out = await api(url, { timeoutMs: timeoutMs + 3000 });
@@ -2324,11 +2389,13 @@
           const btn = $('#importLinkSubmit');
           btn.disabled = true;
           let ok = 0;
+          const errs = [];
           for (const line of lines) {
             try { await importProfile({ url: line, content: null }); ok++; }
-            catch (e) { /* skip */ }
+            catch (e) { errs.push(e.message); }
           }
-          await finishProfileImport('已导入 ' + ok + ' 条订阅');
+          await finishProfileImport('已从剪贴板导入 ' + ok + ' 条订阅' +
+            (errs.length ? '，失败 ' + errs.length + ' 条：' + errs[0] : ''));
         });
         return;
       }
@@ -2484,7 +2551,7 @@
       const text = await res.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
-      if (!res.ok) throw new Error((data && data.detail) || ('导入失败 (' + res.status + ')'));
+      if (!res.ok) throw new Error('导入失败：' + ((data && data.detail) || ('请求失败（' + res.status + '）')));
       toast('内核已导入：' + ((data && data.core && data.core.name) || file.name || 'core'));
       await openCoreModal();
     } catch (e) {
@@ -2505,12 +2572,12 @@
       const d = new Date(q.expire * 1000);
       if (!isNaN(d.getTime())) expireVal = d.toISOString().slice(0, 10);
     }
-    openModal('设置通用流量配额',
-      '<div class="field"><label class="field-label">已用流量（GB）</label>' +
+    openModal('手动设置配额',
+      '<div class="field"><label class="field-label">已用流量 (GB)</label>' +
       '<input class="input" id="quotaUsed" type="number" min="0" step="0.01" placeholder="例如 7.42"></div>' +
-      '<div class="field"><label class="field-label">总流量（GB）</label>' +
+      '<div class="field"><label class="field-label">总流量 (GB)</label>' +
       '<input class="input" id="quotaTotalInput" type="number" min="0" step="0.01" placeholder="例如 10"></div>' +
-      '<div class="field"><label class="field-label">到期日期（可选）</label>' +
+      '<div class="field"><label class="field-label">到期日期 (yyyy-MM-dd，可空)</label>' +
       '<input class="input" id="quotaExpireInput" type="date"></div>' +
       '<div class="modal-actions">' +
       (q.from === 'manual' ? '<button class="btn danger" id="quotaClear">清除手动配额</button>' : '') +
@@ -2631,7 +2698,7 @@
       });
       updateHomeHost();
       const hw = state.hostOverride.warnings || [];
-      toast(hw.length ? hw[0] : (on ? '已取消 Host，订阅原文已恢复，内核重启中' : '自定义 Host 已写入订阅原文，内核重启中'));
+      toast(hw.length ? hw[0] : (on ? '已取消 Host，恢复订阅原文，内核重启中' : '自定义 Host 已启用，已写入订阅原文，内核重启中'));
     } catch (e) {
       toast(e.message);
     }
@@ -2646,7 +2713,7 @@
       '<div class="field"><label class="field-label">Host</label>' +
       '<input class="input" id="hmHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
       '<label class="check-line"><input type="checkbox" id="hmHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
-      '<div class="card-note">保存后直接写进订阅原文：ws / http 节点原本没写 Host 的也补上，编辑 YAML 里能看到；取消 Host 恢复节点原来的 Host/SNI。</div>' +
+      '<div class="card-note">保存后直接写进订阅原文，ws / http 节点原本没写 Host 的也会补上，编辑 YAML 里能看到；取消 Host 恢复节点原来的 Host/SNI。</div>' +
       '<div class="modal-actions">' +
         (cur ? '<button class="btn danger" id="hmHostOff">取消 Host</button>' : '') +
         '<button class="btn primary" id="hmHostSave">' + (on ? '保存' : '保存并启用') + '</button>' +
@@ -2672,12 +2739,12 @@
     $('#hmHostSave').addEventListener('click', () => {
       const v = $('#hmHostInput').value.trim();
       if (!v) { toast('请填写 Host'); return; }
-      submit({ host: v, enabled: true, sync_sni: $('#hmHostSync').checked }, 'Host 已设为 ' + v + '，已写入订阅原文，内核重启中');
+      submit({ host: v, enabled: true, sync_sni: $('#hmHostSync').checked }, '自定义 Host 已设为 ' + v + '，已写入订阅原文，内核重启中');
     });
     const off = $('#hmHostOff');
     if (off) off.addEventListener('click', () => {
-      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已取消 Host，订阅原文已恢复，内核重启中');
-      else submit({ host: '', enabled: false, sync_sni: sync }, '已取消并清空 Host，内核重启中');
+      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已取消 Host，恢复订阅原文，内核重启中');
+      else submit({ host: '', enabled: false, sync_sni: sync }, '已取消 Host，恢复订阅原文，内核重启中');
     });
   }
 
@@ -3257,7 +3324,7 @@
       '<h2 class="about-name">Mihomo Proxy</h2>' +
       '<div class="about-pills"><span class="pill blue">' + esc(ov.version || '—') + '</span>' +
       '<span class="pill">专属客户端</span></div>' +
-      '<p class="about-desc">基于 alpha-smart 内核的多平台代理客户端，简单易用，开源无广告。</p>' +
+      '<p class="about-desc">基于 Dance RS 内核的代理客户端，简单易用，开源无广告。</p>' +
       '<button class="btn about-update" id="aboutUpdateBtn">↻ 检查更新</button>' +
       '<div class="card-note" id="aboutUpdateNote"></div>' +
       '</section>' +
@@ -3267,7 +3334,7 @@
       '<p>1. 本软件按「现状」提供，不作任何明示或暗示的担保，包括但不限于适销性、特定用途适用性及不侵权担保。</p>' +
       '<p>2. 使用本软件所产生的全部风险由使用者自行承担。因使用或无法使用本软件导致的任何直接或间接损失（包括数据丢失、网络中断、账号或服务受限等），作者不承担责任。</p>' +
       '<p>3. 使用者应遵守所在国家和地区的法律法规，不得将本软件用于任何违法用途。因使用者行为产生的法律责任由使用者自行承担，与作者无关。</p>' +
-      '<p>4. 本软件内置的第三方组件（mihomo 内核等）遵循其各自的开源许可证，相关权利归原作者所有。</p>' +
+      '<p>4. 本软件内置的第三方组件（Dance RS 内核等）遵循其各自的开源许可证，相关权利归原作者所有。</p>' +
       '<p>5. 作者保留随时修改、更新或停止维护本软件的权利，恕不另行通知。继续使用即视为接受本声明。</p>' +
       '</div></section></div>';
     const btn = el('aboutUpdateBtn');
@@ -3317,7 +3384,7 @@
     html += '<div class="bb-param-row" data-pref="delay-timeout" role="button">' +
       '<span class="bb-param-ic">' + svg('bolt') + '</span>' +
       '<span class="bb-param-name">延迟测试超时</span>' +
-      '<span class="bb-param-val">' + esc(String(Number((() => { try { return localStorage.getItem('mihomo-delay-timeout'); } catch (e) { return ''; } })()) || 3000)) + ' ms ›</span></div>';
+      '<span class="bb-param-val">' + esc(String(state.delayTimeout || 5000)) + ' ms ›</span></div>';
     html += '</div><div class="bb-note" style="padding:8px 2px 0">点每行可修改，保存后自动重启内核。</div>';
     box.innerHTML = html;
   }
@@ -3497,6 +3564,8 @@
     if (b) b.addEventListener('change', () => {
       state.carrierTab = b.value === 'telecom' ? 'telecom' : 'unicom';
       localStorage.setItem('mihomo-carrier', state.carrierTab);
+      // 运营商两壳共享：overlay.carrier 为准，同时同步 ui-prefs.carrier
+      saveUiPrefs({ carrier: state.carrierTab });
       // 流量通知显示哪张卡跟随切换（与原生版一致），失败不挡页面切换
       api('/api/unicom/overlay', { method: 'PUT', body: JSON.stringify({ carrier: state.carrierTab }) })
         .then((r) => { state.unicomOverlay = r; }).catch(() => {});
@@ -3556,7 +3625,7 @@
       '<button class="btn sm" id="tcSendSms">发送验证码</button></div></div>' +
       '<div class="row gap-10"><button class="btn primary" id="tcSmsLogin">短信登录并查询</button></div>' +
       '</section>' + (state.tcCredOpen ? '' : '</div>') +
-      '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer">⚙</button></div>';
+      '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer;display:grid;place-items:center"><span style="display:block;width:26px;height:26px">' + svg('gear') + '</span></button></div>';
     box.innerHTML = html;
     bindCarrierToggle();
     const tcFab = el('ucFab'); if (tcFab) tcFab.addEventListener('click', () => { openModal('流量通知', overlayCardHtml()); bindOverlayControls(); });
@@ -3695,7 +3764,7 @@
       '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
       '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
       "</section>" +
-      '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer">⚙</button></div>';
+      '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer;display:grid;place-items:center"><span style="display:block;width:26px;height:26px">' + svg('gear') + '</span></button></div>';
     box.innerHTML = html;
 
     const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
@@ -3880,6 +3949,18 @@
   async function loadUnicomOverlay() {
     try {
       state.unicomOverlay = await api('/api/unicom/overlay');
+      // 运营商以后端 overlay.carrier 为准，覆盖本地缓存并回写 ui-prefs
+      const remote = state.unicomOverlay && state.unicomOverlay.carrier;
+      if (remote === 'unicom' || remote === 'telecom') {
+        const changed = state.carrierTab !== remote;
+        state.carrierTab = remote;
+        try { localStorage.setItem('mihomo-carrier', remote); } catch (e) { /* ignore */ }
+        saveUiPrefs({ carrier: remote });
+        if (changed && (state.tab === 'unicom' || (state.tab === 'tools' && state.toolsTab === 'unicom'))) {
+          if (remote === 'telecom' && !state.telecom) loadTelecom();
+          render();
+        }
+      }
     } catch (e) {
       state.unicomOverlay = null;
     }
@@ -4144,7 +4225,8 @@
       try {
         const res = await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) });
         state.tunStack = res && res.stack ? res.stack : next;
-        const suffix = res && res.restarted ? '，内核重启中' : '';
+        const suffix = (state.tunStack !== 'tun' ? '（需要 root）' : '') +
+          (res && res.restarted ? '，内核重启中' : '');
         toast('接管方式已切换为 ' + takeoverLabel(state.tunStack) + suffix);
         await refreshOverview();
         if (state.tab === 'home') render();
@@ -4218,7 +4300,7 @@
     const themeModeBtn = target.closest('[data-theme-mode]');
     if (themeModeBtn) {
       state.themeMode = themeModeBtn.dataset.themeMode;
-      applyTheme();
+      applyTheme(true);
       if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
       return;
     }
@@ -4226,14 +4308,14 @@
     const accentBtn = target.closest('[data-accent]');
     if (accentBtn) {
       state.accent = accentBtn.dataset.accent;
-      applyTheme();
+      applyTheme(true);
       if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
       return;
     }
 
     if (target.closest('[data-pure-black]')) {
       state.pureBlack = !state.pureBlack;
-      applyTheme();
+      applyTheme(true);
       if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
       return;
     }
@@ -4241,7 +4323,7 @@
     const scaleBtn = target.closest('[data-text-scale]');
     if (scaleBtn) {
       state.textScale = scaleBtn.dataset.textScale;
-      applyTheme();
+      applyTheme(true);
       if (state.tab === 'tools' && state.toolsTab === 'theme') renderTools();
       return;
     }
@@ -4573,13 +4655,17 @@
       toast(running ? '正在停止…' : '正在启动…');
       try {
         await api('/api/core/' + (running ? 'stop' : 'start'), { method: 'POST' });
-        for (let i = 0; i < 20; i++) {
+        let done = false;
+        for (let i = 0; i < 80; i++) {
           await new Promise((r) => setTimeout(r, 500));
           await refreshOverview();
           renderHeader();
-          if (!!(state.overview && state.overview.running) !== running) break;
+          if (!!(state.overview && state.overview.running) !== running) { done = true; break; }
         }
-        toast(state.overview && state.overview.running ? '内核已启动' : '内核已停止');
+        // 与原生版统一：超时不误报已启动/已停止
+        toast(done
+          ? (running ? '内核已停止' : '内核已启动')
+          : (running ? '停止超时，请查看日志' : '启动超时，请查看日志'));
       } catch (e) {
         toast(e.message);
       } finally {
@@ -4641,14 +4727,14 @@
     const prefRow = target.closest('[data-pref]');
     if (prefRow) {
       if (prefRow.dataset.pref === 'delay-timeout') {
-        let cur = 3000;
-        try { cur = Number(localStorage.getItem('mihomo-delay-timeout')) || 5000; } catch (e) {}
-        const input = prompt('延迟测试超时（毫秒，1000-15000）', String(cur));
+        const input = prompt('延迟测试超时（毫秒，1000-15000）', String(state.delayTimeout || 5000));
         if (input === null) return;
         const v = Number(input);
         if (!Number.isFinite(v) || v < 1000 || v > 15000) { toast('超时需在 1000-15000 毫秒之间'); return; }
-        try { localStorage.setItem('mihomo-delay-timeout', String(Math.round(v))); } catch (e) {}
-        toast('延迟测试超时已设为 ' + Math.round(v) + ' ms');
+        state.delayTimeout = Math.round(v);
+        try { localStorage.setItem('mihomo-delay-timeout', String(state.delayTimeout)); } catch (e) {}
+        saveUiPrefs({ delay_timeout: state.delayTimeout });
+        toast('延迟测试超时已设为 ' + state.delayTimeout + ' ms');
         renderTools();
       }
       return;
@@ -4660,8 +4746,8 @@
       let val;
       if (key === 'allow-lan' || key === 'ipv6') val = !cfg[key];
       else if (key === 'log-level') { const lv = ['debug','info','warning','error','silent']; val = lv[(lv.indexOf(cfg[key] || 'info') + 1) % lv.length]; }
-      else if (key === 'tun-stack') { const next = state.tunStack === 'tun' ? 'ebpf' : (state.tunStack === 'ebpf' ? 'tproxy' : 'tun'); try { await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) }); state.tunStack = next; toast('接管方式已切换为 ' + takeoverLabel(next) + '，内核重启中'); renderTools(); } catch (e) { toast(e.message); } return; }
-      else { const input = prompt('输入新端口（0-65535，保存后重启内核）', String(cfg[key] || '')); if (input === null) return; val = Number(input); if (!Number.isInteger(val) || val < 0 || val > 65535) { toast('端口无效'); return; } }
+      else if (key === 'tun-stack') { const next = state.tunStack === 'tun' ? 'ebpf' : (state.tunStack === 'ebpf' ? 'tproxy' : 'tun'); try { const res = await api('/api/tun-stack', { method: 'PUT', body: JSON.stringify({ stack: next }) }); state.tunStack = (res && res.stack) || next; toast('接管方式已切换为 ' + takeoverLabel(state.tunStack) + (state.tunStack !== 'tun' ? '（需要 root）' : '') + (res && res.restarted ? '，内核重启中' : '')); renderTools(); } catch (e) { toast(e.message); } return; }
+      else { const input = prompt('新端口（1-65535，不能为 0，保存后重启内核）', String(cfg[key] || '')); if (input === null) return; val = Number(input); if (!Number.isInteger(val) || val < 1 || val > 65535) { toast('端口无效（不能为 0，需 1-65535）'); return; } }
       try { await api('/api/mihomo/configs', { method: 'PATCH', body: JSON.stringify({ [key]: val }) }); toast('已保存，内核重启中'); setTimeout(async () => { await refreshOverview(); renderTools(); }, 2500); } catch (e) { toast(e.message); }
       return;
     }
@@ -5649,6 +5735,7 @@
 
   function init() {
     applyTheme();
+    loadUiPrefs();
     if (DARK_MEDIA) {
       const onSystemTheme = () => {
         if (state.themeMode !== 'auto') return;
@@ -5724,6 +5811,17 @@
       window.__mbHeartbeat = Date.now();
       try { refreshOverview(); pollTraffic(); } catch (e) { /* ignore */ }
     });
+    // 安卓回前台通知：心跳复位、数据刷新、地球重绘（rAF 后台被停时重启）
+    window.addEventListener('mb-resume', () => {
+      window.__mbHeartbeat = Date.now();
+      try { refreshOverview(); pollTraffic(); } catch (e) { /* ignore */ }
+      try { if (state.tab === 'home') drawGlobe(); } catch (e) { /* ignore */ }
+    });
+    // WebGL 上下文后台被回收时地球会白：标记失效，回前台 drawGlobe 重建
+    document.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      globeGL = null;
+    }, true);
     setInterval(() => {
       if (document.hidden) return;
       pollTraffic();

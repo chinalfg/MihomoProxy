@@ -97,8 +97,10 @@ public class MihomoVpnService extends VpnService {
     }
 
     private Notification buildNotification() {
-        Intent open = new Intent(this, MainActivity.class);
+        Intent open = new Intent(this, com.mihomobox.app.nativeui.NativeActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        // 点击通知直达流量监控页（NativeActivity 读 open_page / onNewIntent 深链）
+        open.putExtra("open_page", "traffic");
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
@@ -114,7 +116,7 @@ public class MihomoVpnService extends VpnService {
             builder.setContentText(line);
             builder.setStyle(new Notification.BigTextStyle().bigText(line));
         } else {
-            builder.setContentText("点击回到 Mihomo Proxy");
+            builder.setContentText("点击查看流量监控");
         }
         // 设置 → 常规 → 通知栏显示停止按钮
         if (AppGeneralStore.get(this, AppGeneralStore.KEY_NOTIF_STOP)) {
