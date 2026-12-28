@@ -40,8 +40,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -598,7 +596,6 @@ fun AppShell(openPage: String? = null) {
                     onOpenTool = { label ->
                         when (label) {
                             "流量监控" -> subPage = "traffic"
-                            "延迟设置" -> subPage = "options"
                             "自定义 Host" -> sheetPage = "host"
                             "活跃连接" -> sheetPage = "conns"
                             else -> sheetPage = "logs"
@@ -698,6 +695,56 @@ fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui
 }
 
 
+/**
+ * 主页三合一卡的一行：左标签（定宽对齐）+ 右三胶囊（选中绿、未选灰）。
+ * 规则模式与接管方式共用，行高与延迟行一致（58dp），三行同大小。
+ */
+@Composable
+private fun HomeSegRow(
+    rowHeight: androidx.compose.ui.unit.Dp = 58.dp,
+    label: String,
+    options: List<Pair<String, String>>,
+    selected: String?,
+    dark: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(rowHeight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+            maxLines = 1, modifier = Modifier.width(62.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((value, text) in options) {
+                val isSelected = value == selected
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            when {
+                                isSelected -> Color(0xFF16A34A)
+                                dark -> Color(0xFF22312A)
+                                else -> Color(0xFFEEF1F3)
+                            }
+                        )
+                        .clickable { onSelect(value) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        color = if (isSelected) Color.White else TextSub,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (String) -> Unit) {
     val context = LocalContext.current
@@ -709,7 +756,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     var latency by remember { mutableStateOf<JSONObject?>(null) }
     var latencyBusy by remember { mutableStateOf(false) }
     var latencyTick by remember { mutableStateOf(0) }
-    var modeMenuOpen by remember { mutableStateOf(false) }
     // 实时流量：运行中每秒拉累计量，差值算速率，历史留 40 个点画折线
     var downTotal by remember { mutableStateOf(0.0) }
     var upTotal by remember { mutableStateOf(0.0) }
@@ -896,56 +942,27 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     val greenMain = Color(0xFF12805C)
     val greenSoftBg = if (dark) Color(0xFF1B2E25) else Color(0xFFE3F2E9)
 
-    // 与 Web 壳首页同一排版（无地球）：标题+模式胶囊 / 内核行 / 内存·CPU /
-    // 电源 / 国内·国外出口（自动刷新）/ 接管方式 / 延迟 / 实时流量 / 快捷入口。
-    // 一屏固定不滚动，卡片加高、剩余留白均分到各卡之间，不堆一大块空白。
+    // 首页排版（无地球）：标题 / 状态卡（电源·内核·内存·CPU·出口自动刷新）/
+    // 规则模式+接管方式+延迟三合一卡（三行同高）/ 实时流量 / 快捷入口。
+    // 一屏固定不滚动。固定间距（SpaceBetween 在内容超高时会算出负间距、
+    // 卡片互相叠压），剩余高度全进实时流量卡的折线区，满屏不留白也不叠。
+    // 底栏由 Scaffold 预留高度、内容区不与底栏重叠；但屏矮/字体放大时
+    // 固定卡片总高可能超限，把快捷入口文字挤出内容区压到底栏下。
+    // 可用高不足时切紧凑档（间距/三合一行高/快捷入口图标同步收），
+    // 剩余高度仍全进实时流量折线，底部文字始终完整露出。
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val compactHome = maxHeight < 780.dp
+    val segRowHeight = if (compactHome) 52.dp else 58.dp
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        // 留白均分到各卡之间，不再全堆在状态卡下面一大块
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactHome) 8.dp else 10.dp),
     ) {
-        // 页头：标题 + 规则/全局/直连下拉胶囊
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-            Spacer(Modifier.width(10.dp))
-            Box {
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(greenSoftBg)
-                        .clickable { modeMenuOpen = true }
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(modeLabel(state.mode), fontSize = 14.sp, color = greenMain, maxLines = 1)
-                    Spacer(Modifier.width(4.dp))
-                    Text("▾", fontSize = 11.sp, color = greenMain, maxLines = 1)
-                }
-                DropdownMenu(expanded = modeMenuOpen, onDismissRequest = { modeMenuOpen = false }) {
-                    for (m in listOf("rule", "global", "direct")) {
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        modeLabel(m), fontSize = 15.sp,
-                                        color = if (state.mode == m) greenMain else TextMain,
-                                        fontWeight = if (state.mode == m) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                    Spacer(Modifier.width(24.dp))
-                                    Text(
-                                        if (state.mode == m) "✓" else "",
-                                        fontSize = 13.sp, color = greenMain,
-                                    )
-                                }
-                            },
-                            onClick = { modeMenuOpen = false; switchMode(m) },
-                        )
-                    }
-                }
-            }
-        }
+        // 页头：只留标题。规则/全局/直连不再置顶小胶囊，
+        // 与接管方式、延迟三行同大小做成一张整体卡（见状态卡下方）。
+        Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
         // 状态卡（替代原地球留白）：电源 + 运行状态/内核/当前配置/当前节点/
         // 运行时长/内存/CPU + 国内·国外出口（自动刷新）。
         val coreName = state.coreName
@@ -977,21 +994,19 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             return label.ifBlank { if (egressFailed) "获取失败，自动重试中" else "正在获取…" }
         }
 
-        Spacer(Modifier.height(14.dp))
-
         Column(
             Modifier
                 .fillMaxWidth()
                 .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
-                .padding(horizontal = 18.dp, vertical = 22.dp),
+                .padding(horizontal = 18.dp, vertical = if (compactHome) 10.dp else 14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 电源：开绿渐变 / 关黑渐变，56dp 圆
                 Box(
                     Modifier
-                        .size(72.dp)
+                        .size(60.dp)
                         .shadow(10.dp, CircleShape, clip = false)
                         .clip(CircleShape)
                         .background(
@@ -1047,8 +1062,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                             if (busy) "处理中…" else if (state.running) "运行中" else "已停止",
                             fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1,
                         )
-                        // 模式只留页头置顶的下拉胶囊（可点选规则/全局/直连），
-                        // 状态卡里不再重复显示「规则模式」。
+                        // 模式只在下方三合一卡的「规则模式」行选，
+                        // 状态卡里不再重复显示。
                     }
                     Text(
                         coreLabel,
@@ -1072,7 +1087,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
 
             // 运行时长 / 内存 / CPU 三格（内存与 CPU 分开，同置顶口径）
-            Row(Modifier.padding(top = 20.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.Top) {
                 val cells = listOf(
                     "运行时长" to uptimeLabel,
                     "内存" to if (state.running) "$mem MB" else "—",
@@ -1098,13 +1113,13 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
 
             Box(
-                Modifier.fillMaxWidth().padding(top = 18.dp).height(1.dp)
+                Modifier.fillMaxWidth().padding(top = 12.dp).height(1.dp)
                     .background(BorderColor)
             )
 
             // 国内 / 国外出口：自动刷新，无网络检测胶囊，两行占满卡宽
             Row(
-                Modifier.fillMaxWidth().padding(top = 16.dp),
+                Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -1131,129 +1146,110 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             }
         }
 
-        // 接管方式卡：左标签右三胶囊（选中绿、未选灰）
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardColor)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("接管方式", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
-            Spacer(Modifier.width(12.dp))
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((choice, label) in listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy")) {
-                    val selected = choice == tunStack
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(
-                                when {
-                                    selected -> Color(0xFF16A34A)
-                                    dark -> Color(0xFF22312A)
-                                    else -> Color(0xFFEEF1F3)
-                                }
-                            )
-                            .clickable { switchStack(choice) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                            color = if (selected) Color.White else TextSub,
-                        )
-                    }
-                }
-            }
-        }
-
-        // 延迟卡（接管方式下面，填原留白）：标题+设置/刷新图标 / Baidu·Cloudflare·Google 三格
+        // 三合一整体卡：规则模式 / 接管方式 / 延迟，三行同高（58dp）、
+        // 标签定宽对齐，行间发丝线分隔，不再是三张分开的卡。
+        // 规则模式由原置顶小胶囊改成与接管方式一样的三胶囊行（规则/全局/直连）；
+        // 延迟行同高，左标签下只留刷新小图标（30 秒自动测），右三格站名+数值。
         Column(
             Modifier
                 .fillMaxWidth()
                 .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
-                .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("延迟", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                Spacer(Modifier.weight(1f))
-                // 设置图标：进选项页（延迟测试超时在那）
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape)
-                        .clickable { onOpenTool("延迟设置") },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.foundation.Canvas(Modifier.size(21.dp)) {
-                        val sw = 1.8.dp.toPx()
-                        val y1 = size.height * 0.36f
-                        val y2 = size.height * 0.68f
-                        drawLine(TextSub, androidx.compose.ui.geometry.Offset(size.width * 0.08f, y1), androidx.compose.ui.geometry.Offset(size.width * 0.92f, y1), sw, StrokeCap.Round)
-                        drawLine(TextSub, androidx.compose.ui.geometry.Offset(size.width * 0.08f, y2), androidx.compose.ui.geometry.Offset(size.width * 0.92f, y2), sw, StrokeCap.Round)
-                        drawCircle(CardColor, 3.4.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * 0.66f, y1))
-                        drawCircle(TextSub, 3.4.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * 0.66f, y1), style = Stroke(sw))
-                        drawCircle(CardColor, 3.4.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * 0.34f, y2))
-                        drawCircle(TextSub, 3.4.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * 0.34f, y2), style = Stroke(sw))
-                    }
-                }
-                // 刷新图标：立即重测三站
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape)
-                        .clickable(enabled = !latencyBusy) { latencyTick++ },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val iconColor = if (latencyBusy) TextSub.copy(alpha = 0.4f) else TextSub
-                    androidx.compose.foundation.Canvas(Modifier.size(21.dp)) {
-                        val sw = 1.8.dp.toPx()
-                        val r = size.minDimension * 0.36f
-                        val cx = size.width / 2
-                        val cy = size.height / 2
-                        drawArc(
-                            color = iconColor,
-                            startAngle = -40f,
-                            sweepAngle = 300f,
-                            useCenter = false,
-                            topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
-                            size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                            style = Stroke(width = sw, cap = StrokeCap.Round),
-                        )
-                        // 箭头：弧线起点（右上）处两短线
-                        val ax = cx + r * 0.77f
-                        val ay = cy - r * 0.64f
-                        drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.55f, ay - r * 0.08f), sw, StrokeCap.Round)
-                        drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.05f, ay + r * 0.55f), sw, StrokeCap.Round)
-                    }
-                }
-            }
-            Row(Modifier.padding(top = 8.dp, end = 6.dp), verticalAlignment = Alignment.Top) {
-                val sites = listOf("Baidu" to "baidu", "Cloudflare" to "cloudflare", "Google" to "google")
-                sites.forEachIndexed { i, (label, key) ->
-                    if (i > 0) {
+            HomeSegRow(
+                rowHeight = segRowHeight,
+                label = "规则模式",
+                options = listOf("rule" to "规则", "global" to "全局", "direct" to "直连"),
+                selected = state.mode,
+                dark = dark,
+                onSelect = { switchMode(it) },
+            )
+            Box(
+                Modifier.fillMaxWidth().height(1.dp)
+                    .background(BorderColor)
+            )
+            HomeSegRow(
+                rowHeight = segRowHeight,
+                label = "接管方式",
+                options = listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy"),
+                selected = tunStack,
+                dark = dark,
+                onSelect = { switchStack(it) },
+            )
+            Box(
+                Modifier.fillMaxWidth().height(1.dp)
+                    .background(BorderColor)
+            )
+            // 延迟行（与上两行同高）：标签+刷新图标 / Baidu·Cloudflare·Google 三格
+            Row(
+                Modifier.fillMaxWidth().height(segRowHeight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.width(62.dp)) {
+                    Text(
+                        "延迟", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        color = TextMain, maxLines = 1,
+                    )
+                    Row(Modifier.padding(top = 2.dp)) {
+                        // 刷新图标：立即重测三站
                         Box(
-                            Modifier.padding(horizontal = 6.dp).width(1.dp).height(40.dp)
-                                .background(BorderColor)
-                        )
+                            Modifier.size(24.dp).clip(CircleShape)
+                                .clickable(enabled = !latencyBusy) { latencyTick++ },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val iconColor = if (latencyBusy) TextSub.copy(alpha = 0.4f) else TextSub
+                            androidx.compose.foundation.Canvas(Modifier.size(17.dp)) {
+                                val sw = 1.6.dp.toPx()
+                                val r = size.minDimension * 0.36f
+                                val cx = size.width / 2
+                                val cy = size.height / 2
+                                drawArc(
+                                    color = iconColor,
+                                    startAngle = -40f,
+                                    sweepAngle = 300f,
+                                    useCenter = false,
+                                    topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
+                                    size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                                    style = Stroke(width = sw, cap = StrokeCap.Round),
+                                )
+                                // 箭头：弧线起点（右上）处两短线
+                                val ax = cx + r * 0.77f
+                                val ay = cy - r * 0.64f
+                                drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.55f, ay - r * 0.08f), sw, StrokeCap.Round)
+                                drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.05f, ay + r * 0.55f), sw, StrokeCap.Round)
+                            }
+                        }
                     }
-                    val data = latency
-                    val ms = if (data == null || data.isNull(key)) 0L else data.optLong(key, 0)
-                    val (value, color) = when {
-                        data == null && latencyBusy -> "测速中" to TextSub
-                        data == null -> "—" to TextSub
-                        ms <= 0 -> "超时" to Color(0xFFE5484D)
-                        ms >= 500 -> "$ms ms" to Color(0xFFE5484D)
-                        else -> "$ms ms" to Color(0xFF2563EB)
-                    }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(label, fontSize = 13.5.sp, color = TextSub, maxLines = 1)
-                        Text(
-                            value, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                            color = color, maxLines = 1,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    val sites = listOf("Baidu" to "baidu", "Cloudflare" to "cloudflare", "Google" to "google")
+                    sites.forEachIndexed { i, (label, key) ->
+                        if (i > 0) {
+                            Box(
+                                Modifier.padding(horizontal = 6.dp).width(1.dp).height(36.dp)
+                                    .background(BorderColor)
+                            )
+                        }
+                        val data = latency
+                        val ms = if (data == null || data.isNull(key)) 0L else data.optLong(key, 0)
+                        val (value, color) = when {
+                            data == null && latencyBusy -> "测速中" to TextSub
+                            data == null -> "—" to TextSub
+                            ms <= 0 -> "超时" to Color(0xFFE5484D)
+                            ms >= 500 -> "$ms ms" to Color(0xFFE5484D)
+                            else -> "$ms ms" to Color(0xFF2563EB)
+                        }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(label, fontSize = 11.5.sp, color = TextSub, maxLines = 1)
+                            Text(
+                                value, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
+                                color = color, maxLines = 1,
+                                modifier = Modifier.padding(top = 1.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1263,10 +1259,11 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         Column(
             Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
-                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("实时流量", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
@@ -1285,7 +1282,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             // y = h - (v/max)*h*0.8 - 底部留白，max 至少 1024，无数据画贴底平线
             Spacer(Modifier.height(6.dp))
             androidx.compose.foundation.Canvas(
-                Modifier.fillMaxWidth().height(28.dp),
+                Modifier.fillMaxWidth().weight(1f),
             ) {
                 val data = if (speedHist.size > 1) speedHist else listOf(0f, 0f)
                 val maxV = maxOf(data.maxOrNull() ?: 0f, 1024f)
@@ -1319,7 +1316,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                     ),
                 )
             }
-            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.Top) {
                 val cells = listOf(
                     Triple("↓ 下载", fmtBytes(downSpeed) + "/s", greenMain),
                     Triple("↑ 上传", fmtBytes(upSpeed) + "/s", Color(0xFF2563EB)),
@@ -1345,7 +1342,7 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
 
         Text(
             "快捷入口", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
-            modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 4.dp),
         )
         Row(
             Modifier.fillMaxWidth(),
@@ -1378,22 +1375,23 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                         .clip(RoundedCornerShape(18.dp))
                         .background(CardColor)
                         .clickable { onOpenTool(label) }
-                        .padding(vertical = 12.dp, horizontal = 4.dp),
+                        .padding(vertical = if (compactHome) 7.dp else 9.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         Modifier
-                            .size(44.dp)
+                            .size(if (compactHome) 34.dp else 38.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(colors.first),
                         contentAlignment = Alignment.Center,
                     ) {
                         LineIcon(kind, color = colors.second, modifier = Modifier.size(24.dp))
                     }
-                    Spacer(Modifier.height(7.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
                 }
             }
         }
+    }
     }
 }
