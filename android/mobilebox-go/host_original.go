@@ -20,6 +20,12 @@ import (
 // 写 override-expr，同步 SNI 时 servername/sni 一并写。编辑 YAML 里
 // 直接能看到，原文拿去别处用也生效。
 //
+// 覆盖范围与运行时 patch 共用 customHostTargets：ws/http/h2/xhttp
+// （含下载腿）/httpupgrade 传输、http/cns 顶层 headers、ss
+// v2ray-plugin、snell http 混淆；同步 SNI 时 grpc/anytls/hy2/tuic/
+// shadow-tls 等 SNI 字段一并写。旧版只写 ws/http，覆盖版本标记
+// custom_host_coverage 让已启用的装新版首次启动自动补全原文。
+//
 // 改写用 yaml.Node 节点级操作，注释、锚点、flow 写法和键顺序尽量
 // 保留，只动 Host 相关字段。改写前把每个节点原来的 Host/SNI（或
 // 原本没有）备份到 state.json 的 custom_host_backup，取消 Host 时
@@ -46,11 +52,36 @@ type hostScalarBackup struct {
 	Value   any  `json:"value,omitempty"`
 }
 
+// hostCoverageVersion bumps whenever customHostTargets coverage grows;
+// the startup migration re-stamps originals saved by an older coverage.
+const hostCoverageVersion = 2
+
+// hostPathBackup is the generic per-field backup: the leaf's original
+// key/value plus every ancestor map's original state, so cancelling
+// removes exactly the structure we created and nothing the user added
+// meanwhile.
+type hostAncestorBackup struct {
+	State string `json:"state"` // absent/null/map/other
+	Value any    `json:"value,omitempty"`
+}
+
+type hostPathBackup struct {
+	Path      []string             `json:"path"`
+	CI        bool                 `json:"ci,omitempty"`
+	Ancestors []hostAncestorBackup `json:"ancestors,omitempty"`
+	Present   bool                 `json:"present,omitempty"`
+	Key       string               `json:"key,omitempty"`
+	Value     any                  `json:"value,omitempty"`
+}
+
 type hostBackupEntry struct {
-	Kind       string            `json:"kind"` // proxy / provider
-	Name       string            `json:"name"`
-	Occ        int               `json:"occ,omitempty"`
-	Index      int               `json:"index,omitempty"`
+	Kind   string           `json:"kind"` // proxy / provider
+	Name   string           `json:"name"`
+	Occ    int              `json:"occ,omitempty"`
+	Index  int              `json:"index,omitempty"`
+	Fields []hostPathBackup `json:"fields,omitempty"`
+	// Legacy per-field backups written by the ws/http-only version;
+	// restore still honours them, new writes use Fields.
 	WS         *hostFieldBackup  `json:"ws,omitempty"`
 	HTTP       *hostFieldBackup  `json:"http,omitempty"`
 	Top        *hostFieldBackup  `json:"top,omitempty"`
@@ -214,6 +245,18 @@ func hostValueEquals(v any, host string) bool {
 	return false
 }
 
+func hostAnyEquals(v, want any) bool {
+	if s, ok := want.(string); ok {
+		return hostValueEquals(v, s)
+	}
+	if list, ok := want.([]any); ok && len(list) == 1 {
+		if s, ok := list[0].(string); ok {
+			return hostValueEquals(v, s)
+		}
+	}
+	return fmt.Sprint(v) == fmt.Sprint(want)
+}
+
 // ensureChildMapping returns parent[key] as a mutable mapping, creating or
 // replacing absent/null/other values.
 func ensureChildMapping(parent *yaml.Node, key string) *yaml.Node {
@@ -230,67 +273,6 @@ func ensureChildMapping(parent *yaml.Node, key string) *yaml.Node {
 }
 
 // ---------------------------------------------------------------- capture / apply / restore one Host field
-
-func captureHostField(proxy *yaml.Node, optsKey string, top bool) *hostFieldBackup {
-	b := &hostFieldBackup{Opts: "map"}
-	var headers *yaml.Node
-	if top {
-		headers = mapGet(proxy, "headers")
-	} else {
-		opts := mapGet(proxy, optsKey)
-		b.Opts = nodeState(opts)
-		if b.Opts == "other" {
-			b.OptsValue = nodeAny(opts)
-		}
-		if m := derefMapping(opts); m != nil {
-			headers = mapGet(m, "headers")
-		}
-	}
-	b.Headers = nodeState(headers)
-	if b.Headers == "other" {
-		b.HeadersValue = nodeAny(headers)
-	}
-	if hm := derefMapping(headers); hm != nil {
-		if k, v := mapGetCI(hm, "Host"); v != nil {
-			b.HostPresent = true
-			b.HostKey = k
-			b.HostValue = nodeAny(v)
-		}
-	}
-	return b
-}
-
-// applyHostField stamps host into proxy's ws-opts/http-opts/top headers.
-// existing+prevHost implement the edit-YAML case: a node still carrying
-// the custom Host keeps its original backup instead of backing up the
-// custom value itself.
-func applyHostField(proxy *yaml.Node, optsKey string, top bool, host string, hostValue any, existing *hostFieldBackup, prevHost string) *hostFieldBackup {
-	cur := captureHostField(proxy, optsKey, top)
-	b := cur
-	if existing != nil && prevHost != "" && cur.HostPresent && hostValueEquals(cur.HostValue, prevHost) {
-		b = existing
-	}
-	var headers *yaml.Node
-	if top {
-		headers = ensureChildMapping(proxy, "headers")
-	} else {
-		opts := ensureChildMapping(proxy, optsKey)
-		if optsKey == "http-opts" {
-			if mapGet(opts, "path") == nil {
-				mapSet(opts, "path", anyNode([]any{"/"}))
-				b.AddedPath = true
-			}
-			if mapGet(opts, "method") == nil {
-				mapSet(opts, "method", scalarNode("GET"))
-				b.AddedMethod = true
-			}
-		}
-		headers = ensureChildMapping(opts, "headers")
-	}
-	mapDeleteCI(headers, "Host")
-	mapSet(headers, "Host", anyNode(hostValue))
-	return b
-}
 
 func restoreHostField(proxy *yaml.Node, optsKey string, top bool, b *hostFieldBackup) {
 	if b == nil {
@@ -364,20 +346,6 @@ func restoreHostField(proxy *yaml.Node, optsKey string, top bool, b *hostFieldBa
 	}
 }
 
-func applyScalarField(proxy *yaml.Node, key, host, prevHost string, existing *hostScalarBackup) *hostScalarBackup {
-	cur := &hostScalarBackup{}
-	if v := mapGet(proxy, key); v != nil {
-		cur.Present = true
-		cur.Value = nodeAny(v)
-	}
-	b := cur
-	if existing != nil && prevHost != "" && cur.Present && hostValueEquals(cur.Value, prevHost) {
-		b = existing
-	}
-	mapSet(proxy, key, scalarNode(host))
-	return b
-}
-
 func restoreScalarField(proxy *yaml.Node, key string, b *hostScalarBackup) {
 	if b == nil {
 		return
@@ -386,6 +354,151 @@ func restoreScalarField(proxy *yaml.Node, key string, b *hostScalarBackup) {
 		mapSet(proxy, key, anyNode(b.Value))
 	} else {
 		mapDelete(proxy, key)
+	}
+}
+
+// ---------------------------------------------------------------- generic path apply / restore
+
+func hostShapeFromNode(proxy *yaml.Node) hostNodeShape {
+	has := func(key string) bool { return mapGet(proxy, key) != nil }
+	shape := hostNodeShape{
+		Type: scalarString(proxy, "type"), Network: scalarString(proxy, "network"),
+		Plugin:  scalarString(proxy, "plugin"),
+		TLS:     strings.EqualFold(scalarString(proxy, "tls"), "true"),
+		Reality: has("reality-opts"),
+		HasWS:   has("ws-opts"), HasHTTP: has("http-opts"), HasH2: has("h2-opts"),
+		HasGRPC: has("grpc-opts"), HasXHTTP: has("xhttp-opts"), HasUpgrade: has("http-upgrade-opts"),
+		HasShadowTLSOpts: has("shadow-tls-opts"), ShadowTLSEnabled: true,
+		HasDelHost: has("del-host"), HasDelHostUnderscore: has("del_host"),
+	}
+	if xhttp := derefMapping(mapGet(proxy, "xhttp-opts")); xhttp != nil {
+		if dsNode := mapGet(xhttp, "download-settings"); dsNode != nil {
+			shape.HasDownload = true
+			if ds := derefMapping(dsNode); ds != nil && mapGet(ds, "xhttp-opts") != nil {
+				shape.HasNestedDownload = true
+			}
+		}
+	}
+	if obfs := derefMapping(mapGet(proxy, "obfs-opts")); obfs != nil {
+		shape.ObfsMode = strings.TrimSpace(scalarString(obfs, "mode"))
+	}
+	if shadow := derefMapping(mapGet(proxy, "shadow-tls-opts")); shadow != nil {
+		if strings.EqualFold(scalarString(shadow, "enable"), "false") {
+			shape.ShadowTLSEnabled = false
+		}
+	}
+	return shape
+}
+
+func hostPathKey(path []string) string { return strings.Join(path, "\x00") }
+
+// captureHostPath records the leaf and ancestor states before stamping.
+func captureHostPath(proxy *yaml.Node, target hostTarget) hostPathBackup {
+	b := hostPathBackup{Path: target.Path, CI: target.CI}
+	cur := proxy
+	for _, key := range target.Path[:len(target.Path)-1] {
+		child := mapGet(cur, key)
+		state := nodeState(child)
+		ancestor := hostAncestorBackup{State: state}
+		if state == "other" {
+			ancestor.Value = nodeAny(child)
+		}
+		b.Ancestors = append(b.Ancestors, ancestor)
+		next := derefMapping(child)
+		if next == nil {
+			return b
+		}
+		cur = next
+	}
+	leaf := target.Path[len(target.Path)-1]
+	if target.CI {
+		if k, v := mapGetCI(cur, leaf); v != nil {
+			b.Present, b.Key, b.Value = true, k, nodeAny(v)
+		}
+	} else if v := mapGet(cur, leaf); v != nil {
+		b.Present, b.Key, b.Value = true, leaf, nodeAny(v)
+	}
+	return b
+}
+
+// applyHostPath stamps one target, returning its backup. Re-applying
+// over text that already carries the custom value keeps the original
+// backup instead of backing up the custom value itself.
+func applyHostPath(proxy *yaml.Node, target hostTarget, existing *hostPathBackup, prevHost string) hostPathBackup {
+	cur := captureHostPath(proxy, target)
+	b := cur
+	if existing != nil && prevHost != "" && cur.Present &&
+		(hostValueEquals(cur.Value, prevHost) || hostAnyEquals(cur.Value, target.Value)) {
+		b = *existing
+	}
+	parent := proxy
+	for _, key := range target.Path[:len(target.Path)-1] {
+		parent = ensureChildMapping(parent, key)
+	}
+	leaf := target.Path[len(target.Path)-1]
+	if target.OnlyIfAbsent {
+		if mapGet(parent, leaf) == nil {
+			mapSet(parent, leaf, anyNode(target.Value))
+		}
+		return b
+	}
+	if target.CI {
+		mapDeleteCI(parent, leaf)
+	}
+	mapSet(parent, leaf, anyNode(target.Value))
+	return b
+}
+
+func restoreHostPath(proxy *yaml.Node, b hostPathBackup) {
+	if len(b.Path) == 0 {
+		return
+	}
+	parents := []*yaml.Node{proxy}
+	cur := proxy
+	for _, key := range b.Path[:len(b.Path)-1] {
+		next := derefMapping(mapGet(cur, key))
+		if next == nil {
+			if !b.Present {
+				return
+			}
+			next = ensureChildMapping(cur, key)
+		} else {
+			mapSet(cur, key, next)
+		}
+		parents = append(parents, next)
+		cur = next
+	}
+	leaf := b.Path[len(b.Path)-1]
+	if b.CI {
+		mapDeleteCI(cur, leaf)
+	} else {
+		mapDelete(cur, leaf)
+	}
+	if b.Present {
+		key := b.Key
+		if key == "" {
+			key = leaf
+		}
+		mapSet(cur, key, anyNode(b.Value))
+	}
+	// Prune ancestor maps we created (originally absent/null/other)
+	// once they are empty again; user-added keys keep the map.
+	for i := len(b.Path) - 2; i >= 0; i-- {
+		if i >= len(b.Ancestors) {
+			continue
+		}
+		child := parents[i+1]
+		if len(child.Content) > 0 {
+			continue
+		}
+		switch b.Ancestors[i].State {
+		case "absent":
+			mapDelete(parents[i], b.Path[i])
+		case "null":
+			mapSet(parents[i], b.Path[i], nullNode())
+		case "other":
+			mapSet(parents[i], b.Path[i], anyNode(b.Ancestors[i].Value))
+		}
 	}
 }
 
@@ -453,61 +566,20 @@ func applyHostToOriginal(raw []byte, host string, syncSNI bool, existing []hostB
 			name := scalarString(proxy, "name")
 			occ := occByName[name]
 			occByName[name]++
-			proxyType := strings.ToLower(strings.TrimSpace(scalarString(proxy, "type")))
-			network := strings.ToLower(strings.TrimSpace(scalarString(proxy, "network")))
-			hasWS := mapGet(proxy, "ws-opts") != nil
-			hasHTTP := mapGet(proxy, "http-opts") != nil
-			var isWS, isHTTP bool
-			switch network {
-			case "ws", "websocket":
-				isWS = true
-			case "http":
-				isHTTP = true
-			default:
-				isWS = hasWS
-				isHTTP = hasHTTP && !isWS
-			}
-			if proxyType == "http" && network != "ws" && network != "websocket" && network != "http" {
-				isWS, isHTTP = false, false
-			}
-			syncHere := syncSNI && (isWS || isHTTP || proxyType == "http" || proxyType == "trojan" ||
-				strings.EqualFold(scalarString(proxy, "tls"), "true"))
-			if !isWS && !isHTTP && proxyType != "http" && !syncHere {
+			targets := customHostTargets(hostShapeFromNode(proxy), host, syncSNI)
+			if len(targets) == 0 {
 				continue
 			}
 			entry := hostBackupEntry{Kind: "proxy", Name: name, Occ: occ, Index: idx}
-			var ex *hostBackupEntry
-			if e, ok := existingByKey[backupKey("proxy", name, occ)]; ok {
-				ex = e
-			}
-			if isWS {
-				var exField *hostFieldBackup
-				if ex != nil {
-					exField = ex.WS
+			existingFields := map[string]*hostPathBackup{}
+			if ex, ok := existingByKey[backupKey("proxy", name, occ)]; ok {
+				for i := range ex.Fields {
+					existingFields[hostPathKey(ex.Fields[i].Path)] = &ex.Fields[i]
 				}
-				entry.WS = applyHostField(proxy, "ws-opts", false, host, host, exField, prevHost)
 			}
-			if isHTTP && !isWS {
-				var exField *hostFieldBackup
-				if ex != nil {
-					exField = ex.HTTP
-				}
-				entry.HTTP = applyHostField(proxy, "http-opts", false, host, []any{host}, exField, prevHost)
-			}
-			if proxyType == "http" && !isWS && !isHTTP {
-				var exField *hostFieldBackup
-				if ex != nil {
-					exField = ex.Top
-				}
-				entry.Top = applyHostField(proxy, "", true, host, host, exField, prevHost)
-			}
-			if syncHere {
-				var exSN, exSNI *hostScalarBackup
-				if ex != nil {
-					exSN, exSNI = ex.ServerName, ex.SNI
-				}
-				entry.ServerName = applyScalarField(proxy, "servername", host, prevHost, exSN)
-				entry.SNI = applyScalarField(proxy, "sni", host, prevHost, exSNI)
+			for _, target := range targets {
+				entry.Fields = append(entry.Fields,
+					applyHostPath(proxy, target, existingFields[hostPathKey(target.Path)], prevHost))
 			}
 			backup = append(backup, entry)
 			changed++
@@ -581,6 +653,9 @@ func applyHostToOriginal(raw []byte, host string, syncSNI bool, existing []hostB
 		}
 	}
 
+	if changed == 0 {
+		return raw, []hostBackupEntry{}, 0, nil
+	}
 	out, err := encodeProfileDoc(doc)
 	if err != nil {
 		return nil, nil, 0, err
@@ -645,6 +720,9 @@ func restoreHostOriginal(raw []byte, backup []hostBackupEntry) ([]byte, int, err
 			if !ok {
 				continue
 			}
+			for i := len(entry.Fields) - 1; i >= 0; i-- {
+				restoreHostPath(proxy, entry.Fields[i])
+			}
 			restoreHostField(proxy, "ws-opts", false, entry.WS)
 			restoreHostField(proxy, "http-opts", false, entry.HTTP)
 			restoreHostField(proxy, "", true, entry.Top)
@@ -694,6 +772,9 @@ func restoreHostOriginal(raw []byte, backup []hostBackupEntry) ([]byte, int, err
 			}
 			changed++
 		}
+	}
+	if changed == 0 {
+		return raw, 0, nil
 	}
 	out, err := encodeProfileDoc(doc)
 	if err != nil {
@@ -828,59 +909,40 @@ func (s *appState) rewriteProfilesForHost(newHost string, newOn bool, syncSNI bo
 	}
 	s.mu.Lock()
 	s.setHostBackupMapLocked(backups)
+	if s.profileState == nil {
+		s.profileState = map[string]any{}
+	}
+	if newOn && len(warnings) == 0 {
+		s.profileState["custom_host_coverage"] = hostCoverageVersion
+	} else if !newOn {
+		delete(s.profileState, "custom_host_coverage")
+	}
 	s.saveState()
 	s.mu.Unlock()
 	return warnings, profilesChanged, nodesChanged
 }
 
-// migrateHostToOriginal runs once at startup: profiles saved before the
-// write-into-original change have no backup yet, so stamp the enabled
-// custom Host into their originals now. Profiles with a backup already
-// carry it and are left alone.
+// migrateHostToOriginal runs at startup when the enabled custom Host
+// was stamped by an older coverage version (or never stamped into the
+// originals at all): restore from the old backup, re-stamp with the
+// current coverage, keep the original values backed up for cancel.
 func (s *appState) migrateHostToOriginal() {
 	host, on, syncSNI := s.hostStateSnapshot()
 	if !on {
 		return
 	}
 	s.mu.Lock()
-	backups := s.hostBackupMapLocked()
+	coverage, _ := s.profileState["custom_host_coverage"].(float64)
 	active := s.activeNameLocked()
 	s.mu.Unlock()
-	changedActive := false
-	dirty := false
-	for _, name := range s.profileNames() {
-		if _, ok := backups[name]; ok {
-			continue
-		}
-		path := filepath.Join(s.profilesDir, name+".yaml")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		out, backup, _, err := applyHostToOriginal(raw, host, syncSNI, nil, "")
-		if err != nil {
-			s.appendLog("warning", "[app] 自定义 Host 写入订阅「"+name+"」原文失败: "+err.Error())
-			continue
-		}
-		backups[name] = backup
-		dirty = true
-		if !bytes.Equal(out, raw) {
-			if err := os.WriteFile(path, out, 0o600); err != nil {
-				s.appendLog("warning", "[app] 自定义 Host 写入订阅「"+name+"」原文失败: "+err.Error())
-				continue
-			}
-			if name == active {
-				changedActive = true
-			}
-		}
+	if int(coverage) >= hostCoverageVersion {
+		return
 	}
-	if dirty {
-		s.mu.Lock()
-		s.setHostBackupMapLocked(backups)
-		s.saveState()
-		s.mu.Unlock()
+	warnings, profilesChanged, _ := s.rewriteProfilesForHost(host, true, syncSNI)
+	for _, warning := range warnings {
+		s.appendLog("warning", "[app] 自定义 Host 补全订阅原文: "+warning)
 	}
-	if changedActive {
+	if profilesChanged > 0 && active != "" {
 		if raw, err := os.ReadFile(filepath.Join(s.profilesDir, active+".yaml")); err == nil {
 			merged, _ := composeConfig(active, raw)
 			_ = os.WriteFile(s.activePath, merged, 0o600)

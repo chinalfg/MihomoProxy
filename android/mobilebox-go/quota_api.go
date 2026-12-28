@@ -338,7 +338,7 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	// 首页加载会请求 /proxies；内核控制接口卡顿时别让它长时间占住连接。
+	// 内核控制接口卡顿时别让 /proxies 全量请求长时间占住连接。
 	proxyList := r.Method == http.MethodGet && strings.Trim(strings.TrimSuffix(suffix, "/"), "/") == "proxies"
 	timeout := 25 * time.Second
 	if proxyList {
@@ -359,6 +359,11 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 		} else {
 			markCtlDown()
 		}
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		(r.Method == http.MethodPut || r.Method == http.MethodPost) &&
+		strings.HasPrefix(suffix, "proxies/") {
+		s.invalidateProxyGroupsCache()
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)

@@ -17,6 +17,7 @@ public final class AppGeneralStore {
     public static final String KEY_MINIMIZE = "minimize_on_exit"; // 退出时最小化
     public static final String KEY_HIDE_RECENTS = "hide_recents"; // 从最近任务中隐藏
     public static final String KEY_NOTIF_STOP = "notif_stop";     // 通知栏显示停止按钮
+    public static final String KEY_COMPLIANCE_AGREED = "compliance_agreed"; // 使用声明只弹一次
 
     private static final String PREFS = "mihomo_general";
 

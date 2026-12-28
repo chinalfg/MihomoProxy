@@ -49,7 +49,7 @@ private val ComplianceRed = Color(0xFFB00020)
 private val ComplianceRedSoft = Color(0xFFFBE9EC)
 
 /**
- * 使用声明与合规承诺：每次冷启动进 App 就弹。
+ * 使用声明与合规承诺：首次打开弹一次，同意后持久保存、不再弹。
  * 勾选后才能点「同意并继续」；「不同意并退出」直接退出 App；
  * 点弹窗外 / 按返回键关不掉。
  */

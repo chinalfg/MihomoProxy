@@ -661,3 +661,36 @@ func TestHandleCoreImportTarGzAndZipSkipsSharedLib(t *testing.T) {
 		t.Fatalf("xz: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestApplyCustomHostFullCoverageRuntime(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(hostFullCoverageSample), &doc); err != nil {
+		t.Fatal(err)
+	}
+	applyCustomHost(doc["proxies"], "front.example", true)
+	byName := map[string]map[string]any{}
+	for _, item := range doc["proxies"].([]any) {
+		p := item.(map[string]any)
+		byName[p["name"].(string)] = p
+	}
+	if v, _ := byName["vless-h2"]["h2-opts"].(map[string]any)["host"].([]any); len(v) != 1 || v[0] != "front.example" {
+		t.Fatalf("runtime h2 host = %v", byName["vless-h2"])
+	}
+	xhttp := byName["vless-xhttp"]["xhttp-opts"].(map[string]any)
+	if xhttp["host"] != "front.example" ||
+		xhttp["download-settings"].(map[string]any)["host"] != "front.example" {
+		t.Fatalf("runtime xhttp host = %v", xhttp)
+	}
+	if byName["cns-node"]["headers"].(map[string]any)["Host"] != "front.example" {
+		t.Fatalf("runtime cns Host = %v", byName["cns-node"])
+	}
+	if byName["ss-plugin"]["plugin-opts"].(map[string]any)["host"] != "front.example" {
+		t.Fatalf("runtime ss plugin host = %v", byName["ss-plugin"])
+	}
+	if byName["vless-grpc"]["servername"] != "front.example" {
+		t.Fatalf("runtime grpc SNI = %v", byName["vless-grpc"])
+	}
+	if _, ok := byName["ss-plain"]["plugin-opts"]; ok {
+		t.Fatalf("runtime plain ss polluted: %v", byName["ss-plain"])
+	}
+}

@@ -71,9 +71,14 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleDiagnose(w, r)
 	case path == "/api/connections" && method == http.MethodGet:
 		s.handleConnections(w, r)
+	case path == "/api/proxy-groups" && method == http.MethodGet:
+		s.handleProxyGroups(w, r)
 	case path == "/api/egress" && method == http.MethodGet:
 		refresh := r.URL.Query().Get("refresh") == "1"
 		writeJSON(w, 200, s.egress(refresh))
+	case path == "/api/latency" && method == http.MethodGet:
+		// 首页延迟卡：Baidu/Cloudflare/Google 三站实测
+		s.handleLatency(w, r)
 	case strings.HasPrefix(path, "/api/core/") && method == http.MethodPost:
 		s.handleCoreAction(w, strings.TrimPrefix(path, "/api/core/"))
 	case path == "/api/logs" && method == http.MethodGet:

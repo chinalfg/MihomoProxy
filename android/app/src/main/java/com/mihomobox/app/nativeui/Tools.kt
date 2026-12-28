@@ -541,7 +541,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                         Text("同步 TLS SNI", color = TextMain, maxLines = 1)
                     }
                     Text(
-                        "保存后直接写进订阅原文，ws / http 节点原本没写 Host 的也会补上，编辑 YAML 里能看到；取消 Host 恢复节点原来的 Host/SNI。",
+                        "保存后直接写进订阅原文：ws/http/h2/xhttp/httpupgrade、http/cns、ss 插件、snell 混淆等有 Host 的节点原本没写也会补上，编辑 YAML 里能看到；同步 SNI 时 grpc/anytls/hy2/tuic/shadow-tls 等 SNI 一并改。取消 Host 恢复节点原来的 Host/SNI。",
                         fontSize = 12.sp, color = TextSub,
                         modifier = Modifier.padding(vertical = 6.dp),
                     )

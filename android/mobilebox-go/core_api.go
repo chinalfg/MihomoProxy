@@ -334,6 +334,7 @@ func (s *appState) handleConnections(w http.ResponseWriter, r *http.Request) {
 // PATCH /configs (mode switch etc.) and after core start/stop/restart so the
 // next overview poll reads fresh values instead of waiting out the TTL.
 func (s *appState) invalidateOvCache() {
+	s.invalidateProxyGroupsCache()
 	s.ovMu.Lock()
 	s.ovConfigs = nil
 	s.ovConfigsAt = time.Time{}

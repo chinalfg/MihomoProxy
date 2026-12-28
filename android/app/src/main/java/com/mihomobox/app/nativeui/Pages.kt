@@ -100,7 +100,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -114,7 +116,41 @@ import java.util.Locale
 
 // ---------------------------------------------------------------- 代理页
 
-private data class ProxyGroup(val name: String, val type: String, val now: String, val all: List<String>)
+data class ProxyGroup(val name: String, val type: String, val now: String, val all: List<String>)
+
+/**
+ * 解析后端裁剪接口 /api/proxy-groups 的响应（组列表 + 延迟表）。
+ * GLOBAL 只在全局模式显示，其余模式藏起来（与旧版一致）。
+ */
+fun parseProxyGroups(data: JSONObject, mode: String): Pair<List<ProxyGroup>, Map<String, Int>> {
+    val arr = data.optJSONArray("groups") ?: JSONArray()
+    val list = mutableListOf<ProxyGroup>()
+    for (i in 0 until arr.length()) {
+        val g = arr.optJSONObject(i) ?: continue
+        val name = g.optString("name")
+        if (name == "GLOBAL" && mode != "global") continue
+        val all = g.optJSONArray("all") ?: JSONArray()
+        list.add(
+            ProxyGroup(
+                name = name,
+                type = g.optString("type"),
+                now = g.optString("now", ""),
+                all = (0 until all.length()).map { all.optString(it) },
+            )
+        )
+    }
+    val delays = mutableMapOf<String, Int>()
+    val dObj = data.optJSONObject("delays")
+    if (dObj != null) {
+        val keys = dObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val d = dObj.optInt(k, 0)
+            if (d > 0) delays[k] = d
+        }
+    }
+    return list to delays
+}
 
 private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Smart", "Relay")
 
@@ -156,7 +192,8 @@ private fun DelayDots(all: List<String>, now: String, delays: Map<String, Int>) 
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        all.forEach { node ->
+        // 大组节点成百上千时圆点全画会拖慢首帧，封顶 80 个（纯装饰）
+        all.take(80).forEach { node ->
             val lat = delays[node]
             val color = when {
                 lat != null && lat > 0 && lat < 500 -> Color(0xFF35D07F)
@@ -297,7 +334,9 @@ private fun NodeCell(
 fun ProxiesPage(state: AppState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var groups by remember { mutableStateOf<List<ProxyGroup>?>(null) }
+    // 缓存秒开（同 Web 壳 state.proxies）：切走再回来先显示上次的组，
+    // 后台刷新替换，不再每次进页转圈等接口。
+    var groups by remember { mutableStateOf(NativePageState.proxyGroupsCache) }
     // 延迟：>0 毫秒，-1 测速中，0 超时/失败（与旧版 latency 约定一致）
     var delays by remember { mutableStateOf(NativePageState.proxyDelays) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -305,7 +344,7 @@ fun ProxiesPage(state: AppState) {
     var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
     // 筛选 chips（旧版 proxyRes.filters + state.proxyFilter，-1=全部）
-    var filters by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var filters by remember { mutableStateOf(NativePageState.proxyFiltersCache) }
     var filterIdx by remember { mutableStateOf(NativePageState.proxyFilterIdx) }
     // 排序（旧版 proxyView.sort，存 SharedPreferences）
     var sortMode by remember { mutableStateOf(ThemeStore.proxySort()) }
@@ -319,6 +358,7 @@ fun ProxiesPage(state: AppState) {
     var menuPage by remember { mutableStateOf<String?>(null) }
     // 测速完成后按延迟排序重排一次的触发计数
     var sortTick by remember { mutableStateOf(0) }
+    var showAllGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     androidx.compose.runtime.SideEffect {
         NativePageState.proxyDelays = delays
         NativePageState.proxyExpanded = expanded
@@ -326,58 +366,42 @@ fun ProxiesPage(state: AppState) {
     }
 
     suspend fun load() {
-        try {
-            // GLOBAL 只在全局模式显示（全局流量走它的选中项），其余模式藏起来。
-            val mode = try {
-                Api.request("GET", "/api/overview").optJSONObject("configs")?.optString("mode", "rule") ?: "rule"
-            } catch (e: Exception) { "rule" }
-            val data = Api.request("GET", "/api/mihomo/proxies")
-            val proxies = data.optJSONObject("proxies") ?: JSONObject()
-            val list = mutableListOf<ProxyGroup>()
-            val delayMap = mutableMapOf<String, Int>()
-            val keys = proxies.keys()
-            while (keys.hasNext()) {
-                val name = keys.next()
-                val p = proxies.optJSONObject(name) ?: continue
-                val history = p.optJSONArray("history")
-                if (history != null && history.length() > 0) {
-                    val last = history.optJSONObject(history.length() - 1)
-                    val d = last?.optInt("delay", 0) ?: 0
-                    if (d > 0) delayMap[name] = d
-                }
-                val all = p.optJSONArray("all") ?: continue
-                // 空组也显示（provider 后台加载中/未拉到时地区组暂时 0 节点，
-                // 跳过会让中国/香港等组整组消失）；hidden 的组才藏。
-                if (p.optBoolean("hidden", false)) continue
-                val type = p.optString("type")
-                if (type !in GROUP_TYPES) continue
-                if (name == "GLOBAL" && mode != "global") continue
-                list.add(
-                    ProxyGroup(
-                        name = name,
-                        type = type,
-                        now = p.optString("now", ""),
-                        all = (0 until all.length()).map { all.optString(it) },
-                    )
-                )
-            }
-            groups = list.sortedBy { if (it.name == "GLOBAL") 0 else 1 }
+        // 筛选 chips 与代理组并行拉，不再串行排队；筛选拿不到不影响列表。
+        val filtersJob = scope.async {
             try {
                 val res = Api.request("GET", "/api/resources")
                 val arr = res.optJSONObject("resources")?.optJSONArray("filters")
-                filters = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull {
+                if (arr == null) emptyList() else (0 until arr.length()).mapNotNull {
                     val f = arr.optJSONObject(it) ?: return@mapNotNull null
                     f.optString("label") to f.optString("regex")
                 }
             } catch (e: Exception) {
-                // 筛选拿不到就不显示 chips，不影响代理列表
+                null
             }
+        }
+        try {
+            // 裁剪接口：后端只回组+延迟表并带 2 秒缓存/单飞，不再全量
+            // 转发 /proxies；模式随响应回来，不用先串行等一趟 overview。
+            val data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
+            val mode = data.optString("mode", state.mode)
+            val (list, delayMap) = withContext(Dispatchers.Default) {
+                parseProxyGroups(data, mode)
+            }
+            groups = list
+            NativePageState.proxyGroupsCache = list
             // 保留本次测速结果（含超时 0），history 只补没有测过的值
             delays = delayMap + delays
             error = null
         } catch (e: Exception) {
-            error = friendlyError(e)
-            if (groups == null) groups = emptyList()
+            // 有缓存时刷新失败不清空页面，只在无缓存时显示错误
+            if (groups == null) {
+                error = friendlyError(e)
+                groups = emptyList()
+            }
+        }
+        filtersJob.await()?.let {
+            filters = it
+            NativePageState.proxyFiltersCache = it
         }
     }
 
@@ -671,7 +695,11 @@ fun ProxiesPage(state: AppState) {
                                 Text("没有匹配的节点", color = TextSub, fontSize = 13.sp)
                             }
                             val cols = viewLayout.toIntOrNull()?.coerceIn(1, 3) ?: 1
-                            visibleNodes.chunked(cols).forEach { rowNodes ->
+                            // 大组展开时几百个节点格一次全组合会冻住页面，
+                            // 先显示前 300 个，点「显示全部」再展开其余。
+                            val showAll = g.name in showAllGroups
+                            val cappedNodes = if (showAll) visibleNodes else visibleNodes.take(300)
+                            cappedNodes.chunked(cols).forEach { rowNodes ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 3.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -713,6 +741,14 @@ fun ProxiesPage(state: AppState) {
                                     repeat(cols - rowNodes.size) {
                                         Spacer(Modifier.weight(1f))
                                     }
+                                }
+                            }
+                            if (!showAll && visibleNodes.size > cappedNodes.size) {
+                                TextButton(onClick = { showAllGroups = showAllGroups + g.name }) {
+                                    Text(
+                                        "显示全部 ${visibleNodes.size} 个节点",
+                                        color = TealDark, fontSize = 13.sp,
+                                    )
                                 }
                             }
                         }

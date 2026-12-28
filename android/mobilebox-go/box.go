@@ -120,6 +120,9 @@ type appState struct {
 	ovVersionAt time.Time
 	ovConns     connSummary
 	ovConnsAt   time.Time
+	pgMu        sync.Mutex // 代理组裁剪接口缓存+单飞
+	pgCache     []byte
+	pgCacheAt   time.Time
 	ext         extCoreState
 
 	logMu  sync.Mutex
@@ -729,46 +732,346 @@ func appendProviderOverrideExprs(providersRaw any, exprs []string) {
 	}
 }
 
+// hostNodeShape is the transport/type shape both Host passes (runtime
+// patch over map[string]any and write-into-original over yaml.Node)
+// classify a node by, so the two never drift apart on coverage.
+type hostNodeShape struct {
+	Type, Network, Plugin, ObfsMode  string
+	TLS, Reality                     bool
+	HasWS, HasHTTP, HasH2            bool
+	HasGRPC, HasXHTTP, HasUpgrade    bool
+	HasDownload, HasNestedDownload   bool
+	HasShadowTLSOpts                 bool
+	ShadowTLSEnabled                 bool
+	HasDelHost, HasDelHostUnderscore bool
+}
+
+// hostTarget is one field the custom Host stamps: a key path from the
+// node root, the value to write, and whether the leaf key matches
+// case-insensitively (headers.Host vs headers.host).
+type hostTarget struct {
+	Path  []string
+	Value any
+	CI    bool
+	// OnlyIfAbsent marks defaults (http-opts path/method) that must not
+	// overwrite a value the subscription already carries.
+	OnlyIfAbsent bool
+}
+
+func normalizeHostNetwork(network string) string {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "ws", "websocket":
+		return "ws"
+	case "http":
+		return "http"
+	case "h2", "http2":
+		return "h2"
+	case "grpc", "gun":
+		return "grpc"
+	case "httpupgrade", "http-upgrade", "http_upgrade":
+		return "httpupgrade"
+	case "xhttp", "splithttp":
+		return "xhttp"
+	case "tcp", "raw", "none", "":
+		return "tcp"
+	default:
+		return "unknown"
+	}
+}
+
+// customHostTargets lists every Host/authority field the kernel actually
+// reads for this node shape. Coverage: ws/http/h2/xhttp/httpupgrade
+// transports (incl. xhttp download leg), plain http/cns top headers,
+// ss v2ray-plugin, snell http obfs; with syncSNI also every SNI field
+// (grpc authority rides on servername, anytls/hy2/tuic/hysteria sni,
+// shadow-tls host/sni in all its spellings). Nodes with no Host concept
+// (bare ss/socks5/wireguard/ssh/mieru/direct/dns) get nothing.
+func customHostTargets(shape hostNodeShape, host string, syncSNI bool) []hostTarget {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	typ := strings.ToLower(strings.TrimSpace(shape.Type))
+	network := normalizeHostNetwork(shape.Network)
+	var out []hostTarget
+	add := func(value any, ci bool, path ...string) {
+		out = append(out, hostTarget{Path: path, Value: value, CI: ci})
+	}
+	addHost := func(path ...string) { add(host, true, path...) }
+	addHostList := func(path ...string) { add([]any{host}, true, path...) }
+	syncTop := false
+
+	switch typ {
+	case "http", "cns":
+		addHost("headers", "Host")
+		if typ == "http" {
+			if shape.HasDelHost {
+				add(false, false, "del-host")
+			}
+			if shape.HasDelHostUnderscore {
+				add(false, false, "del_host")
+			}
+		}
+		syncTop = syncSNI
+	case "vmess", "vless", "trojan":
+		// Explicit network wins over residual opts of another transport
+		// (kernel only reads the selected one); absent/tcp network means
+		// the opts present are the transport, so stamp every present one.
+		transports := map[string]bool{}
+		if network != "tcp" && network != "unknown" {
+			transports[network] = true
+		} else {
+			if shape.HasWS {
+				transports["ws"] = true
+			}
+			if shape.HasHTTP {
+				transports["http"] = true
+			}
+			if shape.HasH2 {
+				transports["h2"] = true
+			}
+			if shape.HasXHTTP {
+				transports["xhttp"] = true
+			}
+			if shape.HasUpgrade {
+				transports["httpupgrade"] = true
+			}
+			if shape.HasGRPC {
+				transports["grpc"] = true
+			}
+		}
+		// VMess sends the http masquerade request whenever http-opts is
+		// present, even under ws; stamp it too or that Host stays old.
+		if typ == "vmess" && shape.HasHTTP {
+			transports["http"] = true
+		}
+		if transports["ws"] {
+			addHost("ws-opts", "headers", "Host")
+		}
+		if transports["http"] && typ != "trojan" {
+			out = append(out,
+				hostTarget{Path: []string{"http-opts", "path"}, Value: []any{"/"}, OnlyIfAbsent: true},
+				hostTarget{Path: []string{"http-opts", "method"}, Value: "GET", OnlyIfAbsent: true},
+			)
+			addHostList("http-opts", "headers", "Host")
+		}
+		if transports["h2"] {
+			add([]any{host}, false, "h2-opts", "host")
+			addHostList("h2-opts", "headers", "Host")
+		}
+		if transports["xhttp"] {
+			add(host, false, "xhttp-opts", "host")
+			addHost("xhttp-opts", "headers", "Host")
+			if shape.HasDownload {
+				add(host, false, "xhttp-opts", "download-settings", "host")
+				addHost("xhttp-opts", "download-settings", "headers", "Host")
+				if shape.HasNestedDownload {
+					add(host, false, "xhttp-opts", "download-settings", "xhttp-opts", "host")
+					addHost("xhttp-opts", "download-settings", "xhttp-opts", "headers", "Host")
+				}
+				if syncSNI {
+					add(host, false, "xhttp-opts", "download-settings", "servername")
+					add(host, false, "xhttp-opts", "download-settings", "sni")
+				}
+			}
+		}
+		if transports["httpupgrade"] {
+			add(host, false, "http-upgrade-opts", "host")
+			addHost("http-upgrade-opts", "headers", "Host")
+		}
+		syncTop = syncSNI && (len(transports) > 0 || shape.TLS || shape.Reality || typ == "trojan")
+	case "ss", "shadowsocks":
+		switch strings.ToLower(strings.TrimSpace(shape.Plugin)) {
+		case "v2ray-plugin":
+			add(host, false, "plugin-opts", "host")
+			addHost("plugin-opts", "headers", "Host")
+		case "shadow-tls", "shadowtls":
+			if syncSNI {
+				add(host, false, "plugin-opts", "host")
+			}
+		}
+	case "snell":
+		if shape.ObfsMode == "http" || (syncSNI && (shape.ObfsMode == "tls" || shape.ObfsMode == "shadow-tls" || shape.ObfsMode == "shadowtls")) {
+			add(host, false, "obfs-opts", "host")
+		}
+	case "anytls":
+		syncTop = syncSNI
+	case "shadowtls", "shadow-tls":
+		if syncSNI {
+			add(host, false, "host")
+			add(host, false, "sni")
+		}
+	case "hysteria2", "hy2", "hysteria", "tuic":
+		if syncSNI {
+			add(host, false, "sni")
+		}
+	}
+	if shape.HasShadowTLSOpts && shape.ShadowTLSEnabled && syncSNI {
+		add(host, false, "shadow-tls-opts", "host")
+		add(host, false, "shadow-tls-opts", "sni")
+	}
+	if syncTop {
+		add(host, false, "servername")
+		add(host, false, "sni")
+	}
+	return out
+}
+
+func hostShapeFromMap(proxy map[string]any) hostNodeShape {
+	str := func(key string) string {
+		v, _ := proxy[key].(string)
+		return v
+	}
+	has := func(key string) bool {
+		_, ok := proxy[key]
+		return ok
+	}
+	shape := hostNodeShape{
+		Type: str("type"), Network: str("network"), Plugin: str("plugin"),
+		TLS: proxy["tls"] == true, Reality: has("reality-opts"),
+		HasWS: has("ws-opts"), HasHTTP: has("http-opts"), HasH2: has("h2-opts"),
+		HasGRPC: has("grpc-opts"), HasXHTTP: has("xhttp-opts"), HasUpgrade: has("http-upgrade-opts"),
+		HasShadowTLSOpts: has("shadow-tls-opts"), ShadowTLSEnabled: true,
+		HasDelHost: has("del-host"), HasDelHostUnderscore: has("del_host"),
+	}
+	if xhttp, ok := proxy["xhttp-opts"].(map[string]any); ok {
+		if ds, ok := xhttp["download-settings"].(map[string]any); ok {
+			shape.HasDownload = true
+			_, shape.HasNestedDownload = ds["xhttp-opts"]
+		} else if _, ok := xhttp["download-settings"]; ok {
+			shape.HasDownload = true
+		}
+	}
+	if obfs, ok := proxy["obfs-opts"].(map[string]any); ok {
+		shape.ObfsMode, _ = obfs["mode"].(string)
+		shape.ObfsMode = strings.TrimSpace(shape.ObfsMode)
+	}
+	if shadow, ok := proxy["shadow-tls-opts"].(map[string]any); ok {
+		if enable, ok := shadow["enable"].(bool); ok && !enable {
+			shape.ShadowTLSEnabled = false
+		}
+	}
+	return shape
+}
+
 // customHostProviderExprs is the override-expr set that stamps the custom
-// Host (and optionally SNI) onto provider nodes. Shared by the runtime
-// patch and the write-into-original pass so both write identical rules.
+// Host (and optionally SNI) onto provider nodes, mirroring
+// customHostTargets. Shared by the runtime patch and the
+// write-into-original pass so both write identical rules. Assignments
+// sharing one select condition are chained with | into a single expr so
+// the original does not grow a hundred lines per provider.
 func customHostProviderExprs(host string, syncSNI bool) []string {
 	q := strconv.Quote(strings.TrimSpace(host))
-	exprs := []string{
-		`(select(.network == "ws") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "ws") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.["ws-opts"]) | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.["ws-opts"]) | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "http") | .["http-opts"].headers.Host) = [` + q + `]`,
-		`(select(.network == "http") | .["http-opts"].headers.host) = [` + q + `]`,
-		`(select(.["http-opts"]) | .["http-opts"].headers.Host) = [` + q + `]`,
-		`(select(.["http-opts"]) | .["http-opts"].headers.host) = [` + q + `]`,
-		`(select(.type == "http") | .headers.Host) = ` + q,
-		`(select(.type == "http") | .headers.host) = ` + q,
-		// 内核对 network/type 大小写不敏感且认 websocket 别名，
-		// override-expr 的 select 是精确匹配，变体逐个补上，否则这类
-		// 无 Host 节点在 provider 里补不到。
-		`(select(.network == "websocket") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "websocket") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "WS") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "WS") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "WebSocket") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "WebSocket") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "HTTP") | .["http-opts"].headers.Host) = [` + q + `]`,
-		`(select(.network == "HTTP") | .["http-opts"].headers.host) = [` + q + `]`,
-		`(select(.type == "HTTP") | .headers.Host) = ` + q,
-		`(select(.type == "HTTP") | .headers.host) = ` + q,
+	var exprs []string
+	// group emits one chained expr: (select(cond) | path) = value | ...
+	group := func(cond string, assigns ...[2]string) {
+		parts := make([]string, 0, len(assigns))
+		for _, a := range assigns {
+			parts = append(parts, `(select(`+cond+`) | `+a[0]+`) = `+a[1])
+		}
+		exprs = append(exprs, strings.Join(parts, " | "))
 	}
+	// Kernel matching of network/type/plugin is case-insensitive and
+	// alias-aware; override-expr select is exact, so spell the common
+	// variants out or those nodes get no Host inside a provider.
+	networkConds := func(names ...string) []string {
+		conds := make([]string, 0, len(names))
+		for _, n := range names {
+			conds = append(conds, `.network == "`+n+`"`)
+		}
+		return conds
+	}
+	transport := func(optsKey string, names []string, assigns ...[2]string) {
+		for _, cond := range networkConds(names...) {
+			group(cond, assigns...)
+		}
+		group(`.["`+optsKey+`"]`, assigns...)
+	}
+	transport("ws-opts", []string{"ws", "WS", "websocket", "WebSocket"},
+		[2]string{`.["ws-opts"].headers.Host`, q},
+		[2]string{`.["ws-opts"].headers.host`, q})
+	transport("http-opts", []string{"http", "HTTP"},
+		[2]string{`.["http-opts"].headers.Host`, `[` + q + `]`},
+		[2]string{`.["http-opts"].headers.host`, `[` + q + `]`})
+	transport("h2-opts", []string{"h2", "H2", "http2", "HTTP2"},
+		[2]string{`.["h2-opts"].host`, `[` + q + `]`},
+		[2]string{`.["h2-opts"].headers.Host`, `[` + q + `]`},
+		[2]string{`.["h2-opts"].headers.host`, `[` + q + `]`})
+	xhttpAssigns := [][2]string{
+		{`.["xhttp-opts"].host`, q},
+		{`.["xhttp-opts"].headers.Host`, q},
+		{`.["xhttp-opts"].headers.host`, q},
+	}
+	transport("xhttp-opts", []string{"xhttp", "XHTTP", "splithttp", "SplitHTTP"}, xhttpAssigns...)
+	// Download leg only when the node already carries one; creating it
+	// would change the leg topology.
+	group(`.["xhttp-opts"]["download-settings"]`,
+		[2]string{`.["xhttp-opts"]["download-settings"].host`, q},
+		[2]string{`.["xhttp-opts"]["download-settings"].headers.Host`, q},
+		[2]string{`.["xhttp-opts"]["download-settings"].headers.host`, q})
+	group(`.["xhttp-opts"]["download-settings"]["xhttp-opts"]`,
+		[2]string{`.["xhttp-opts"]["download-settings"]["xhttp-opts"].host`, q},
+		[2]string{`.["xhttp-opts"]["download-settings"]["xhttp-opts"].headers.Host`, q},
+		[2]string{`.["xhttp-opts"]["download-settings"]["xhttp-opts"].headers.host`, q})
+	transport("http-upgrade-opts", []string{"httpupgrade", "HttpUpgrade", "HTTPUpgrade", "http-upgrade", "http_upgrade"},
+		[2]string{`.["http-upgrade-opts"].host`, q},
+		[2]string{`.["http-upgrade-opts"].headers.Host`, q},
+		[2]string{`.["http-upgrade-opts"].headers.host`, q})
+	for _, typ := range []string{"http", "HTTP", "cns", "CNS"} {
+		group(`.type == "`+typ+`"`,
+			[2]string{`.headers.Host`, q},
+			[2]string{`.headers.host`, q})
+	}
+	group(`.["del-host"]`, [2]string{`.["del-host"]`, `false`})
+	group(`.del_host`, [2]string{`.del_host`, `false`})
+	for _, plugin := range []string{"v2ray-plugin", "V2ray-Plugin"} {
+		group(`.plugin == "`+plugin+`"`,
+			[2]string{`.["plugin-opts"].host`, q},
+			[2]string{`.["plugin-opts"].headers.Host`, q},
+			[2]string{`.["plugin-opts"].headers.host`, q})
+	}
+	group(`.type == "snell" and .["obfs-opts"].mode == "http"`,
+		[2]string{`.["obfs-opts"].host`, q})
 	if syncSNI {
-		cond := `.network == "ws" or .network == "WS" or .network == "websocket" or .network == "WebSocket" or .network == "http" or .network == "HTTP" or .type == "http" or .type == "HTTP" or .type == "trojan" or .tls == true`
-		exprs = append(exprs,
-			`(select(`+cond+`) | .servername) = `+q,
-			`(select(`+cond+`) | .sni) = `+q,
-			`(select(.["ws-opts"]) | .servername) = `+q,
-			`(select(.["ws-opts"]) | .sni) = `+q,
-			`(select(.["http-opts"]) | .servername) = `+q,
-			`(select(.["http-opts"]) | .sni) = `+q,
-		)
+		cond := `.network == "ws" or .network == "WS" or .network == "websocket" or .network == "WebSocket"` +
+			` or .network == "http" or .network == "HTTP" or .network == "h2" or .network == "H2" or .network == "http2"` +
+			` or .network == "grpc" or .network == "GRPC" or .network == "gun" or .network == "GUN"` +
+			` or .network == "xhttp" or .network == "XHTTP" or .network == "splithttp"` +
+			` or .network == "httpupgrade" or .network == "HttpUpgrade" or .network == "http-upgrade" or .network == "http_upgrade"` +
+			` or .type == "http" or .type == "HTTP" or .type == "cns" or .type == "CNS"` +
+			` or .type == "trojan" or .type == "anytls" or .tls == true`
+		group(cond,
+			[2]string{`.servername`, q},
+			[2]string{`.sni`, q})
+		for _, optsKey := range []string{"ws-opts", "http-opts", "h2-opts", "xhttp-opts", "http-upgrade-opts", "grpc-opts", "reality-opts"} {
+			group(`.["`+optsKey+`"]`,
+				[2]string{`.servername`, q},
+				[2]string{`.sni`, q})
+		}
+		group(`.["xhttp-opts"]["download-settings"]`,
+			[2]string{`.["xhttp-opts"]["download-settings"].servername`, q},
+			[2]string{`.["xhttp-opts"]["download-settings"].sni`, q})
+		for _, typ := range []string{"hysteria2", "hy2", "hysteria", "tuic"} {
+			group(`.type == "`+typ+`"`, [2]string{`.sni`, q})
+		}
+		for _, typ := range []string{"shadowtls", "shadow-tls"} {
+			group(`.type == "`+typ+`"`,
+				[2]string{`.host`, q},
+				[2]string{`.sni`, q})
+		}
+		group(`.["shadow-tls-opts"] and .["shadow-tls-opts"].enable != false`,
+			[2]string{`.["shadow-tls-opts"].host`, q},
+			[2]string{`.["shadow-tls-opts"].sni`, q})
+		for _, plugin := range []string{"shadow-tls", "shadowtls"} {
+			group(`.plugin == "`+plugin+`"`,
+				[2]string{`.["plugin-opts"].host`, q})
+		}
+		group(`.type == "snell" and .["obfs-opts"].mode == "tls"`,
+			[2]string{`.["obfs-opts"].host`, q})
+		group(`.type == "snell" and .["obfs-opts"].mode == "shadow-tls"`,
+			[2]string{`.["obfs-opts"].host`, q})
+		group(`.type == "snell" and .["obfs-opts"].mode == "shadowtls"`,
+			[2]string{`.["obfs-opts"].host`, q})
 	}
 	return exprs
 }
@@ -905,12 +1208,9 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	return yaml.Marshal(doc)
 }
 
-// applyCustomHost applies the custom Host to WebSocket, TCP HTTP masquerade
-// (http-opts) and plain HTTP proxy nodes simultaneously, plus TLS SNI when
-// enabled. Nodes the subscription ships without any Host (no ws-opts /
-// http-opts / headers at all, empty `ws-opts:`/`http-opts:` values, or
-// `network: websocket`) get the missing structure created, so a
-// vmess+ws or http node always carries the custom Host. Existing Host keys
+// applyCustomHost stamps every Host/authority field the kernel reads
+// (see customHostTargets) onto inline nodes, creating missing structure
+// so nodes shipped without any Host still carry it. Existing Host keys
 // are removed case-insensitively so lowercase `host` cannot shadow the
 // override or produce duplicate Host headers on the wire.
 func applyCustomHost(proxiesRaw any, host string, syncSNI bool) {
@@ -927,86 +1227,43 @@ func applyCustomHost(proxiesRaw any, host string, syncSNI bool) {
 		if !ok {
 			continue
 		}
-		proxyType, _ := proxy["type"].(string)
-		proxyType = strings.ToLower(strings.TrimSpace(proxyType))
-		network, _ := proxy["network"].(string)
-		network = strings.ToLower(strings.TrimSpace(network))
-		wsOpts, _ := proxy["ws-opts"].(map[string]any)
-		// 按键是否存在判断，不按值类型：订阅常把 ws-opts/http-opts 写成
-		// 空值（`ws-opts:` 后面没内容）或干脆不带 headers，节点本身仍是
-		// ws/http 传输，Host 照样要补上。显式 network 优先于残留的
-		// 另一类 opts，避免 Host 写进内核根本不用的那一侧。
-		_, hasWSOpts := proxy["ws-opts"]
-		_, hasHTTPOpts := proxy["http-opts"]
-		var isWS, isHTTP bool
-		switch network {
-		case "ws", "websocket":
-			isWS = true
-		case "http":
-			isHTTP = true
-		default:
-			isWS = hasWSOpts
-			isHTTP = hasHTTPOpts && !isWS
-		}
-		if proxyType == "http" && network != "ws" && network != "websocket" && network != "http" {
-			// 纯 HTTP 代理节点只认顶层 headers，残留的空 opts 不能把
-			// Host 截走。
-			isWS, isHTTP = false, false
-		}
-
-		if isWS {
-			if wsOpts == nil {
-				wsOpts = map[string]any{}
-				proxy["ws-opts"] = wsOpts
-			}
-			headers, _ := wsOpts["headers"].(map[string]any)
-			if headers == nil {
-				headers = map[string]any{}
-				wsOpts["headers"] = headers
-			}
-			setHeaderHostCI(headers, host)
-		}
-		if isHTTP && !isWS {
-			httpOpts, _ := proxy["http-opts"].(map[string]any)
-			if httpOpts == nil {
-				httpOpts = map[string]any{}
-				proxy["http-opts"] = httpOpts
-			}
-			if _, ok := httpOpts["path"]; !ok {
-				httpOpts["path"] = []any{"/"}
-			}
-			if _, ok := httpOpts["method"]; !ok {
-				httpOpts["method"] = "GET"
-			}
-			headers, _ := httpOpts["headers"].(map[string]any)
-			if headers == nil {
-				headers = map[string]any{}
-				httpOpts["headers"] = headers
-			}
-			setHeaderHostCI(headers, []any{host})
-		}
-		if proxyType == "http" && !isWS && !isHTTP {
-			// 纯 HTTP 代理节点：Host 写在顶层 headers，机场不带也补上。
-			headers, _ := proxy["headers"].(map[string]any)
-			if headers == nil {
-				headers = map[string]any{}
-				proxy["headers"] = headers
-			}
-			setHeaderHostCI(headers, host)
-		}
-		if syncSNI && (isWS || isHTTP || proxyType == "http" || proxyType == "trojan" || proxy["tls"] == true) {
-			proxy["servername"] = host
-			proxy["sni"] = host
+		for _, target := range customHostTargets(hostShapeFromMap(proxy), host, syncSNI) {
+			setHostTargetMap(proxy, target)
 		}
 	}
+}
+
+func setHostTargetMap(proxy map[string]any, target hostTarget) {
+	cur := proxy
+	for _, key := range target.Path[:len(target.Path)-1] {
+		next, _ := cur[key].(map[string]any)
+		if next == nil {
+			next = map[string]any{}
+			cur[key] = next
+		}
+		cur = next
+	}
+	leaf := target.Path[len(target.Path)-1]
+	if target.OnlyIfAbsent {
+		if _, ok := cur[leaf]; !ok {
+			cur[leaf] = target.Value
+		}
+		return
+	}
+	if target.CI {
+		setHeaderHostCI(cur, target.Value)
+		return
+	}
+	cur[leaf] = target.Value
 }
 
 // applyCustomHostProviders covers nodes that only exist inside
 // proxy-providers (the usual airport subscription shape): they never appear
 // in doc["proxies"], so the inline pass above cannot reach them. Instead
 // each provider gets override-expr rules appended (existing user rules are
-// kept, ours run last) that add the custom Host to vmess+ws / http nodes
-// even when the subscription ships them without any Host. Lowercase `host`
+// kept, ours run last) that add the custom Host to every transport/type
+// carrying one, even when the subscription ships nodes without any Host.
+// Lowercase `host`
 // is written with the same value because override-expr cannot delete keys
 // and the kernel picks a Host header case-insensitively.
 func applyCustomHostProviders(providersRaw any, host string, syncSNI bool) {

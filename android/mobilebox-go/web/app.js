@@ -2713,7 +2713,7 @@
       '<div class="field"><label class="field-label">Host</label>' +
       '<input class="input" id="hmHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
       '<label class="check-line"><input type="checkbox" id="hmHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
-      '<div class="card-note">保存后直接写进订阅原文，ws / http 节点原本没写 Host 的也会补上，编辑 YAML 里能看到；取消 Host 恢复节点原来的 Host/SNI。</div>' +
+      '<div class="card-note">保存后直接写进订阅原文：ws/http/h2/xhttp/httpupgrade、http/cns、ss 插件、snell 混淆等有 Host 的节点原本没写也会补上，编辑 YAML 里能看到；同步 SNI 时 grpc/anytls/hy2/tuic/shadow-tls 等 SNI 一并改。取消 Host 恢复节点原来的 Host/SNI。</div>' +
       '<div class="modal-actions">' +
         (cur ? '<button class="btn danger" id="hmHostOff">取消 Host</button>' : '') +
         '<button class="btn primary" id="hmHostSave">' + (on ? '保存' : '保存并启用') + '</button>' +
