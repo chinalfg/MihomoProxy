@@ -3,6 +3,7 @@ package mobilebox
 import (
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -34,8 +35,49 @@ var corePresets = []corePreset{
 }
 
 // openPresetFile reads a bundled preset file; tests may replace it.
+// The bundled core also ships as preset/dance-rs.gz.b64.NN (base64 text
+// chunks) so it can travel through text-only repository pushes; when the raw
+// .gz is absent the chunks are decoded transparently and callers see the
+// same gzip stream.
 var openPresetFile = func(name string) (io.ReadCloser, error) {
-	return embedded.Open(name)
+	f, err := embedded.Open(name)
+	if err == nil {
+		return f, nil
+	}
+	if strings.HasSuffix(name, ".gz") {
+		var readers []io.Reader
+		var closers []io.Closer
+		for i := 0; ; i++ {
+			part, partErr := embedded.Open(fmt.Sprintf("%s.b64.%02d", name, i))
+			if partErr != nil {
+				break
+			}
+			readers = append(readers, part)
+			closers = append(closers, part)
+		}
+		if len(readers) > 0 {
+			return &decodedPresetFile{
+				Reader:  base64.NewDecoder(base64.StdEncoding, io.MultiReader(readers...)),
+				closers: closers,
+			}, nil
+		}
+	}
+	return nil, err
+}
+
+type decodedPresetFile struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (d *decodedPresetFile) Close() error {
+	var err error
+	for _, c := range d.closers {
+		if e := c.Close(); err == nil {
+			err = e
+		}
+	}
+	return err
 }
 
 func findPreset(id string) (corePreset, bool) {
@@ -81,7 +123,12 @@ func presetUnpackedSize(name string) int64 {
 	defer f.Close()
 	seekable, ok := f.(io.ReadSeeker)
 	if !ok {
-		return 0
+		// Base64-decoded preset: read the stream and parse the trailer.
+		raw, err := io.ReadAll(io.LimitReader(f, maxCoreSize+1))
+		if err != nil || len(raw) < 18 {
+			return 0
+		}
+		return int64(binary.LittleEndian.Uint32(raw[len(raw)-4:]))
 	}
 	end, err := seekable.Seek(0, io.SeekEnd)
 	if err != nil || end < 18 {
