@@ -392,6 +392,11 @@ func (s *appState) stopCore() {
 	s.coreMu.Lock()
 	defer s.coreMu.Unlock()
 	if !s.running {
+		// 内核已死但 TProxy 规则可能残留（死亡清理失败），停机再清一次，
+		// 否则规则指向死端口全机断网。
+		if s.ext.rules {
+			s.cleanupTproxyRulesLocked()
+		}
 		return
 	}
 	if s.ext.cmd != nil {
@@ -479,6 +484,8 @@ type patchOptions struct {
 	syncSNI    bool
 	kernel     map[string]any
 	tunStack   string // TUN 接管时的栈：mips（默认）/ gvisor
+	bypassUID  int    // eBPF 绕过 App 自身 uid（防后端流量回环），0=不下发
+	ebpfCgroup string // root 探测到的 cgroup v2 路径，用户没写时下发
 }
 
 // patchConfig injects the takeover fields for the given mode ("tun",
@@ -797,20 +804,41 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	case "ebpf":
 		// 内核认 tun.stack=ebpf（等价 ebpf.enable）：cgroup 重定向把流量
 		// 送进 tproxy 入站。不能带 file-descriptor，否则内核还会 attach
-		// VPN TUN 双重接管。需要 root + cgroup v2，加载失败内核只告警。
+		// VPN TUN 双重接管。内核经 su 以 root 运行，加载失败 App 直接报错。
+		// 用户写的 cgroup-path/bypass-uid 保留；没写则下发探测路径与
+		// App 自身 uid 绕过（后端订阅下载等不进代理防回环）。
 		tun["enable"] = true
 		tun["stack"] = "ebpf"
 		delete(tun, "file-descriptor")
-		doc["ebpf"] = map[string]any{"enable": true}
-		doc["tproxy-port"] = 7893
+		ebpfCfg, _ := doc["ebpf"].(map[string]any)
+		if ebpfCfg == nil {
+			ebpfCfg = map[string]any{}
+		}
+		ebpfCfg["enable"] = true
+		if _, ok := ebpfCfg["cgroup-path"]; !ok {
+			if _, ok := ebpfCfg["cgroup_path"]; !ok && opts.ebpfCgroup != "" {
+				ebpfCfg["cgroup-path"] = opts.ebpfCgroup
+			}
+		}
+		if _, ok := ebpfCfg["bypass-uid"]; !ok {
+			if _, ok := ebpfCfg["bypass_uid"]; !ok && opts.bypassUID > 0 {
+				ebpfCfg["bypass-uid"] = opts.bypassUID
+			}
+		}
+		doc["ebpf"] = ebpfCfg
+		doc["tproxy-port"] = tproxyInboundPort
+		// DNS 劫持目标固定 1053（TProxy nat 重定向 / eBPF 53 进内核），
+		// 配置写了别的监听端口会让劫持落空。
+		dns["listen"] = "127.0.0.1:1053"
 	case "tproxy":
-		// 只起透明入站，流量靠 iptables TPROXY/REDIRECT 送进来（需 root
-		// 规则，App 不代设）。TUN 关掉，不建 VPN。
+		// 透明入站 + App 经 su 下发 iptables 规则把流量送进来。
+		// TUN 关掉，不建 VPN。
 		tun["enable"] = false
 		delete(tun, "stack")
 		delete(tun, "file-descriptor")
 		doc["ebpf"] = map[string]any{"enable": false}
-		doc["tproxy-port"] = 7893
+		doc["tproxy-port"] = tproxyInboundPort
+		dns["listen"] = "127.0.0.1:1053"
 	default: // tun：系统 VPN TUN，栈由设置-通用选（mips 默认 / gvisor）
 		tun["enable"] = true
 		tun["stack"] = normalizeTunStackType(opts.tunStack)

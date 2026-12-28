@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private static final int VPN_REQUEST = 1001;
     private static final int FILE_CHOOSER = 1002;
     // 后台超过这个时长回前台就做一次页面自检：渲染进程常在这段时间被系统回收
-    private static final long LONG_BACKGROUND_MS = 30_000;
+    private static final long LONG_BACKGROUND_MS = 5_000;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -40,6 +40,8 @@ public class MainActivity extends Activity {
     private long lastRenderGoneMs = 0;
     private int renderGoneStreak = 0;
     private int healthSeq = 0;
+    private int loadSeq = 0;
+    private int frozenStreak = 0;
     private boolean destroyed = false;
 
     @Override
@@ -113,7 +115,12 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView v, String url) {
-                loadRetryCount = 0;
+                loadSeq++;
+                // 加载完成不等于画出来了：JS 崩了 DOM 是空的也会走这里。
+                // 延迟探一次，空页自动重载（次数与主框架失败共用上限防死循环）。
+                mainHandler.postDelayed(() -> {
+                    if (!destroyed && webView == v) checkPageAlive();
+                }, 2_500);
             }
 
             @Override
@@ -183,7 +190,18 @@ public class MainActivity extends Activity {
         }
         try {
             long port = Mobilebox.port();
+            final int seq = ++loadSeq;
             view.loadUrl("http://127.0.0.1:" + port + "/");
+            // 本地服务挂住不回时 onReceivedError 不触发，会一直白屏：
+            // 10 秒没 onPageFinished 就重试（上限同主框架失败）。
+            mainHandler.postDelayed(() -> {
+                if (destroyed || webView != view || seq != loadSeq) return;
+                if (loadRetryCount < 6) {
+                    loadRetryCount++;
+                    Log.w(MihomoBoxApp.TAG, "main frame load timeout, retry " + loadRetryCount);
+                    loadHome(view);
+                }
+            }, 10_000);
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "load url failed", t);
             Toast.makeText(this, "初始化失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
@@ -223,18 +241,52 @@ public class MainActivity extends Activity {
             view.evaluateJavascript(
                 "(function(){try{var v=document.getElementById('view');"
                 + "var t=document.getElementById('tabbar');"
-                + "return JSON.stringify({v:v?v.innerHTML.length:0,t:t?t.innerHTML.length:0});"
+                + "return JSON.stringify({v:v?v.innerHTML.length:0,t:t?t.innerHTML.length:0,"
+                + "r:document.readyState,h:window.__mbHeartbeat?Date.now()-window.__mbHeartbeat:-1});"
                 + "}catch(e){return 'err';}})()",
                 value -> {
                     if (seq != healthSeq || destroyed || webView != view) return;
                     answered[0] = true;
-                    // evaluateJavascript 回的是带转义的 JSON 字符串，先去反斜杠再判
                     String flat = value == null ? "" : value.replace("\\", "");
-                    if (value == null || "null".equals(value) || "\"err\"".equals(value)
-                            || flat.contains("\"v\":0") && flat.contains("\"t\":0")) {
-                        Log.w(MihomoBoxApp.TAG, "page blank after background, reloading: " + value);
-                        loadHome(view);
+                    if (flat.contains("\"r\":\"loading\"") || flat.contains("\"r\":\"interactive\"")) {
+                        // 还在加载就别判白屏重载，1.5 秒后再探一次
+                        mainHandler.postDelayed(() -> {
+                            if (!destroyed && webView == view) checkPageAlive();
+                        }, 1_500);
+                        return;
+                    }
+                    boolean blank = value == null || "null".equals(value) || "\"err\"".equals(value)
+                            || (flat.contains("\"v\":0") && flat.contains("\"t\":0"));
+                    // 心跳停了说明页面定时器被冻住（evaluate 还能回），重载恢复
+                    boolean frozen = false;
+                    try {
+                        int hi = flat.indexOf("\"h\":");
+                        if (hi >= 0) {
+                            int hj = hi + 4;
+                            while (hj < flat.length() && "-0123456789".indexOf(flat.charAt(hj)) >= 0) hj++;
+                            long age = Long.parseLong(flat.substring(hi + 4, hj));
+                            frozen = age > 5_000;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (frozen && !blank && frozenStreak == 0) {
+                        // 回前台头一秒心跳可能还没 tick，先复探一次防误重载
+                        frozenStreak = 1;
+                        mainHandler.postDelayed(() -> {
+                            if (!destroyed && webView == view) checkPageAlive();
+                        }, 1_500);
+                        return;
+                    }
+                    if (blank || frozen) {
+                        if (loadRetryCount < 6) {
+                            loadRetryCount++;
+                            Log.w(MihomoBoxApp.TAG, "page blank/frozen, reloading "
+                                    + loadRetryCount + ": " + value);
+                            loadHome(view);
+                        }
                     } else {
+                        frozenStreak = 0;
+                        loadRetryCount = 0;
                         forceRepaint(view);
                     }
                 });
@@ -245,7 +297,7 @@ public class MainActivity extends Activity {
         }
         mainHandler.postDelayed(() -> {
             if (seq == healthSeq && !answered[0] && !destroyed && webView == view) {
-                Log.w(MihomoBoxApp.TAG, "page probe timeout after background, rebuilding");
+                Log.w(MihomoBoxApp.TAG, "page probe timeout, rebuilding");
                 rebuildWebView();
             }
         }, 2_500);
@@ -253,18 +305,12 @@ public class MainActivity extends Activity {
 
     private void forceRepaint(WebView view) {
         try {
-            view.setLayerType(View.LAYER_TYPE_NONE, null);
+            // 不切 layer type：部分机型 WebView 切硬件层会把画面切没。
+            view.requestLayout();
             view.invalidate();
-            mainHandler.post(() -> {
-                if (destroyed || webView != view) return;
-                try {
-                    view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-                    view.invalidate();
-                    view.evaluateJavascript(
-                        "window.dispatchEvent(new Event('resize'))", null);
-                } catch (Throwable ignored) {
-                }
-            });
+            view.postInvalidateOnAnimation();
+            view.evaluateJavascript(
+                "window.dispatchEvent(new Event('resize'))", null);
         } catch (Throwable ignored) {
         }
     }

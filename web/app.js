@@ -561,7 +561,7 @@
     return '<div class="tun-stack">' +
       '<div class="tun-stack-head"><h4>接管方式</h4>' +
       '<span class="pill blue">' + takeoverLabel(cur) + '</span></div>' +
-      '<p class="tun-stack-note">TUN 走系统 VPN；eBPF/TProxy 不建 VPN，需要 root，没 root 时流量不会被接管。切换后会自动重启内核生效。</p>' +
+      '<p class="tun-stack-note">TUN 走系统 VPN；eBPF/TProxy 不建 VPN，经 su 以 root 拉起内核（首次弹 Magisk 授权，没 root/未授权会启动失败不再假运行），TProxy 规则由 App 自动下发/清理。分应用代理仅 TUN 生效。切换后会自动重启内核生效。</p>' +
       '<div class="segmented pill-seg">' +
       '<button data-tun-stack="tun" class="' + (cur === 'tun' ? 'active' : '') + '">TUN</button>' +
       '<button data-tun-stack="ebpf" class="' + (cur === 'ebpf' ? 'active' : '') + '">eBPF</button>' +

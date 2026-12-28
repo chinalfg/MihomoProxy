@@ -59,8 +59,11 @@ type extCoreState struct {
 	cmd      *exec.Cmd
 	fd       *os.File
 	done     chan struct{}
-	pid      int
+	pid      int // 内核进程 pid（su 拉起时取 pidfile，不是 su 的 pid）
 	stopping bool
+	mode     string // 本次启动的接管方式 tun/ebpf/tproxy
+	root     *rootProbe
+	rules    bool // TProxy iptables 规则已下发（停机/死亡必须清理）
 }
 
 // ---------------------------------------------------------------- storage
@@ -811,13 +814,24 @@ func newCoreID() string {
 // ---------------------------------------------------------------- external process
 
 type lastLineBox struct {
-	mu   sync.Mutex
-	text string
+	mu         sync.Mutex
+	text       string
+	ebpfOK     bool
+	ebpfFail   string
+	tproxyFail string
 }
 
 func (b *lastLineBox) set(v string) {
 	b.mu.Lock()
 	b.text = v
+	switch classifyTakeoverLog(v) {
+	case "ebpf-ok":
+		b.ebpfOK = true
+	case "ebpf-fail":
+		b.ebpfFail = v
+	case "tproxy-fail":
+		b.tproxyFail = v
+	}
 	b.mu.Unlock()
 }
 
@@ -825,6 +839,13 @@ func (b *lastLineBox) get() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.text
+}
+
+// takeoverState 返回 eBPF 是否已加载、eBPF/TProxy 失败日志行。
+func (b *lastLineBox) takeoverState() (ebpfOK bool, ebpfFail, tproxyFail string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ebpfOK, b.ebpfFail, b.tproxyFail
 }
 
 // stripLogANSI removes CSI color sequences emitted by Rust tracing colors.
@@ -935,8 +956,26 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 		}
 	}
 
+	mode := s.takeoverMode()
+	var root *rootProbe
 	strategies := []string{"file"}
-	if runtime.GOOS == "android" {
+	if mode != "tun" {
+		// eBPF/TProxy 必须 root：没 root 直接失败，不再假启动。
+		// 顺带清掉上次残留的 TProxy 规则（App 被杀时规则还在）。
+		probe, err := probeRoot()
+		if err != nil {
+			if tunFile != nil {
+				_ = tunFile.Close()
+			}
+			return err
+		}
+		root = probe
+		if out, err := runRoot(root.su, tproxyCleanupScript(), 15*time.Second); err != nil {
+			s.appendLog("warn", "[app] 清理残留 TProxy 规则失败: "+err.Error()+" "+strings.TrimSpace(out))
+		}
+		s.appendLog("info", "[app] 接管方式 "+mode+"，经 su 以 root 启动内核")
+		strategies = []string{"su"}
+	} else if runtime.GOOS == "android" {
 		// Android 10+ refuses to exec files from the app data directory (W^X),
 		// so let the system linker64 load the core instead; plain exec is kept
 		// as a fallback. memfd no longer works on Android 14+
@@ -945,7 +984,7 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	}
 	var lastErr error
 	for _, strategy := range strategies {
-		cmd, last, cleanup, err := s.prepareExternalStart(bin, raw, runPath, tunFile, strategy)
+		cmd, last, cleanup, err := s.prepareExternalStart(bin, raw, runPath, tunFile, strategy, root)
 		if err != nil {
 			lastErr = err
 			continue
@@ -966,10 +1005,53 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 		s.ext.fd = tunFile
 		s.ext.done = done
 		s.ext.pid = cmd.Process.Pid
+		if strategy == "su" {
+			// su 的 pid 不是内核 pid：shell exec 前把 $$ 写进 pidfile，
+			// exec 后同 pid 即内核。等它出现，CPU/内存与停机都按它算。
+			pidPath := filepath.Join(s.configDir, "core.pid")
+			for i := 0; i < 40; i++ {
+				if pid := readPidFile(pidPath); pid > 0 {
+					s.ext.pid = pid
+					break
+				}
+				select {
+				case <-done:
+					i = 40
+				default:
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
+		}
 		s.ext.stopping = false
+		s.ext.mode = mode
+		s.ext.root = root
+		s.ext.rules = false
 		s.lastFD = fd
 		go s.awaitExternalCore(cmd, done)
-		return s.waitExternalReady(done, last)
+		if err := s.waitExternalReady(done, last, mode); err != nil {
+			return err
+		}
+		if mode == "tproxy" {
+			// 内核就绪后再下发规则，避免流量被送进未监听的端口。
+			out, err := runRoot(root.su, tproxySetupScript(os.Getuid()), 20*time.Second)
+			if err != nil || !strings.Contains(out, "MBOX_TPROXY_OK") {
+				s.appendLog("error", "[app] TProxy 规则下发失败: "+strings.TrimSpace(out))
+				// 脚本中途失败可能已装一半规则，先清干净再停内核。
+				_, _ = runRoot(root.su, tproxyCleanupScript(), 15*time.Second)
+				s.killExternalCoreLocked()
+				s.setRunning(false)
+				if err == nil {
+					err = errors.New("iptables 规则未生效")
+				}
+				return fmt.Errorf("TProxy 接管失败（iptables 规则下发）: %w", err)
+			}
+			s.ext.rules = true
+			if strings.Contains(out, "V6_FAIL") {
+				s.appendLog("warn", "[app] TProxy IPv6 规则下发失败，IPv6 流量将直连")
+			}
+			s.appendLog("info", "[app] TProxy 规则已下发（OUTPUT 标记 -> PREROUTING TPROXY :7893，DNS 劫持 1053）")
+		}
+		return nil
 	}
 	if tunFile != nil {
 		_ = tunFile.Close()
@@ -983,7 +1065,7 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 // prepareExternalStart builds the child command and writes its runtime config.
 // It returns the shared "last log line" box and a cleanup function for
 // temporary descriptors created here.
-func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, tunFile *os.File, strategy string) (*exec.Cmd, *lastLineBox, func(), error) {
+func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, tunFile *os.File, strategy string, root *rootProbe) (*exec.Cmd, *lastLineBox, func(), error) {
 	files := []*os.File{}
 	cleanup := func() {}
 	if strategy == "memfd" {
@@ -1007,6 +1089,13 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		syncSNI:    s.hostSyncSNI(),
 		kernel:     s.kernelSettings(),
 		tunStack:   s.tunStackType(),
+		bypassUID:  os.Getuid(),
+		ebpfCgroup: func() string {
+			if root != nil {
+				return root.cgroup
+			}
+			return ""
+		}(),
 	})
 	if err != nil {
 		cleanup()
@@ -1029,6 +1118,22 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		// linker, which then maps and runs the core from the app data dir.
 		path = androidLinker
 		args = append([]string{bin}, args...)
+	case "su":
+		// eBPF/TProxy：经 su 以 root 拉起。shell 先写 pidfile 再 exec，
+		// exec 后 pid 不变即内核 pid；LD_LIBRARY_PATH 指向内核目录
+		// （libc++_shared.so 在那里）。配置/内核都在 App 数据目录，
+		// root 可读。
+		if root == nil || root.su == "" {
+			return nil, nil, cleanup, errors.New("eBPF/TProxy 需要 root：su 不可用")
+		}
+		pidPath := filepath.Join(s.configDir, "core.pid")
+		_ = os.Remove(pidPath)
+		script := "echo $$ > " + shellQuote(pidPath) +
+			"; LD_LIBRARY_PATH=" + shellQuote(filepath.Dir(bin)) +
+			" exec " + shellQuote(androidLinker) + " " + shellQuote(bin) +
+			" -d " + shellQuote(s.configDir) + " -f " + shellQuote(runPath)
+		path = root.su
+		args = []string{"-c", script}
 	}
 	cmd := exec.Command(path, args...)
 	cmd.ExtraFiles = files
@@ -1090,10 +1195,14 @@ func (s *appState) awaitExternalCore(cmd *exec.Cmd, done chan struct{}) {
 		return
 	}
 	stopping := s.ext.stopping
+	rules, root := s.ext.rules, s.ext.root
 	s.ext.cmd = nil
 	s.ext.done = nil
 	s.ext.pid = 0
 	s.ext.stopping = false
+	s.ext.mode = ""
+	s.ext.root = nil
+	s.ext.rules = false
 	if s.ext.fd != nil {
 		_ = s.ext.fd.Close()
 		s.ext.fd = nil
@@ -1107,6 +1216,14 @@ func (s *appState) awaitExternalCore(cmd *exec.Cmd, done chan struct{}) {
 	s.cpuAt = time.Time{}
 	s.cpuHist = nil
 	s.coreMu.Unlock()
+	if rules && root != nil {
+		// 内核死了规则还指向 7893 会全机断网，立刻清掉。
+		if out, err := runRoot(root.su, tproxyCleanupScript(), 15*time.Second); err != nil {
+			s.appendLog("warn", "[app] 内核退出后清理 TProxy 规则失败: "+err.Error()+" "+strings.TrimSpace(out))
+		} else {
+			s.appendLog("info", "[app] TProxy 规则已清理")
+		}
+	}
 	if stopping {
 		s.appendLog("info", "external core stopped")
 		return
@@ -1120,7 +1237,7 @@ func (s *appState) awaitExternalCore(cmd *exec.Cmd, done chan struct{}) {
 	}
 }
 
-func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) error {
+func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox, mode string) error {
 	deadline := time.Now().Add(coreReadyWait)
 	for {
 		select {
@@ -1145,6 +1262,38 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) erro
 		return errors.New("外部内核启动失败（进程提前退出，请查看实时日志）")
 	default:
 	}
+	// 接管真生效校验：控制接口活着不等于流量被接管。eBPF 加载失败
+	// 内核只告警照常 ready，以前就是这样假运行的；现在直接报错停机。
+	if mode == "ebpf" {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			ok, fail, _ := last.takeoverState()
+			if ok {
+				s.appendLog("info", "[app] eBPF 重定向已加载")
+				break
+			}
+			if fail != "" {
+				s.killExternalCoreLocked()
+				return fmt.Errorf("eBPF 接管失败: %s", fail)
+			}
+			select {
+			case <-done:
+				return errors.New("外部内核启动失败（进程提前退出，请查看实时日志）")
+			default:
+			}
+			if time.Now().After(deadline) {
+				s.killExternalCoreLocked()
+				return errors.New("eBPF 接管失败：内核未报告 eBPF 加载成功（导入的内核可能不支持 eBPF，请用内置 Dance RS）")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if mode == "tproxy" || mode == "ebpf" {
+		if _, _, fail := last.takeoverState(); fail != "" {
+			s.killExternalCoreLocked()
+			return fmt.Errorf("TProxy 接管失败: %s", fail)
+		}
+	}
 	s.setRunning(true)
 	s.startedAt = time.Now()
 	s.cpuPID = 0
@@ -1155,15 +1304,49 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) erro
 	return nil
 }
 
+// cleanupTproxyRulesLocked 清理 TProxy iptables 规则。调用方持 coreMu。
+func (s *appState) cleanupTproxyRulesLocked() {
+	if s.ext.root == nil {
+		s.ext.rules = false
+		return
+	}
+	out, err := runRoot(s.ext.root.su, tproxyCleanupScript(), 15*time.Second)
+	if err != nil {
+		s.appendLog("warn", "[app] 清理 TProxy 规则失败: "+err.Error()+" "+strings.TrimSpace(out))
+		return // 保留 rules 标记，停机时可重试
+	}
+	s.ext.rules = false
+	s.appendLog("info", "[app] TProxy 规则已清理")
+}
+
 // killExternalCoreLocked terminates the child process. Callers must hold
 // appState.coreMu.
 func (s *appState) killExternalCoreLocked() {
 	cmd := s.ext.cmd
 	if cmd == nil {
+		if s.ext.rules {
+			s.cleanupTproxyRulesLocked()
+		}
 		return
 	}
 	s.ext.stopping = true
 	done := s.ext.done
+	// 先清规则再杀内核：停机后流量立刻恢复直连，不指向死端口。
+	if s.ext.rules {
+		s.cleanupTproxyRulesLocked()
+	}
+	if s.ext.root != nil && s.ext.pid > 0 {
+		// root 内核普通 uid 杀不掉，经 su 发 TERM（内核收到后 detach
+		// eBPF 再退出），超时再 KILL。只杀 su 本身会留下孤儿内核。
+		_, _ = runRoot(s.ext.root.su, fmt.Sprintf("kill -TERM %d 2>/dev/null; true", s.ext.pid), 10*time.Second)
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				_, _ = runRoot(s.ext.root.su, fmt.Sprintf("kill -KILL %d 2>/dev/null; true", s.ext.pid), 10*time.Second)
+			}
+		}
+	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -1177,6 +1360,8 @@ func (s *appState) killExternalCoreLocked() {
 	s.ext.done = nil
 	s.ext.pid = 0
 	s.ext.stopping = false
+	s.ext.mode = ""
+	s.ext.root = nil
 	if s.ext.fd != nil {
 		_ = s.ext.fd.Close()
 		s.ext.fd = nil
