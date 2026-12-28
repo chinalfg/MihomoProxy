@@ -30,7 +30,9 @@ import mobilebox.Mobilebox;
  * Notification-only service for the flow monitor. No draggable floating
  * window: it runs in the foreground, periodically asks the Go backend
  * (POST /api/unicom/overlay/query) for the rendered text and shows it in
- * the notification shade (VPN notification second line when VPN is on).
+ * the notification shade. It shares channel+ID with the VPN service's
+ * foreground notification, so the shade only ever shows this one
+ * 「流量通知」entry — no separate 「Mihomo Proxy 运行中」.
  */
 public class UnicomOverlayService extends Service {
     public static final String ACTION_START = "com.mihomobox.app.OVERLAY_START";
@@ -93,23 +95,30 @@ public class UnicomOverlayService extends Service {
                 .setShowWhen(false)
                 .setContentIntent(pi)
                 .setOngoing(true);
+        // 与 VPN 前台服务共用同一条通知：标题恒为「流量通知」，
+        // 正文是流量内容（折叠一行、展开多行），没数据时回退提示。
+        builder.setContentTitle("流量通知");
         String t = lastText;
-        if (MihomoVpnService.isNotificationActive()) {
-            // 流量内容已显示在 VPN 通知第二行，这里不再重复一份
-            builder.setContentTitle("流量通知");
-            builder.setContentText("点击回到 Mihomo Proxy");
-        } else if (t != null && !t.trim().isEmpty()) {
-            // VPN 没运行时才由本通知显示流量内容（折叠一行、展开多行）
-            builder.setContentTitle(t.trim().replace("\n", " · "));
+        if (t != null && !t.trim().isEmpty()) {
+            builder.setContentText(t.trim().replace("\n", " · "));
             builder.setStyle(new Notification.BigTextStyle().bigText(t.trim()));
         } else {
-            builder.setContentTitle("流量通知");
             builder.setContentText("点击回到 Mihomo Proxy");
+        }
+        // VPN 运行时把「停止」按钮带在这条唯一的通知上（设置可关）
+        if (MihomoVpnService.isNotificationActive()
+                && AppGeneralStore.get(this, AppGeneralStore.KEY_NOTIF_STOP)) {
+            Intent stop = new Intent(this, MihomoVpnService.class);
+            stop.setAction(MihomoVpnService.ACTION_STOP);
+            PendingIntent stopPi = PendingIntent.getForegroundService(this, 1, stop,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(
+                    android.R.drawable.ic_media_pause, "停止", stopPi).build());
         }
         return builder.build();
     }
 
-    /** VPN 通知出现/消失时调用：流量内容在两条通知间交接，始终只显示一份。 */
+    /** VPN 启停时调用：刷新共用通知（停止按钮随 VPN 状态出现/消失）。 */
     public static void refreshNotification() {
         UnicomOverlayService svc = instance;
         if (svc == null || !running) return;
@@ -121,13 +130,14 @@ public class UnicomOverlayService extends Service {
 
     private void pushTextToNotifications(String text) {
         lastText = text == null ? "" : text;
-        // VPN 通知第二行同步显示（替代「流量正在通过 Mihomo 内核」）；
-        // 本通知只在 VPN 没运行时才显示同一份内容，避免重复
+        // 同一条共用通知：VPN 在时由它刷新（带停止按钮），不在时自己刷新
         MihomoVpnService.updateOverlayText(lastText);
-        try {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.notify(NOTIFY_ID, buildNotification());
-        } catch (Throwable ignored) { }
+        if (!MihomoVpnService.isNotificationActive()) {
+            try {
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm != null) nm.notify(NOTIFY_ID, buildNotification());
+            } catch (Throwable ignored) { }
+        }
     }
 
     @Override
@@ -179,6 +189,7 @@ public class UnicomOverlayService extends Service {
                         shutdown();
                         return;
                     }
+                    pushTextToNotifications(text);
                 });
             } catch (Throwable t) {
                 Log.w(MihomoBoxApp.TAG, "overlay refresh failed: " + t.getMessage());
@@ -220,14 +231,20 @@ public class UnicomOverlayService extends Service {
     }
 
     private void shutdown() {
-        MihomoVpnService.updateOverlayText("");
         running = false;
         generation++;
         handler.removeCallbacks(refreshTask);
+        // VPN 还在时别把共用通知删掉：DETACH 后交回 VPN 续挂
+        // （正文清掉流量、回退「点击回到 Mihomo Proxy」）；
+        // VPN 不在时才 REMOVE，通知随本服务一起消失。
+        boolean vpnActive = MihomoVpnService.isNotificationActive();
         try {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopForeground(vpnActive
+                    ? STOP_FOREGROUND_DETACH : STOP_FOREGROUND_REMOVE);
         } catch (Throwable ignored) {
         }
+        MihomoVpnService.updateOverlayText("");
+        MihomoVpnService.refreshNotification();
         stopSelf();
         log("info", "流量通知已停止");
     }

@@ -18,17 +18,19 @@ public class MihomoVpnService extends VpnService {
     public static final String ACTION_START = "com.mihomobox.app.START";
     public static final String ACTION_STOP = "com.mihomobox.app.STOP";
     public static final String ACTION_REFRESH_NOTIFICATION = "com.mihomobox.app.REFRESH_NOTIFICATION";
-    private static final String CHANNEL_ID = "mihomobox_vpn";
-    private static final int NOTIFY_ID = 1001;
+    // 与流量通知共用同一频道+同一 ID：两个前台服务只挂一条通知，
+    // 就是「流量通知」那条，不再另出「Mihomo Proxy 运行中」。
+    private static final String CHANNEL_ID = "mihomobox_overlay";
+    private static final int NOTIFY_ID = 2001;
 
     private static volatile String lastError = "";
-    // 悬浮窗流量内容（时/剩/耗…）显示在 VPN 通知第二行，替代旧的
-    // 「流量正在通过 Mihomo 内核」；悬浮窗没启动/没数据时为空、不显示那行。
+    // 流量通知内容（时/剩/耗…）；流量通知没启动/没数据时为空，
+    // 通知正文回退「点击回到 Mihomo Proxy」。
     private static volatile String overlayText = "";
     private static volatile MihomoVpnService instance;
     private volatile boolean foreground = false;
 
-    /** VPN 前台通知在不在：流量内容只显示一份，VPN 在时归它显示。 */
+    /** VPN 前台服务在不在：决定共用通知上要不要带「停止」按钮。 */
     public static boolean isNotificationActive() {
         MihomoVpnService svc = instance;
         return svc != null && svc.foreground;
@@ -44,6 +46,16 @@ public class MihomoVpnService extends VpnService {
                 if (nm != null) nm.notify(NOTIFY_ID, svc.buildNotification());
             } catch (Throwable ignored) { }
         }
+    }
+
+    /** 流量通知服务停掉时调用：共用通知交回 VPN 前台服务继续挂着。 */
+    public static void refreshNotification() {
+        MihomoVpnService svc = instance;
+        if (svc == null || !svc.foreground) return;
+        try {
+            NotificationManager nm = svc.getSystemService(NotificationManager.class);
+            if (nm != null) nm.notify(NOTIFY_ID, svc.buildNotification());
+        } catch (Throwable ignored) { }
     }
 
     // 状态机：IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE。
@@ -78,7 +90,7 @@ public class MihomoVpnService extends VpnService {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "Mihomo Proxy", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, "流量通知", NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
@@ -90,8 +102,9 @@ public class MihomoVpnService extends VpnService {
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("Mihomo Proxy 运行中")
+                .setContentTitle("流量通知")
                 .setSmallIcon(R.drawable.ic_launcher)
+                .setShowWhen(false)
                 .setContentIntent(pi)
                 .setOngoing(true);
         String ov = overlayText;
@@ -99,6 +112,8 @@ public class MihomoVpnService extends VpnService {
             // 折叠时一行显示（换行变间隔符），展开时 BigText 显示原样多行
             builder.setContentText(ov.replace("\n", " · "));
             builder.setStyle(new Notification.BigTextStyle().bigText(ov));
+        } else {
+            builder.setContentText("点击回到 Mihomo Proxy");
         }
         // 设置 → 常规 → 通知栏显示停止按钮
         if (AppGeneralStore.get(this, AppGeneralStore.KEY_NOTIF_STOP)) {
@@ -136,7 +151,7 @@ public class MihomoVpnService extends VpnService {
         try {
             startForeground(NOTIFY_ID, buildNotification());
             foreground = true;
-            // 流量内容改由 VPN 通知显示，悬浮窗自己的通知别再重复一份
+            // 与流量通知共用同一条通知，刷新成带停止按钮的版本
             UnicomOverlayService.refreshNotification();
         } catch (Throwable t) {
             foreground = false;
@@ -280,12 +295,15 @@ public class MihomoVpnService extends VpnService {
             Mobilebox.coreStop();
         } catch (Throwable ignored) {
         }
+        // 流量通知服务还在时别把共用通知删掉：DETACH 后由它刷新续挂；
+        // 它不在时才 REMOVE，通知随 VPN 一起消失。
+        boolean overlayRunning = UnicomOverlayService.isRunning();
         try {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopForeground(overlayRunning
+                    ? STOP_FOREGROUND_DETACH : STOP_FOREGROUND_REMOVE);
         } catch (Throwable ignored) {
         }
         foreground = false;
-        // VPN 通知没了，流量内容交回悬浮窗自己的通知显示（仍只一份）
         UnicomOverlayService.refreshNotification();
         stopSelf();
     }

@@ -3439,7 +3439,7 @@
       '<button class="btn sm" id="ovSave">保存</button>' +
       '<button class="btn sm primary" id="ovToggle">' + (show ? '停止' : '启动') + '</button>' +
       '</div>' +
-      '<div class="card-note">已无可拖动悬浮窗，流量只显示在通知栏里一份：VPN 运行时显示在 VPN 通知第二行，流量通知自己的通知不重复；VPN 没运行时才显示在流量通知里。下拉通知展开可看多行。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
+      '<div class="card-note">已无可拖动悬浮窗，通知栏只剩这一条「流量通知」：VPN 运行时停止按钮也在这条上，不再另出「运行中」通知。下拉通知展开可看多行。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
       '</section>';
     return html;
   }
