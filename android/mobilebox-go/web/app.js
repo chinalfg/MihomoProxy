@@ -2073,7 +2073,7 @@
     const hostOn = !!(hh.enabled && hostVal);
     const hostLine = hostVal
       ? '<div class="bb-host-line"><span class="bb-host-main">自定义 Host <b>' + esc(hostVal) + '</b>' +
-        '<span class="bb-host-state">' + (hostOn ? '已启用' + (hh.sync_sni !== false ? ' · 同步 SNI' : '') + ' · 已应用到订阅节点' : '已保存，未启用') + '</span></span>' +
+        '<span class="bb-host-state">' + (hostOn ? '已启用' + (hh.sync_sni !== false ? ' · 同步 SNI' : '') + ' · 已写入订阅原文' : '已保存，未启用') + '</span></span>' +
         '<span class="bb-flex"></span><button class="bb-text-btn" id="profilesHostBtn">修改</button></div>'
       : '';
     let html = '<div class="bb-page bb-profiles">' +
@@ -2358,7 +2358,7 @@
       const hh = state.hostOverride || {};
       const hostBanner = hh.host
         ? '<div class="bb-host-banner">自定义 Host <b>' + esc(hh.host) + '</b> ' +
-          (hh.enabled ? '已启用，启动时自动应用到本订阅节点（原文不改，更新订阅不丢失）' : '已保存，未启用') + '</div>'
+          (hh.enabled ? '已启用，已写入本订阅原文（下方节点里能看到；更新订阅后自动重新写入）' : '已保存，未启用') + '</div>'
         : '';
       openModal('编辑配置 · ' + name,
         hostBanner +
@@ -2630,7 +2630,8 @@
         body: JSON.stringify({ host: cur, enabled: !on, sync_sni: h.sync_sni !== false }),
       });
       updateHomeHost();
-      toast(on ? '已恢复普通模式，内核重启中' : '自定义 Host 已启用，内核重启中');
+      const hw = state.hostOverride.warnings || [];
+      toast(hw.length ? hw[0] : (on ? '已取消 Host，订阅原文已恢复，内核重启中' : '自定义 Host 已写入订阅原文，内核重启中'));
     } catch (e) {
       toast(e.message);
     }
@@ -2645,7 +2646,7 @@
       '<div class="field"><label class="field-label">Host</label>' +
       '<input class="input" id="hmHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
       '<label class="check-line"><input type="checkbox" id="hmHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
-      '<div class="card-note">保存后自动套到订阅节点：ws / http 节点原本没写 Host 的，也会补上这个 Host。</div>' +
+      '<div class="card-note">保存后直接写进订阅原文：ws / http 节点原本没写 Host 的也补上，编辑 YAML 里能看到；取消 Host 恢复节点原来的 Host/SNI。</div>' +
       '<div class="modal-actions">' +
         (cur ? '<button class="btn danger" id="hmHostOff">取消 Host</button>' : '') +
         '<button class="btn primary" id="hmHostSave">' + (on ? '保存' : '保存并启用') + '</button>' +
@@ -2659,7 +2660,8 @@
         state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify(payload) });
         closeModal();
         updateHomeHost();
-          toast(msg);
+        const hw = state.hostOverride.warnings || [];
+        toast(hw.length ? hw[0] : msg);
       } catch (e) {
         toast(e.message);
         ['#hmHostSave', '#hmHostOff'].forEach((sel) => {
@@ -2670,11 +2672,11 @@
     $('#hmHostSave').addEventListener('click', () => {
       const v = $('#hmHostInput').value.trim();
       if (!v) { toast('请填写 Host'); return; }
-      submit({ host: v, enabled: true, sync_sni: $('#hmHostSync').checked }, 'Host 已设为 ' + v + '，内核重启中');
+      submit({ host: v, enabled: true, sync_sni: $('#hmHostSync').checked }, 'Host 已设为 ' + v + '，已写入订阅原文，内核重启中');
     });
     const off = $('#hmHostOff');
     if (off) off.addEventListener('click', () => {
-      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已取消 Host，恢复普通模式，内核重启中');
+      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已取消 Host，订阅原文已恢复，内核重启中');
       else submit({ host: '', enabled: false, sync_sni: sync }, '已取消并清空 Host，内核重启中');
     });
   }

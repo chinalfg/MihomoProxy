@@ -184,6 +184,7 @@ func Init(dataDir string) error {
 		}
 	}
 	st.initProfiles()
+	st.migrateHostToOriginal()
 
 	if err := st.listen(); err != nil {
 		return err
@@ -728,6 +729,50 @@ func appendProviderOverrideExprs(providersRaw any, exprs []string) {
 	}
 }
 
+// customHostProviderExprs is the override-expr set that stamps the custom
+// Host (and optionally SNI) onto provider nodes. Shared by the runtime
+// patch and the write-into-original pass so both write identical rules.
+func customHostProviderExprs(host string, syncSNI bool) []string {
+	q := strconv.Quote(strings.TrimSpace(host))
+	exprs := []string{
+		`(select(.network == "ws") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "ws") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.["ws-opts"]) | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.["ws-opts"]) | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "http") | .["http-opts"].headers.Host) = [` + q + `]`,
+		`(select(.network == "http") | .["http-opts"].headers.host) = [` + q + `]`,
+		`(select(.["http-opts"]) | .["http-opts"].headers.Host) = [` + q + `]`,
+		`(select(.["http-opts"]) | .["http-opts"].headers.host) = [` + q + `]`,
+		`(select(.type == "http") | .headers.Host) = ` + q,
+		`(select(.type == "http") | .headers.host) = ` + q,
+		// 内核对 network/type 大小写不敏感且认 websocket 别名，
+		// override-expr 的 select 是精确匹配，变体逐个补上，否则这类
+		// 无 Host 节点在 provider 里补不到。
+		`(select(.network == "websocket") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "websocket") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "WS") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "WS") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "WebSocket") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "WebSocket") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "HTTP") | .["http-opts"].headers.Host) = [` + q + `]`,
+		`(select(.network == "HTTP") | .["http-opts"].headers.host) = [` + q + `]`,
+		`(select(.type == "HTTP") | .headers.Host) = ` + q,
+		`(select(.type == "HTTP") | .headers.host) = ` + q,
+	}
+	if syncSNI {
+		cond := `.network == "ws" or .network == "WS" or .network == "websocket" or .network == "WebSocket" or .network == "http" or .network == "HTTP" or .type == "http" or .type == "HTTP" or .type == "trojan" or .tls == true`
+		exprs = append(exprs,
+			`(select(`+cond+`) | .servername) = `+q,
+			`(select(`+cond+`) | .sni) = `+q,
+			`(select(.["ws-opts"]) | .servername) = `+q,
+			`(select(.["ws-opts"]) | .sni) = `+q,
+			`(select(.["http-opts"]) | .servername) = `+q,
+			`(select(.["http-opts"]) | .sni) = `+q,
+		)
+	}
+	return exprs
+}
+
 // patchConfigWith is patchConfig plus optional controller/mode fields used
 // when the profile is handed to an external core process.
 func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte, error) {
@@ -973,43 +1018,7 @@ func applyCustomHostProviders(providersRaw any, host string, syncSNI bool) {
 	if !ok {
 		return
 	}
-	q := strconv.Quote(host)
-	exprs := []string{
-		`(select(.network == "ws") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "ws") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.["ws-opts"]) | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.["ws-opts"]) | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "http") | .["http-opts"].headers.Host) = [` + q + `]`,
-		`(select(.network == "http") | .["http-opts"].headers.host) = [` + q + `]`,
-		`(select(.["http-opts"]) | .["http-opts"].headers.Host) = [` + q + `]`,
-		`(select(.["http-opts"]) | .["http-opts"].headers.host) = [` + q + `]`,
-		`(select(.type == "http") | .headers.Host) = ` + q,
-		`(select(.type == "http") | .headers.host) = ` + q,
-		// 内核对 network/type 大小写不敏感且认 websocket 别名，
-		// override-expr 的 select 是精确匹配，变体逐个补上，否则这类
-		// 无 Host 节点在 provider 里补不到。
-		`(select(.network == "websocket") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "websocket") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "WS") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "WS") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "WebSocket") | .["ws-opts"].headers.Host) = ` + q,
-		`(select(.network == "WebSocket") | .["ws-opts"].headers.host) = ` + q,
-		`(select(.network == "HTTP") | .["http-opts"].headers.Host) = [` + q + `]`,
-		`(select(.network == "HTTP") | .["http-opts"].headers.host) = [` + q + `]`,
-		`(select(.type == "HTTP") | .headers.Host) = ` + q,
-		`(select(.type == "HTTP") | .headers.host) = ` + q,
-	}
-	if syncSNI {
-		cond := `.network == "ws" or .network == "WS" or .network == "websocket" or .network == "WebSocket" or .network == "http" or .network == "HTTP" or .type == "http" or .type == "HTTP" or .type == "trojan" or .tls == true`
-		exprs = append(exprs,
-			`(select(`+cond+`) | .servername) = `+q,
-			`(select(`+cond+`) | .sni) = `+q,
-			`(select(.["ws-opts"]) | .servername) = `+q,
-			`(select(.["ws-opts"]) | .sni) = `+q,
-			`(select(.["http-opts"]) | .servername) = `+q,
-			`(select(.["http-opts"]) | .sni) = `+q,
-		)
-	}
+	exprs := customHostProviderExprs(host, syncSNI)
 	for _, item := range providers {
 		provider, ok := item.(map[string]any)
 		if !ok {

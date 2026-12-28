@@ -95,8 +95,14 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (
 			return "", err
 		}
 	}
+	// 自定义 Host 启用中：新订阅原文直接带上 Host 再落盘。
+	incoming := s.prepareHostIncoming(name, content, false)
+	content = incoming.content
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return "", err
+	}
+	if incoming.store {
+		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
 	}
 	s.mu.Lock()
 	entry := map[string]any{"source_url": rawURL, "updated_at": time.Now().Format(timeFmt)}
@@ -214,6 +220,15 @@ func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (ma
 			}
 			s.meta[target] = entry
 			delete(s.meta, name)
+			// 自定义 Host 原文备份跟着订阅改名走。
+			if backups := s.hostBackupMapLocked(); backups != nil {
+				if b, ok := backups[name]; ok {
+					backups[target] = b
+					delete(backups, name)
+					s.setHostBackupMapLocked(backups)
+					s.saveState()
+				}
+			}
 			wasActive := s.activeNameLocked() == name
 			if wasActive {
 				s.profileState["active"] = target
@@ -270,6 +285,13 @@ func (s *appState) removeProfile(rawName string) error {
 		return err
 	}
 	delete(s.meta, name)
+	if backups := s.hostBackupMapLocked(); backups != nil {
+		if _, ok := backups[name]; ok {
+			delete(backups, name)
+			s.setHostBackupMapLocked(backups)
+			s.saveState()
+		}
+	}
 	forgetProfileResources(name)
 	s.saveMeta()
 	return nil
@@ -329,8 +351,15 @@ func (s *appState) refreshProfile(rawName string) error {
 	if err := validateYAML(content); err != nil {
 		return err
 	}
+	// 更新拿到的是新原文：自定义 Host 启用中就重新写进去，
+	// 备份按新原文刷新，取消时恢复新原文的原值。
+	incoming := s.prepareHostIncoming(name, content, false)
+	content = incoming.content
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return err
+	}
+	if incoming.store {
+		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
 	}
 	s.mu.Lock()
 	if s.meta[name] == nil {
@@ -393,9 +422,15 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// 编辑保存同样把自定义 Host 套回原文（备份保留最初原值）。
+	incoming := s.prepareHostIncoming(name, body.Content, true)
+	body.Content = incoming.content
 	if err := os.WriteFile(path, []byte(body.Content), 0o600); err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if incoming.store {
+		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
 	}
 	restarted := false
 	if s.activeName() == name {

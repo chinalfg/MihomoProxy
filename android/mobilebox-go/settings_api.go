@@ -87,8 +87,11 @@ func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleHostOverride serves GET/PUT /api/host-override: a custom WebSocket
-// Host (optionally synced to TLS SNI) applied to every proxy at core start.
+// handleHostOverride serves GET/PUT /api/host-override: a custom Host
+// (optionally synced to TLS SNI) written into every subscription's
+// original YAML on save, so 编辑 YAML shows it and it takes effect from
+// the original itself. Cancelling restores each node's original
+// Host/SNI from the backup (see host_original.go).
 func (s *appState) handleHostOverride(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -113,17 +116,36 @@ func (s *appState) handleHostOverride(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "Host 格式不正确")
 			return
 		}
+		enabled := body.Enabled && host != ""
+		// 改写订阅原文与导入/更新/编辑串行化，避免互相覆盖。
+		s.profileMu.Lock()
+		warnings, profilesChanged, nodesChanged := s.rewriteProfilesForHost(host, enabled, body.SyncSNI)
 		s.mu.Lock()
 		if s.profileState == nil {
 			s.profileState = map[string]any{}
 		}
 		s.profileState["custom_host"] = host
-		s.profileState["custom_host_on"] = body.Enabled && host != ""
+		s.profileState["custom_host_on"] = enabled
 		s.profileState["custom_host_sni"] = body.SyncSNI
 		s.saveState()
 		s.mu.Unlock()
-		restarted := s.triggerRestart()
-		writeJSON(w, 200, map[string]any{"host": host, "enabled": body.Enabled && host != "", "sync_sni": body.SyncSNI, "restarted": restarted})
+		// 原文已改，生效配置重新合成再重启，取消时旧 Host 不残留。
+		restarted := false
+		if active := s.activeName(); active != "" {
+			restarted, _ = s.recomposeActive(active)
+		} else {
+			restarted = s.triggerRestart()
+		}
+		s.profileMu.Unlock()
+		for _, warning := range warnings {
+			s.appendLog("warning", "[app] "+warning)
+		}
+		writeJSON(w, 200, map[string]any{
+			"host": host, "enabled": enabled, "sync_sni": body.SyncSNI,
+			"restarted": restarted, "in_original": true,
+			"profiles_changed": profilesChanged, "nodes_changed": nodesChanged,
+			"warnings": warnings,
+		})
 	default:
 		writeErr(w, 405, "Method Not Allowed")
 	}
