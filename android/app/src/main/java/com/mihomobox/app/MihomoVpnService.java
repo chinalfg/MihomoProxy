@@ -109,9 +109,10 @@ public class MihomoVpnService extends VpnService {
                 .setOngoing(true);
         String ov = overlayText;
         if (!ov.isEmpty()) {
-            // 折叠时一行显示（换行变间隔符），展开时 BigText 显示原样多行
-            builder.setContentText(ov.replace("\n", " · "));
-            builder.setStyle(new Notification.BigTextStyle().bigText(ov));
+            // 横排一行显示（模板换行变间隔符），折叠/展开都一样
+            String line = ov.replaceAll("(\\s*\\r?\\n\\s*)+", " · ");
+            builder.setContentText(line);
+            builder.setStyle(new Notification.BigTextStyle().bigText(line));
         } else {
             builder.setContentText("点击回到 Mihomo Proxy");
         }

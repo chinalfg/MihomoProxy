@@ -43,6 +43,16 @@ const (
 	webPrefix = "web"
 )
 
+// chinaZone is Beijing time (UTC+8, no DST). Go on Android has no zoneinfo
+// and falls back to UTC, so every formatted clock in the backend (overlay
+// t1/t2, log timestamps, updated_at, carrier request timestamps) ran 8
+// hours behind. Pin Local to China time; Unix timestamps are unaffected.
+var chinaZone = time.FixedZone("CST", 8*60*60)
+
+func init() {
+	time.Local = chinaZone
+}
+
 // Callbacks lets the Go backend ask the Android host to bring the VPN up or
 // down. Implementations are supplied from Kotlin through SetCallbacks.
 type Callbacks interface {
@@ -90,10 +100,11 @@ type appState struct {
 	coreMu         sync.Mutex
 	running        bool
 	runningFlag    atomic.Bool
-	coreActionBusy atomic.Bool
-	restartPending atomic.Bool
-	pendingMu      sync.Mutex
+	pendingMu      sync.Mutex // 保护下面三字段：busy+pending 原子状态机
+	coreActionBusy bool
+	restartPending bool
 	pendingAction  string // 忙时排队的 start/stop/restart，当前动作后补跑
+	overlayBusy    atomic.Bool // 悬浮窗查询单飞，防 unicomMu 无上限排队
 	startedAt      time.Time
 	lastFD         int
 	cpuTicks       int64
@@ -109,6 +120,7 @@ type appState struct {
 	ovVersionAt time.Time
 	ovConns     connSummary
 	ovConnsAt   time.Time
+	ovFailAt    time.Time // ctl 失败负缓存时刻，防每轮重试串行超时
 	ext         extCoreState
 
 	logMu  sync.Mutex
@@ -166,6 +178,7 @@ func Init(dataDir string) error {
 	go st.warmPresets()
 	applyMemoryProfile(st.memoryMode())
 	st.startMemoryJanitor()
+	st.startCoreWatchdog()
 	initResources(st.configDir)
 	if _, err := os.Stat(st.activePath); os.IsNotExist(err) {
 		if seed, err := embedded.ReadFile("seed.yaml"); err == nil {
@@ -748,13 +761,6 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	doc["dns"] = dns
 	for k, v := range opts.overrides {
 		doc[k] = v
-	}
-	// 内置完整配置默认 log-level: silent/空会让日志页永远抓不到内核输出；
-	// 用户自己通过设置改过日志等级则保留。
-	if _, set := opts.overrides["log-level"]; !set {
-		if lv, _ := doc["log-level"].(string); strings.TrimSpace(lv) == "" || strings.EqualFold(strings.TrimSpace(lv), "silent") {
-			doc["log-level"] = "info"
-		}
 	}
 	applyKernelSettings(doc, opts.kernel)
 	if on, _ := doc["allow-lan"].(bool); on {

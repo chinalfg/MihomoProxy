@@ -96,12 +96,14 @@ public class UnicomOverlayService extends Service {
                 .setContentIntent(pi)
                 .setOngoing(true);
         // 与 VPN 前台服务共用同一条通知：标题恒为「流量通知」，
-        // 正文是流量内容（折叠一行、展开多行），没数据时回退提示。
+        // 正文是流量内容横排一行（模板换行变间隔符，折叠/展开都一样），
+        // 没数据时回退提示。
         builder.setContentTitle("流量通知");
         String t = lastText;
         if (t != null && !t.trim().isEmpty()) {
-            builder.setContentText(t.trim().replace("\n", " · "));
-            builder.setStyle(new Notification.BigTextStyle().bigText(t.trim()));
+            String line = t.trim().replaceAll("(\\s*\\r?\\n\\s*)+", " · ");
+            builder.setContentText(line);
+            builder.setStyle(new Notification.BigTextStyle().bigText(line));
         } else {
             builder.setContentText("点击回到 Mihomo Proxy");
         }

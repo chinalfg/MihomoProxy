@@ -3,6 +3,7 @@ package mobilebox
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderOverlayText(t *testing.T) {
@@ -41,6 +42,17 @@ func TestRenderOverlayText(t *testing.T) {
 	text, _ = renderOverlayText(cfg, st, telecomStore{Current: &unicomUsage{GeneralUsed: 100, GeneralTotal: 1124}, Balance: "10.00"})
 	if !strings.Contains(text, "电信") || strings.Contains(text, "联通") || !strings.Contains(text, "1.00GB") {
 		t.Errorf("expected only telecom with same g1 placeholder: %q", text)
+	}
+}
+
+func TestOverlayChinaTime(t *testing.T) {
+	cfg := defaultOverlay()
+	cfg.Template = "t1 t2"
+	before := time.Now().UTC().Add(8 * time.Hour).Format("01-02 15:04")
+	text, _ := renderOverlayText(cfg, unicomStore{}, telecomStore{})
+	after := time.Now().UTC().Add(8 * time.Hour).Format("01-02 15:04")
+	if text != before && text != after {
+		t.Errorf("t1/t2 must be Beijing time: got %q want %q", text, before)
 	}
 }
 
