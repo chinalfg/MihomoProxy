@@ -96,7 +96,14 @@
     traffic: { last: null, hist: [] }, // 首页实时流量卡：/api/traffic-summary 差值
     proxies: null,
     latency: {},
-    profiles: null,
+    profiles: (function () {
+      try {
+        const v = JSON.parse(localStorage.getItem('mihomo-profiles-cache') || 'null');
+        return (v && Array.isArray(v.profiles)) ? v : null;
+      } catch (e) { return null; }
+    })(),
+    profilesAt: 0,
+    profilesLoading: null,
     overrideData: null, // GET /api/override：{override, builtins, scripts}
     overrideBusy: false,
     toolsTab: 'rules',
@@ -1949,12 +1956,12 @@
   // 以前自己设的自定义覆写还开着时，订阅页顶部一行可一键关掉。
   function currentOverride() {
     const ov = state.overrideData && state.overrideData.override;
-    return (ov && ov.enabled && String(ov.content || '').trim()) ? ov : null;
+    return (ov && ov.enabled && (ov.has_content || String(ov.content || '').trim())) ? ov : null;
   }
 
 
   async function loadOverride() {
-    try { state.overrideData = await api('/api/override'); } catch (e) { /* 读不到不挡订阅列表 */ }
+    try { state.overrideData = await api('/api/override?lite=1'); } catch (e) { /* 读不到不挡订阅列表 */ }
   }
 
   async function setOverride(override, msg) {
@@ -1966,7 +1973,7 @@
       await loadOverride();
       const warn = res && res.warnings && res.warnings.length ? '（' + res.warnings[0] + '）' : '';
       toast(msg + warn);
-      await loadProfiles();
+      await loadProfiles(true);
       await refreshOverview();
     } catch (e) {
       toast(e.message);
@@ -2094,6 +2101,8 @@
         '</div></section>';
     });
     html += '</div>';
+    if (html === state.profilesHtml && view.querySelector('.bb-profiles')) return;
+    state.profilesHtml = html;
     view.innerHTML = html;
     const clipBtn = el('clipImportBtn');
     if (clipBtn) clipBtn.addEventListener('click', importProfileFromClipboard);
@@ -2103,21 +2112,40 @@
     if (clearOvBtn) clearOvBtn.addEventListener('click', () => setOverride(null, '已关闭覆写，当前配置原文生效'));
   }
 
-  async function loadProfiles() {
-    // 马上加载：有缓存先画出来，列表一回来立刻渲染；
-    // 覆写状态和配额兜底后台并行补，不挡列表（以前串行等三趟）。
+  function loadProfiles(force) {
+    // 马上加载：本地缓存先画（冷启动也秒开），后台再拉新列表覆盖；
+    // 4 秒内刚拉过不重复拉（来回切页不转圈），改动后调用方传 force。
+    // 覆写状态走 lite（不拉全文/脚本）；配额只在启用条目没存配额时才补。
     if (state.profiles) renderProfiles();
-    try {
-      state.profiles = await api('/api/profiles');
-      renderProfiles();
-    } catch (e) {
-      if (!state.profiles) el('view').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
-      return;
+    if (!force && state.profilesLoading) return state.profilesLoading;
+    if (!force && state.profiles && Date.now() - state.profilesAt < 4000) {
+      return Promise.resolve();
     }
-    Promise.all([
-      loadOverride(),
-      api('/api/quota').then((q) => { state.quota = q; }).catch(() => {}),
-    ]).then(() => renderProfiles());
+    const seq = (state.profilesSeq = (state.profilesSeq || 0) + 1);
+    const run = (async () => {
+      try {
+        const data = await api('/api/profiles');
+        if (seq !== state.profilesSeq) return; // 已有更新的一趟，旧结果丢弃
+        state.profiles = data;
+        state.profilesAt = Date.now();
+        try { localStorage.setItem('mihomo-profiles-cache', JSON.stringify(state.profiles)); } catch (e) { /* ignore */ }
+        renderProfiles();
+      } catch (e) {
+        if (!state.profiles && state.tab === 'profiles') {
+          el('view').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
+        }
+        return;
+      }
+      const items = (state.profiles && state.profiles.profiles) || [];
+      const needQuota = items.some((it) => it.active && !(it.quota_total > 0));
+      Promise.all([
+        loadOverride(),
+        needQuota ? api('/api/quota').then((q) => { state.quota = q; }).catch(() => {}) : Promise.resolve(),
+      ]).then(() => renderProfiles());
+    })();
+    state.profilesLoading = run;
+    run.finally(() => { if (state.profilesLoading === run) state.profilesLoading = null; });
+    return run;
   }
 
   function openModal(title, html) {
@@ -2172,7 +2200,7 @@
   async function finishProfileImport(msg) {
     closeModal();
     toast(msg);
-    await loadProfiles();
+    await loadProfiles(true);
     await refreshOverview();
   }
 
@@ -2315,7 +2343,7 @@
           });
           closeModal();
           toast(out && out.restarted ? '已保存并重启内核' : '已保存');
-          await loadProfiles();
+          await loadProfiles(true);
           await refreshOverview();
         } catch (e) {
           toast(e.message);
@@ -2466,7 +2494,7 @@
         closeModal();
         toast('已清除手动配额');
         await loadQuota(false);
-        if (state.tab === 'profiles') await loadProfiles();
+        if (state.tab === 'profiles') await loadProfiles(true);
       } catch (e) { toast(e.message); }
     });
     $('#quotaSave').addEventListener('click', async () => {
@@ -2489,7 +2517,7 @@
         closeModal();
         toast('配额已保存');
         await loadQuota(false);
-        if (state.tab === 'profiles') await loadProfiles();
+        if (state.tab === 'profiles') await loadProfiles(true);
       } catch (e) {
         toast(e.message);
         btn.disabled = false;
@@ -2659,17 +2687,17 @@
       if (act === 'activate') {
         await api('/api/profiles/' + encodeURIComponent(p.name) + '/activate', { method: 'POST' });
         toast('已启用 ' + p.name);
-        await loadProfiles();
+        await loadProfiles(true);
         await refreshOverview();
       } else if (act === 'refresh') {
         await api('/api/profiles/' + encodeURIComponent(p.name) + '/refresh', { method: 'POST', timeoutMs: 60000 });
         toast('订阅已更新');
-        await loadProfiles();
+        await loadProfiles(true);
         await refreshOverview();
       } else if (act === 'quota-refresh') {
         await api('/api/quota/refresh', { method: 'POST', timeoutMs: 60000 });
         toast('配额已刷新');
-        await loadProfiles();
+        await loadProfiles(true);
       } else if (act === 'quota-manual') {
         openQuotaModal();
       } else if (act === 'edit') {
@@ -2686,7 +2714,7 @@
         if (!confirm('确定删除配置「' + p.name + '」吗？')) return;
         await api('/api/profiles/' + encodeURIComponent(p.name), { method: 'DELETE' });
         toast('已删除');
-        await loadProfiles();
+        await loadProfiles(true);
       }
     } catch (e) {
       toast(e.message);
@@ -3052,7 +3080,7 @@
         });
         closeModal();
         toast(out && out.restarted ? '已保存并重启内核' : '已保存');
-        await loadProfiles();
+        await loadProfiles(true);
         await refreshOverview();
       } catch (e) {
         toast(e.message);
@@ -3425,7 +3453,7 @@
       '<button class="btn sm" id="ovSave">保存</button>' +
       '<button class="btn sm primary" id="ovToggle">' + (show ? '停止' : '启动') + '</button>' +
       '</div>' +
-      '<div class="card-note">启动后可在任何界面显示一个可拖动的悬浮窗，实时显示套餐流量；点击悬浮窗回到 Mihomo Proxy。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
+      '<div class="card-note">启动后可在任何界面显示一个可拖动的悬浮窗，实时显示套餐流量；点击悬浮窗回到 Mihomo Proxy。流量内容在通知栏里只显示一份：VPN 运行时显示在 VPN 通知第二行（不再显示「流量正在通过 Mihomo 内核」），悬浮窗自己的通知不重复；VPN 没运行时才显示在悬浮窗通知里。下拉通知展开可看多行。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
       '</section>';
     return html;
   }
@@ -5642,6 +5670,8 @@
       if (Array.isArray(stored)) state.unfold = new Set(stored.map(String));
     } catch (e) { /* ignore */ }
     go('home');
+    // 订阅列表后台预拉：点进订阅页直接有数据，不等请求
+    setTimeout(() => { if (state.tab !== 'profiles') loadProfiles(); }, 1200);
     // 首页卡片自定义拖动排序（仅在“编辑首页布局”模式下生效）
     let dragInfo = null;
     document.addEventListener('pointerdown', (e) => {

@@ -22,7 +22,39 @@ public class MihomoVpnService extends VpnService {
     private static final int NOTIFY_ID = 1001;
 
     private static volatile String lastError = "";
+    // 悬浮窗流量内容（时/剩/耗…）显示在 VPN 通知第二行，替代旧的
+    // 「流量正在通过 Mihomo 内核」；悬浮窗没启动/没数据时为空、不显示那行。
+    private static volatile String overlayText = "";
+    private static volatile MihomoVpnService instance;
+    private volatile boolean foreground = false;
 
+    /** VPN 前台通知在不在：流量内容只显示一份，VPN 在时归它显示。 */
+    public static boolean isNotificationActive() {
+        MihomoVpnService svc = instance;
+        return svc != null && svc.foreground;
+    }
+
+    /** 悬浮窗每次刷新后调用：更新通知里的流量内容（VPN 没运行时只存值）。 */
+    public static void updateOverlayText(String text) {
+        overlayText = text == null ? "" : text.trim();
+        MihomoVpnService svc = instance;
+        if (svc != null && svc.foreground) {
+            try {
+                NotificationManager nm = svc.getSystemService(NotificationManager.class);
+                if (nm != null) nm.notify(NOTIFY_ID, svc.buildNotification());
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    // 状态机：IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE。
+    // 只有 IDLE 能入队启动；STARTING/RUNNING 重复启动指令直接合并，
+    // 绝不排队再建第二个 TUN 替换正在用的（fd 泄漏/流量黑洞）。
+    private static final int ST_IDLE = 0;
+    private static final int ST_STARTING = 1;
+    private static final int ST_RUNNING = 2;
+    private static final int ST_STOPPING = 3;
+    private final java.util.concurrent.atomic.AtomicInteger state =
+            new java.util.concurrent.atomic.AtomicInteger(ST_IDLE);
     private volatile boolean started = false;
     // coreStart 同步等 controller 就绪最长 30 秒，绝不能在主线程跑（ANR）
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -42,6 +74,7 @@ public class MihomoVpnService extends VpnService {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel channel = new NotificationChannel(
@@ -58,15 +91,20 @@ public class MihomoVpnService extends VpnService {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Mihomo Proxy 运行中")
-                .setContentText("流量正在通过 Mihomo 内核")
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentIntent(pi)
                 .setOngoing(true);
+        String ov = overlayText;
+        if (!ov.isEmpty()) {
+            // 折叠时一行显示（换行变间隔符），展开时 BigText 显示原样多行
+            builder.setContentText(ov.replace("\n", " · "));
+            builder.setStyle(new Notification.BigTextStyle().bigText(ov));
+        }
         // 设置 → 常规 → 通知栏显示停止按钮
         if (AppGeneralStore.get(this, AppGeneralStore.KEY_NOTIF_STOP)) {
             Intent stop = new Intent(this, MihomoVpnService.class);
             stop.setAction(ACTION_STOP);
-            PendingIntent stopPi = PendingIntent.getService(this, 1, stop,
+            PendingIntent stopPi = PendingIntent.getForegroundService(this, 1, stop,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             builder.addAction(new Notification.Action.Builder(
                     android.R.drawable.ic_media_pause, "停止", stopPi).build());
@@ -79,18 +117,29 @@ public class MihomoVpnService extends VpnService {
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_REFRESH_NOTIFICATION.equals(action)) {
             if (started) {
-                try { startForeground(NOTIFY_ID, buildNotification()); } catch (Throwable ignored) { }
+                try {
+                    startForeground(NOTIFY_ID, buildNotification());
+                    foreground = true;
+                    UnicomOverlayService.refreshNotification();
+                } catch (Throwable ignored) { }
             }
             return START_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
             log("info", "VPN 服务收到停止指令");
+            // 同步占位 STOPPING：排队中的重复启动不会再入队；
+            // 已入队的启动跑完后 shutdown 在其后执行，最终停稳。
+            state.set(ST_STOPPING);
             worker.execute(this::shutdown);
             return START_NOT_STICKY;
         }
         try {
             startForeground(NOTIFY_ID, buildNotification());
+            foreground = true;
+            // 流量内容改由 VPN 通知显示，悬浮窗自己的通知别再重复一份
+            UnicomOverlayService.refreshNotification();
         } catch (Throwable t) {
+            foreground = false;
             Log.e(MihomoBoxApp.TAG, "startForeground failed", t);
             lastError = "前台服务启动失败: " + t.getMessage();
             stopSelf();
@@ -100,16 +149,20 @@ public class MihomoVpnService extends VpnService {
         // 否则再点启动会被跳过、等满超时还报旧错误。
         boolean running = false;
         try { running = Mobilebox.running(); } catch (Throwable ignored) { }
-        if (!started || !running) {
-            // 必须同步占位：startTunnel 在 worker 里跑、started 原来等它跑完才置 true，
-            // 启动期间再来启动指令会排队再建一个 TUN，替换掉正在用的那个、fd 还泄漏，
-            // 流量进黑洞看起来像死机。
+        // 入队条件：空闲，或自报运行但内核已死（需要重建）。
+        // 启动中/停止中/正常运行一律合并忽略。
+        boolean enqueue = state.compareAndSet(ST_IDLE, ST_STARTING)
+                || (!running && state.compareAndSet(ST_RUNNING, ST_STARTING));
+        if (enqueue) {
             started = true;
             lastError = "";
             worker.execute(() -> {
                 try {
+                    // 先停旧内核清残留 TUN fd，再建新 TUN
+                    try { Mobilebox.coreStop(); } catch (Throwable ignored) { }
                     startTunnel();
                     lastError = "";
+                    state.set(ST_RUNNING);
                 } catch (Throwable t) {
                     Log.e(MihomoBoxApp.TAG, "startTunnel failed", t);
                     lastError = String.valueOf(t.getMessage());
@@ -222,6 +275,7 @@ public class MihomoVpnService extends VpnService {
 
     private void shutdown() {
         started = false;
+        state.set(ST_IDLE);
         try {
             Mobilebox.coreStop();
         } catch (Throwable ignored) {
@@ -230,6 +284,9 @@ public class MihomoVpnService extends VpnService {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } catch (Throwable ignored) {
         }
+        foreground = false;
+        // VPN 通知没了，流量内容交回悬浮窗自己的通知显示（仍只一份）
+        UnicomOverlayService.refreshNotification();
         stopSelf();
     }
 
@@ -241,7 +298,11 @@ public class MihomoVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
+        if (instance == this) instance = null;
+        foreground = false;
+        UnicomOverlayService.refreshNotification();
         started = false;
+        state.set(ST_IDLE);
         worker.execute(() -> {
             try {
                 Mobilebox.coreStop();

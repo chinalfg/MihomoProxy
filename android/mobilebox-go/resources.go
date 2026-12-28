@@ -1015,6 +1015,22 @@ func (s *appState) recomposeActive(name string) (bool, []string) {
 func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// lite=1：订阅页只要覆写状态行，不下发全文和全部脚本（可能几 MB），
+		// 进订阅页不再被这趟请求拖慢。
+		if r.URL.Query().Get("lite") == "1" {
+			var lite map[string]any
+			if ov := loadGlobalOverride(); ov != nil {
+				lite = map[string]any{
+					"name":        ov.Name,
+					"enabled":     ov.Enabled,
+					"kind":        ov.Kind,
+					"source":      ov.Source,
+					"has_content": strings.TrimSpace(ov.Content) != "",
+				}
+			}
+			writeJSON(w, 200, map[string]any{"override": lite})
+			return
+		}
 		writeJSON(w, 200, map[string]any{
 			"override": loadGlobalOverride(),
 			"builtins": []ScriptItem{}, // 内置配置已删除，字段保留兼容旧前端

@@ -53,6 +53,7 @@ public class UnicomOverlayService extends Service {
     private static final long REFRESH_MS = 15000L;
 
     private static volatile boolean running = false;
+    private static volatile UnicomOverlayService instance;
 
     private WindowManager windowManager;
     private LinearLayout root;
@@ -93,6 +94,7 @@ public class UnicomOverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel channel = new NotificationChannel(
@@ -103,18 +105,53 @@ public class UnicomOverlayService extends Service {
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
     }
 
+    private volatile String lastText = "";
+
     private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("联通流量悬浮窗")
-                .setContentText("点击回到 Mihomo Proxy")
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher)
+                .setShowWhen(false)
                 .setContentIntent(pi)
-                .setOngoing(true)
-                .build();
+                .setOngoing(true);
+        String t = lastText;
+        if (MihomoVpnService.isNotificationActive()) {
+            // 流量内容已显示在 VPN 通知第二行，这里不再重复一份
+            builder.setContentTitle("流量悬浮窗");
+            builder.setContentText("点击回到 Mihomo Proxy");
+        } else if (t != null && !t.trim().isEmpty()) {
+            // VPN 没运行时才由本通知显示流量内容（折叠一行、展开多行）
+            builder.setContentTitle(t.trim().replace("\n", " · "));
+            builder.setStyle(new Notification.BigTextStyle().bigText(t.trim()));
+        } else {
+            builder.setContentTitle("流量悬浮窗");
+            builder.setContentText("点击回到 Mihomo Proxy");
+        }
+        return builder.build();
+    }
+
+    /** VPN 通知出现/消失时调用：流量内容在两条通知间交接，始终只显示一份。 */
+    public static void refreshNotification() {
+        UnicomOverlayService svc = instance;
+        if (svc == null || !running) return;
+        try {
+            NotificationManager nm = svc.getSystemService(NotificationManager.class);
+            if (nm != null) nm.notify(NOTIFY_ID, svc.buildNotification());
+        } catch (Throwable ignored) { }
+    }
+
+    private void pushTextToNotifications(String text) {
+        lastText = text == null ? "" : text;
+        // VPN 通知第二行同步显示（替代「流量正在通过 Mihomo 内核」）；
+        // 本通知只在 VPN 没运行时才显示同一份内容，避免重复
+        MihomoVpnService.updateOverlayText(lastText);
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.notify(NOTIFY_ID, buildNotification());
+        } catch (Throwable ignored) { }
     }
 
     @Override
@@ -331,6 +368,7 @@ public class UnicomOverlayService extends Service {
                     if (textView != null) {
                         textView.setText(text);
                     }
+                    pushTextToNotifications(text);
                     applyStyle();
                 });
             } catch (Throwable t) {
@@ -389,6 +427,7 @@ public class UnicomOverlayService extends Service {
     }
 
     private void shutdown() {
+        MihomoVpnService.updateOverlayText("");
         running = false;
         generation++;
         handler.removeCallbacks(refreshTask);
@@ -410,6 +449,7 @@ public class UnicomOverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        if (instance == this) instance = null;
         running = false;
         generation++;
         handler.removeCallbacks(refreshTask);
