@@ -7,7 +7,11 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
 
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -25,14 +29,18 @@ import mobilebox.Mobilebox;
 public class MainActivity extends Activity {
     private static final int VPN_REQUEST = 1001;
     private static final int FILE_CHOOSER = 1002;
+    // 后台超过这个时长回前台就做一次页面自检：渲染进程常在这段时间被系统回收
+    private static final long LONG_BACKGROUND_MS = 30_000;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private boolean backCallbackRegistered = false;
-    private static int renderGoneCount = 0;
-    private int pageCheckSeq = 0;
-    private Runnable pageCheckTimeout = null;
-    private boolean wentBackground = false;
-    private long lastReloadAt = 0;
+    private long pausedAtMs = 0;
+    private int loadRetryCount = 0;
+    private long lastRenderGoneMs = 0;
+    private int renderGoneStreak = 0;
+    private int healthSeq = 0;
+    private boolean destroyed = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,10 +54,20 @@ public class MainActivity extends Activity {
             | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
 
-        webView = new WebView(this);
+        webView = buildWebView();
         setContentView(webView);
+        loadHome(webView);
 
-        WebSettings settings = webView.getSettings();
+        requestVpnPermission();
+        // 设置 → 常规：从最近任务中隐藏 / 自动运行
+        AppSettingsBridge.applyHideRecents(this,
+                AppGeneralStore.get(this, AppGeneralStore.KEY_HIDE_RECENTS));
+        maybeAutoRun();
+    }
+
+    private WebView buildWebView() {
+        WebView view = new WebView(this);
+        WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
@@ -63,12 +81,12 @@ public class MainActivity extends Activity {
         settings.setTextZoom(100);
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        webView.addJavascriptInterface(new OverlayBridge(this), "OverlayBridge");
-        webView.addJavascriptInterface(new PerAppBridge(this), "PerAppBridge");
-        webView.addJavascriptInterface(new AppSettingsBridge(this), "AppSettingsBridge");
-        webView.setWebViewClient(new WebViewClient() {
+        view.addJavascriptInterface(new OverlayBridge(this), "OverlayBridge");
+        view.addJavascriptInterface(new PerAppBridge(this), "PerAppBridge");
+        view.addJavascriptInterface(new AppSettingsBridge(this), "AppSettingsBridge");
+        view.setWebViewClient(new WebViewClient() {
             @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 // 只放行本机 UI，外链走系统浏览器：否则外链页困在 WebView 里
                 // 还能用 JS 桥，返回键又退不出来只能杀进程。
@@ -81,35 +99,48 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                // 渲染进程被杀时重建页面，别让整个 App 跟着崩；但只能重建一次，
-                // 反复被杀时无限 recreate 会把 App 卡死成死机样。
-                if (++renderGoneCount > 1) {
-                    Toast.makeText(MainActivity.this, "页面渲染失败，请杀掉应用重开", Toast.LENGTH_LONG).show();
-                    finish();
-                    return true;
-                }
-                Toast.makeText(MainActivity.this, "页面已恢复", Toast.LENGTH_SHORT).show();
-                recreate();
+            public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                // 后台久了渲染进程被系统回收是常态：原地重建 WebView 重新加载，
+                // 不能 finish 逼用户杀了重开。短时间反复被杀才延迟重建防死循环。
+                Log.w(MihomoBoxApp.TAG, "webview render process gone, rebuilding");
+                long now = System.currentTimeMillis();
+                renderGoneStreak = (now - lastRenderGoneMs < 60_000) ? renderGoneStreak + 1 : 1;
+                lastRenderGoneMs = now;
+                long delay = renderGoneStreak > 3 ? 3_000 : 0;
+                mainHandler.postDelayed(() -> rebuildWebView(), delay);
                 return true;
             }
 
             @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame()) {
+            public void onPageFinished(WebView v, String url) {
+                loadRetryCount = 0;
+            }
+
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
+                if (request == null || !request.isForMainFrame()) return;
+                // 主框架加载失败别只弹提示留白页：本地服务可能还在恢复，自动重试
+                if (loadRetryCount < 6) {
+                    loadRetryCount++;
+                    long delay = Math.min(1_500L * loadRetryCount, 6_000L);
+                    Log.w(MihomoBoxApp.TAG, "main frame load failed, retry " + loadRetryCount);
+                    mainHandler.postDelayed(() -> {
+                        if (!destroyed && webView != null) loadHome(webView);
+                    }, delay);
+                } else {
                     Toast.makeText(MainActivity.this, "本地服务未就绪，请重开应用", Toast.LENGTH_LONG).show();
                 }
             }
         });
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+        view.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Throwable ignored) {
             }
         });
-        webView.setWebChromeClient(new WebChromeClient() {
+        view.setWebChromeClient(new WebChromeClient() {
             @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePathCallback != null) {
                     filePathCallback.onReceiveValue(null);
                     filePathCallback = null;
@@ -136,11 +167,14 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        webView.setBackgroundColor(Color.parseColor("#EEF0F5"));
+        view.setBackgroundColor(Color.parseColor("#EEF0F5"));
+        return view;
+    }
 
+    private void loadHome(WebView view) {
         if (!MihomoBoxApp.initOk) {
             // init 失败时端口可能是别人占的，绝不能盲目加载并给它 JS 桥
-            webView.loadDataWithBaseURL(null,
+            view.loadDataWithBaseURL(null,
                     "<html><body style='font-family:sans-serif;padding:24px'>"
                     + "<h3>初始化失败</h3><p>" + MihomoBoxApp.initError + "</p>"
                     + "<p>请杀掉应用后重开；仍失败请查看日志。</p></body></html>",
@@ -149,17 +183,90 @@ public class MainActivity extends Activity {
         }
         try {
             long port = Mobilebox.port();
-            webView.loadUrl("http://127.0.0.1:" + port + "/");
+            view.loadUrl("http://127.0.0.1:" + port + "/");
         } catch (Throwable t) {
             Log.e(MihomoBoxApp.TAG, "load url failed", t);
             Toast.makeText(this, "初始化失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
 
-        requestVpnPermission();
-        // 设置 → 常规：从最近任务中隐藏 / 自动运行
-        AppSettingsBridge.applyHideRecents(this,
-                AppGeneralStore.get(this, AppGeneralStore.KEY_HIDE_RECENTS));
-        maybeAutoRun();
+    // 渲染进程已死时旧 WebView 不能再用：销毁后原地换一个新的重新加载
+    private void rebuildWebView() {
+        if (destroyed || isFinishing()) return;
+        WebView old = webView;
+        webView = buildWebView();
+        setContentView(webView);
+        loadHome(webView);
+        if (old != null) {
+            try {
+                old.stopLoading();
+                old.removeJavascriptInterface("OverlayBridge");
+                old.removeJavascriptInterface("PerAppBridge");
+                old.removeJavascriptInterface("AppSettingsBridge");
+                ViewGroup parent = (ViewGroup) old.getParent();
+                if (parent != null) parent.removeView(old);
+            } catch (Throwable ignored) {
+            }
+            try { old.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+
+    // 长时间后台后回前台自检：探 JS 是否还活着、DOM 是否还在。
+    // 探针无响应（渲染进程冻结/已死）就重建，DOM 空了就重载，
+    // 都正常则强制重绘一帧（部分机型回前台合成层不刷新会白屏但 DOM 还在）。
+    private void checkPageAlive() {
+        if (destroyed || webView == null || !MihomoBoxApp.initOk) return;
+        final int seq = ++healthSeq;
+        final boolean[] answered = {false};
+        final WebView view = webView;
+        try {
+            view.evaluateJavascript(
+                "(function(){try{var v=document.getElementById('view');"
+                + "var t=document.getElementById('tabbar');"
+                + "return JSON.stringify({v:v?v.innerHTML.length:0,t:t?t.innerHTML.length:0});"
+                + "}catch(e){return 'err';}})()",
+                value -> {
+                    if (seq != healthSeq || destroyed || webView != view) return;
+                    answered[0] = true;
+                    // evaluateJavascript 回的是带转义的 JSON 字符串，先去反斜杠再判
+                    String flat = value == null ? "" : value.replace("\\", "");
+                    if (value == null || "null".equals(value) || "\"err\"".equals(value)
+                            || flat.contains("\"v\":0") && flat.contains("\"t\":0")) {
+                        Log.w(MihomoBoxApp.TAG, "page blank after background, reloading: " + value);
+                        loadHome(view);
+                    } else {
+                        forceRepaint(view);
+                    }
+                });
+        } catch (Throwable t) {
+            Log.w(MihomoBoxApp.TAG, "page probe failed, rebuilding", t);
+            rebuildWebView();
+            return;
+        }
+        mainHandler.postDelayed(() -> {
+            if (seq == healthSeq && !answered[0] && !destroyed && webView == view) {
+                Log.w(MihomoBoxApp.TAG, "page probe timeout after background, rebuilding");
+                rebuildWebView();
+            }
+        }, 2_500);
+    }
+
+    private void forceRepaint(WebView view) {
+        try {
+            view.setLayerType(View.LAYER_TYPE_NONE, null);
+            view.invalidate();
+            mainHandler.post(() -> {
+                if (destroyed || webView != view) return;
+                try {
+                    view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                    view.invalidate();
+                    view.evaluateJavascript(
+                        "window.dispatchEvent(new Event('resize'))", null);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     private void maybeAutoRun() {
@@ -240,10 +347,24 @@ public class MainActivity extends Activity {
         onBack();
     }
 
-    // targetSdk 36 预测性返回：onBackPressed 不再派发，注册回调保持退后台行为
+    @Override
+    protected void onPause() {
+        super.onPause();
+        pausedAtMs = System.currentTimeMillis();
+        // 只暂停本 WebView。pauseTimers() 是全局的，一旦恢复路径没走全
+        // 所有页面定时器就一直冻着，看起来就是白屏/点不动，不要用。
+        if (webView != null) {
+            try { webView.onPause(); } catch (Throwable ignored) { }
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (webView != null) {
+            try { webView.onResume(); } catch (Throwable ignored) { }
+        }
+        // targetSdk 36 预测性返回：onBackPressed 不再派发，注册回调保持退后台行为
         if (!backCallbackRegistered && android.os.Build.VERSION.SDK_INT >= 33) {
             try {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -253,80 +374,16 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
-        // 仅在从后台切回时检查；首次启动页面还在加载，探测会误判并触发二次加载
-        if (wentBackground) {
-            wentBackground = false;
-            ensurePageAlive();
+        if (pausedAtMs > 0 && System.currentTimeMillis() - pausedAtMs > LONG_BACKGROUND_MS) {
+            // 等渲染进程恢复一拍再探，太早探会误判
+            mainHandler.postDelayed(this::checkPageAlive, 700);
         }
-    }
-
-    /**
-     * 「退出时最小化」走 moveTaskToBack，Activity 留在后台但 WebView 的渲染内容
-     * 可能被系统回收（最近任务里只剩浅色背景）。页面原本只在 onCreate 加载一次，
-     * 切回来就会一直白屏。这里用轻量 DOM 探针确认页面还在，否则重载本机首页。
-     */
-    private void ensurePageAlive() {
-        if (!MihomoBoxApp.initOk || webView == null) return;
-        final WebView wv = webView;
-        final String target;
-        try {
-            target = "http://127.0.0.1:" + Mobilebox.port() + "/";
-        } catch (Throwable t) {
-            return;
-        }
-        // 页面还在加载（授权弹窗返回、首次打开等）时不要探测或重载，免得白屏翻倍
-        try {
-            if (wv.getProgress() < 100) return;
-        } catch (Throwable ignored) {
-        }
-        String cur = null;
-        try {
-            cur = wv.getUrl();
-        } catch (Throwable ignored) {
-        }
-        if (cur == null || !cur.startsWith(target)) {
-            reloadPage(wv, target);
-            return;
-        }
-        final int seq = ++pageCheckSeq;
-        if (pageCheckTimeout != null) wv.removeCallbacks(pageCheckTimeout);
-        // 渲染进程已冻结时 evaluateJavascript 可能永不回调，超时兜底同样重载
-        pageCheckTimeout = () -> {
-            if (seq == pageCheckSeq && webView == wv) reloadPage(wv, target);
-        };
-        wv.postDelayed(pageCheckTimeout, 1200);
-        wv.evaluateJavascript(
-                "(function(){var v=document.getElementById('view'),t=document.getElementById('tabbar');"
-                        + "return (v&&t&&t.children.length>0)?1:0;})()",
-                value -> {
-                    if (seq != pageCheckSeq || webView != wv) return;
-                    wv.removeCallbacks(pageCheckTimeout);
-                    pageCheckTimeout = null;
-                    // 结果为 JSON 编码（字符串会带引号），去掉引号再比较
-                    boolean alive = value != null && "1".equals(value.replace("\"", "").trim());
-                    if (!alive) reloadPage(wv, target);
-                });
-    }
-
-    private void reloadPage(WebView wv, String target) {
-        try {
-            if (wv.getProgress() < 100) return;
-        } catch (Throwable ignored) {
-            return;
-        }
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastReloadAt < 3000) return;
-        lastReloadAt = now;
-        try {
-            wv.loadUrl(target);
-        } catch (Throwable ignored) {
-        }
+        pausedAtMs = 0;
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        wentBackground = true;
         // 不在这里做全量 GC/归还内存：每次退后台都停顿时长不定，还会让切回时
         // Go 堆重新向系统申请页面，表现为切回卡顿。真正的内存压力由下面
         // onTrimMemory(TRIM_MEMORY_UI_HIDDEN 及以上) 触发释放。
@@ -349,11 +406,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        pageCheckSeq++;
-        if (pageCheckTimeout != null) {
-            if (webView != null) webView.removeCallbacks(pageCheckTimeout);
-            pageCheckTimeout = null;
-        }
+        destroyed = true;
+        healthSeq++;
+        mainHandler.removeCallbacksAndMessages(null);
         if (filePathCallback != null) {
             filePathCallback.onReceiveValue(null);
             filePathCallback = null;
@@ -364,7 +419,7 @@ public class MainActivity extends Activity {
                 webView.removeJavascriptInterface("OverlayBridge");
                 webView.removeJavascriptInterface("PerAppBridge");
                 webView.removeJavascriptInterface("AppSettingsBridge");
-                android.view.ViewGroup parent = (android.view.ViewGroup) webView.getParent();
+                ViewGroup parent = (ViewGroup) webView.getParent();
                 if (parent != null) parent.removeView(webView);
             } catch (Throwable ignored) {
             }

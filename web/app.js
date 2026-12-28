@@ -5718,6 +5718,14 @@
     };
     document.addEventListener('pointerup', endCardDrag);
     document.addEventListener('pointercancel', endCardDrag);
+    // 心跳供安卓侧回前台自检探活；回前台立刻刷新，不等下一轮轮询
+    window.__mbHeartbeat = Date.now();
+    setInterval(() => { window.__mbHeartbeat = Date.now(); }, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      window.__mbHeartbeat = Date.now();
+      try { refreshOverview(); pollTraffic(); } catch (e) { /* ignore */ }
+    });
     setInterval(() => {
       if (document.hidden) return;
       pollTraffic();
