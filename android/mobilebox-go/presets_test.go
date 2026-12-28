@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,8 +26,7 @@ func withPreset(t *testing.T, presets []corePreset, opener func(string) (io.Read
 	})
 }
 
-// 调用版：不内置内核，新装列表为空；老用户已解压的预置内核转导入保留。
-func TestNoBundledCoreAndLegacyMigration(t *testing.T) {
+func TestPresetIsListedAndNotDeletable(t *testing.T) {
 	dir := t.TempDir()
 	s := &appState{
 		profileState: map[string]any{},
@@ -35,34 +37,45 @@ func TestNoBundledCoreAndLegacyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.initCores()
-	if len(s.cores) != 0 || s.coreID() != "" {
-		t.Fatalf("fresh install should have no core, got %+v current=%q", s.cores, s.coreID())
+
+	rec := httptest.NewRecorder()
+	s.handleCores(rec, httptest.NewRequest(http.MethodGet, "/api/cores", nil))
+	if rec.Code != 200 {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
-	if _, ok := s.selectedCore(); ok {
-		t.Fatal("no core should be selected on fresh install")
+	var body struct {
+		Cores []coreEntry `json:"cores"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Cores) != 1 {
+		t.Fatalf("expected exactly one bundled core, got %d: %s", len(body.Cores), rec.Body.String())
+	}
+	preset := &body.Cores[0]
+	if preset.ID != "preset-clash-rs" || preset.Name != "Dance RS+Smart+钉钉直连" || preset.Arch != "arm64" {
+		t.Fatalf("unexpected preset entry: %+v", *preset)
+	}
+	if preset.Size < 1<<20 {
+		t.Fatalf("expected unpacked size from gzip trailer, got %d", preset.Size)
 	}
 
-	// 老用户：cores/preset-clash-rs/core 已解压，转成导入条目保留且可删。
-	legacyDir := filepath.Join(s.coresDir, "preset-clash-rs")
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+	// bundled cores cannot be removed
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/cores/"+preset.ID, nil)
+	s.handleCoreDelete(rec, req, preset.ID)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "不可删除") {
+		t.Fatalf("delete preset: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// presets are never persisted into the imported index
+	s.saveCoresLocked()
+	raw, err := os.ReadFile(s.coreIndex)
+	if err != nil {
 		t.Fatal(err)
 	}
-	elf := append(fakeELF(183), make([]byte, 4096)...)
-	if err := os.WriteFile(filepath.Join(legacyDir, "core"), elf, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	s2 := &appState{
-		profileState: map[string]any{"core_id": "preset-clash-rs"},
-		coresDir:     s.coresDir,
-		coreIndex:    s.coreIndex,
-	}
-	s2.initCores()
-	e, ok := s2.findCore("preset-clash-rs")
-	if !ok || e.Preset || e.Name != "Dance RS+Smart+钉钉直连" {
-		t.Fatalf("legacy preset not migrated as imported: %+v ok=%v", e, ok)
-	}
-	if s2.coreID() != "preset-clash-rs" {
-		t.Fatalf("migrated core should stay selected, got %q", s2.coreID())
+	if strings.Contains(string(raw), preset.ID) {
+		t.Fatalf("preset leaked into index: %s", raw)
 	}
 }
 
@@ -154,6 +167,46 @@ func TestPresetUnpackedSize(t *testing.T) {
 		t.Fatalf("presetUnpackedSize = %d, want %d", got, len(payload))
 	}
 	_ = binary.LittleEndian
+}
+
+// TestPresetRealCore unpacks the bundled mihomo-smart core once to make sure
+// the shipped archive is sane (arm64 ELF, version detectable).
+func TestPresetRealCore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 70MB extraction in -short mode")
+	}
+	dir := t.TempDir()
+	s := &appState{
+		profileState: map[string]any{},
+		coresDir:     filepath.Join(dir, "cores"),
+		coreIndex:    filepath.Join(dir, "cores", "index.json"),
+	}
+	if err := os.MkdirAll(s.coresDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.initCores()
+	entry, ok := s.findCore("preset-clash-rs")
+	if !ok {
+		t.Fatal("bundled dance-rs core not registered")
+	}
+	if entry.Name != "Dance RS+Smart+钉钉直连" {
+		t.Fatalf("unexpected name: %q", entry.Name)
+	}
+	if err := s.materializePreset(entry.ID); err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	st, err := os.Stat(filepath.Join(s.coresDir, entry.ID, "core"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() < 1<<20 {
+		t.Fatalf("unexpected core size: %d", st.Size())
+	}
+	if version := s.findCoreMust(t, entry.ID).Version; version == "" {
+		t.Fatal("version not detected")
+	} else {
+		t.Logf("version=%q size=%d", version, st.Size())
+	}
 }
 
 func TestPresetUpgradeReplacesCachedCore(t *testing.T) {

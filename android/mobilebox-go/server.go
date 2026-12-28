@@ -84,8 +84,6 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleCores(w, r)
 	case path == "/api/cores/import" && method == http.MethodPost:
 		s.handleCoreImport(w, r)
-	case path == "/api/cores/download" && method == http.MethodPost:
-		s.handleCoreDownload(w, r)
 	case path == "/api/cores/current" && (method == http.MethodPut || method == http.MethodPost):
 		s.handleCoreCurrent(w, r)
 	case strings.HasPrefix(path, "/api/cores/") && method == http.MethodDelete:

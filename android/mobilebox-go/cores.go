@@ -91,29 +91,6 @@ func (s *appState) initCores() {
 			valid = append(valid, e)
 		}
 	}
-	// 调用版迁移：旧版预置内核已解压在 cores/preset-clash-rs/core 的，
-	// 转成导入条目保留（可删、可切换），升级后不会突然没内核。
-	// 没解压过的新装用户列表为空，须先导入才能启动。
-	if len(corePresets) == 0 {
-		has := false
-		for _, e := range valid {
-			if e.ID == "preset-clash-rs" {
-				has = true
-			}
-		}
-		bin := filepath.Join(s.coresDir, "preset-clash-rs", "core")
-		if !has {
-			if st, err := os.Stat(bin); err == nil && st.Size() > 512 {
-				valid = append([]coreEntry{{
-					ID:      "preset-clash-rs",
-					Name:    "Dance RS+Smart+钉钉直连",
-					Arch:    "arm64",
-					Version: probeCoreVersion(bin),
-					Size:    st.Size(),
-				}}, valid...)
-			}
-		}
-	}
 	s.cores = valid
 	// 旧版本用户可能停留在内置内核或被移除的 Go 预置内核上；升级后自动迁移到唯一内核。
 	if s.profileState != nil {
@@ -161,22 +138,15 @@ func (s *appState) coreID() string {
 
 func (s *appState) coreIDLocked() string {
 	id, _ := s.profileState["core_id"].(string)
-	if id != "" {
-		for _, e := range s.cores {
-			if e.ID == id {
-				return id
-			}
+	if id == "" {
+		return defaultCoreID()
+	}
+	for _, e := range s.cores {
+		if e.ID == id {
+			return id
 		}
 	}
-	if d := defaultCoreID(); d != "" {
-		return d
-	}
-	// 调用版：没选过/选的被删了，退到第一个导入内核；一个都没有返回空，
-	// 启动时报「没有可用的内核，请在设置 → 内核管理中导入」。
-	if len(s.cores) > 0 {
-		return s.cores[0].ID
-	}
-	return ""
+	return defaultCoreID()
 }
 
 func (s *appState) currentCoreInfo() map[string]any {
@@ -184,7 +154,7 @@ func (s *appState) currentCoreInfo() map[string]any {
 	if e, ok := s.findCore(id); ok {
 		return map[string]any{"id": e.ID, "name": e.Name, "builtin": e.Preset}
 	}
-	return map[string]any{"id": id, "name": "未导入内核", "builtin": false}
+	return map[string]any{"id": id, "name": "Dance RS", "builtin": true}
 }
 
 // selectedCore returns the imported core the user picked, if any.
@@ -252,61 +222,57 @@ func (s *appState) handleCoreImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "保存内核失败: "+closeErr.Error())
 		return
 	}
-	entry, status, err := s.installCoreUpload(tmpPath, name)
-	if err != nil {
-		writeErr(w, status, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "core": entry})
-}
-
-// installCoreUpload validates a temp core file (gzip/zip wrapper or raw ELF),
-// stores it under cores/<id>/core and indexes it. Shared by manual import
-// and direct download; on error the temp file is removed.
-func (s *appState) installCoreUpload(tmpPath, name string) (coreEntry, int, error) {
 	// Official mihomo Android builds are shipped as .gz archives, so unwrap
 	// gzip / zip before validating the ELF.
 	expanded, size, expErr := expandCoreUpload(tmpPath, s.coresDir)
 	if expErr != nil {
 		_ = os.Remove(tmpPath)
 		if errors.Is(expErr, errCoreTooLarge) {
-			return coreEntry{}, 413, expErr
+			writeErr(w, 413, expErr.Error())
+			return
 		}
-		return coreEntry{}, 400, expErr
+		writeErr(w, 400, expErr.Error())
+		return
 	}
 	if expanded != tmpPath {
 		_ = os.Remove(tmpPath)
 		tmpPath = expanded
 	}
-	n := size
+	n = size
 	if n < 512 {
 		_ = os.Remove(tmpPath)
-		return coreEntry{}, 400, errors.New("文件太小，不是有效的内核")
+		writeErr(w, 400, "文件太小，不是有效的内核")
+		return
 	}
 	arch, err := inspectCoreELF(tmpPath)
 	if err != nil {
 		_ = os.Remove(tmpPath)
-		return coreEntry{}, 400, err
+		writeErr(w, 400, err.Error())
+		return
 	}
 	if arch != "arm64" {
 		_ = os.Remove(tmpPath)
-		return coreEntry{}, 400, fmt.Errorf("当前 App 为 arm64，仅支持 arm64 内核（检测到 %s）", arch)
+		writeErr(w, 400, fmt.Sprintf("当前 App 为 arm64，仅支持 arm64 内核（检测到 %s）", arch))
+		return
 	}
 	id := newCoreID()
 	dir := filepath.Join(s.coresDir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		_ = os.Remove(tmpPath)
-		return coreEntry{}, 500, fmt.Errorf("创建内核目录失败: %w", err)
+		writeErr(w, 500, "创建内核目录失败: "+err.Error())
+		return
 	}
 	final := filepath.Join(dir, "core")
 	if err := os.Rename(tmpPath, final); err != nil {
 		_ = os.Remove(tmpPath)
 		_ = os.RemoveAll(dir)
-		return coreEntry{}, 500, fmt.Errorf("保存内核失败: %w", err)
+		writeErr(w, 500, "保存内核失败: "+err.Error())
+		return
 	}
 	if err := os.Chmod(final, 0o755); err != nil {
 		_ = os.RemoveAll(dir)
-		return coreEntry{}, 500, fmt.Errorf("设置执行权限失败: %w", err)
+		writeErr(w, 500, "设置执行权限失败: "+err.Error())
+		return
 	}
 	// Rust 内核 -v 探测需要 libc++_shared.so 在同目录；导入时就备好，
 	// 否则探测必失败、版本显示未知（启动时还会再补一次）。
@@ -339,7 +305,7 @@ func (s *appState) installCoreUpload(tmpPath, name string) (coreEntry, int, erro
 		_ = os.RemoveAll(d)
 	}
 	s.appendLog("info", "[app] imported core: "+name+" ("+arch+", "+entry.Version+")")
-	return entry, 200, nil
+	writeJSON(w, 200, map[string]any{"ok": true, "core": entry})
 }
 
 func (s *appState) handleCoreCurrent(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +353,7 @@ func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id s
 	}
 	id = strings.TrimSpace(id)
 	if id == "" || id == coreBuiltin {
-		writeErr(w, 400, "内核不存在")
+		writeErr(w, 400, "内置内核不可删除")
 		return
 	}
 	wasCurrent := false
@@ -957,7 +923,10 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
+	runPath := filepath.Join(s.configDir, "core-run.yaml")
+
 	// eBPF/TProxy 接管不建 VPN TUN，fd<=0 时不传描述符给内核。
+	// 放在所有提前 return 的读取/校验之后，避免失败时泄漏 *os.File。
 	var tunFile *os.File
 	if fd > 0 {
 		tunFile = os.NewFile(uintptr(fd), "tun")
@@ -965,7 +934,6 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 			return errors.New("无效的 TUN 文件描述符")
 		}
 	}
-	runPath := filepath.Join(s.configDir, "core-run.yaml")
 
 	strategies := []string{"file"}
 	if runtime.GOOS == "android" {

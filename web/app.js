@@ -2395,11 +2395,10 @@
     const list = d.cores || [];
     const cur = d.current || (list[0] && list[0].id) || '';
     const curEntry = list.find((c) => c.id === cur);
-    const curName = (curEntry && curEntry.name) || '未导入内核';
+    const curName = (curEntry && curEntry.name) || 'Dance RS+Smart+钉钉直连';
     let html = '<div class="core-modal">' +
       '<div class="core-summary">当前内核：<b>' + esc(curName) + '</b></div>' +
       '<div class="core-list">' +
-      (list.length ? '' : '<p class="card-note" style="margin:8px 0">调用版不内置内核：点「下载内核」直连下载，或导入内核文件，才能启动代理。</p>') +
       list.map((c) => coreRow(
         c.id,
         c.name || '未命名内核',
@@ -2409,12 +2408,8 @@
       )).join('') +
       '</div>' +
       '<div class="core-import">' +
-        '<button class="btn primary core-import-btn" id="coreDownloadBtn">下载内核（直连）</button>' +
-        '<p class="card-note">从 GitHub 直连下载最新 Dance RS 内核，不走代理；下载完自动选中、直接调用，运行中会自动重启切换。</p>' +
-      '</div>' +
-      '<div class="core-import">' +
         '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
-        '<label class="btn core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
+        '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
       '</div>' +
       '<div class="core-import"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc((state.overview && state.overview.version) || '—') + '</span></div>' +
@@ -2479,23 +2474,6 @@
         label.innerHTML = svg('plus') + '导入内核文件';
       }
       input.value = '';
-    }
-  }
-
-  async function downloadCore() {
-    const btn = el('coreDownloadBtn');
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    btn.textContent = '直连下载中…（约 9 MB）';
-    try {
-      const data = await api('/api/cores/download', { method: 'POST', timeoutMs: 300000 });
-      toast('内核已下载并选中：' + ((data && data.core && data.core.name) || '') + (data && data.restarting ? '，正在重启…' : ''));
-      await refreshOverview();
-      await openCoreModal();
-    } catch (e) {
-      toast(e.message);
-      btn.disabled = false;
-      btn.textContent = '下载内核（直连）';
     }
   }
 
@@ -4598,7 +4576,6 @@
     const modeBtn = target.closest('[data-mode]');
     if (modeBtn) { setMode(modeBtn.dataset.mode); return; }
 
-    if (target.closest('#coreDownloadBtn')) { downloadCore(); return; }
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
     if (target.closest('#activeConnsCard')) { openConnsModal(); return; }
