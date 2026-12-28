@@ -833,10 +833,10 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             .clickable { overlayOpen = true },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Filled.Settings, contentDescription = "流量悬浮窗", tint = Color.White, modifier = Modifier.size(28.dp))
+        Icon(Icons.Filled.Settings, contentDescription = "流量通知", tint = Color.White, modifier = Modifier.size(28.dp))
     }
     }
-    // 流量悬浮窗设置弹窗（旧版同款）：⚙ 悬浮按键点开，关闭不影响已启动的悬浮窗
+    // 流量通知设置弹窗（旧版同款）：⚙ 悬浮按键点开，关闭不影响已启动的悬浮窗
     if (overlayOpen) {
         val ovEnabled = overlay?.optBoolean("enabled") == true
         val ovShow = ovEnabled || overlayRunning
@@ -852,7 +852,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "流量悬浮窗",
+                        "流量通知",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextMain,

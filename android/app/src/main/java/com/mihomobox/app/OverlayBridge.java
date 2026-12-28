@@ -4,13 +4,12 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
-import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 
 /**
- * JS bridge exposed to the WebView so the flow-monitor page can start/stop the
- * floating window and request the overlay permission.
+ * JS bridge exposed to the WebView so the flow-monitor page can start/stop
+ * the notification-only flow display. No floating window, no overlay
+ * permission anymore; hasPermission/openPermission kept for compatibility.
  */
 public class OverlayBridge {
     private final Context context;
@@ -21,30 +20,17 @@ public class OverlayBridge {
 
     @JavascriptInterface
     public boolean hasPermission() {
-        try {
-            return Settings.canDrawOverlays(context);
-        } catch (Throwable t) {
-            return false;
-        }
+        return true; // 已无悬浮窗，不需要上层显示权限
     }
 
     @JavascriptInterface
     public void openPermission() {
-        try {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + context.getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        } catch (Throwable ignored) {
-        }
+        // 已无悬浮窗，无需跳转系统设置
     }
 
     @JavascriptInterface
     public boolean start() {
         try {
-            if (!Settings.canDrawOverlays(context)) {
-                return false;
-            }
             Intent intent = new Intent(context, UnicomOverlayService.class);
             intent.setAction(UnicomOverlayService.ACTION_START);
             context.startForegroundService(intent);
