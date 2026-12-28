@@ -689,3 +689,6 @@ body:has(.bb-dash) .page-head{margin-bottom:6px}
 .bb-override-seg button { flex: 1; }
 .bb-override-seg button:disabled { opacity: .5; }
 .bb-override-note { margin-top: 10px; }
+
+/* 配置节点诊断结果 */
+.diag-pre{white-space:pre-wrap;word-break:break-all;font-size:12.5px;line-height:1.65;margin:0;padding:12px;border-radius:14px;background:var(--card,#f5f5f7);color:var(--text,#111);max-height:52vh;overflow:auto}

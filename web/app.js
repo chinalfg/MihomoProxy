@@ -43,6 +43,7 @@
     upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
     link: '<path d="M10 13.5a4.5 4.5 0 0 0 6.4 0l2.1-2.1a4.5 4.5 0 0 0-6.4-6.4L11 6.1"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4 0l-2.1 2.1a4.5 4.5 0 0 0 6.4 6.4L13 17.9"/>',
     clipboard: '<rect x="6" y="4" width="12" height="17" rx="2.5"/><path d="M9 4V2.8h6V4M9 10h6M9 14h6M9 18h4"/>',
+    diag: '<path d="M3 12h4l2.5-6 4 12L16 12h5"/>',
     fresh: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/>',
   };
 
@@ -493,8 +494,9 @@
     const titles = { home: APP_TITLE, proxies: '代理', profiles: '订阅', tools: '设置', unicom: '流量监控' };
     let actions = '';
     if (state.tab === 'profiles') {
+      actions += '<button class="round-btn" data-head="resources" title="覆写">' + svg('resource') + '</button>';
+      actions += '<button class="round-btn" data-head="diagnose" title="配置节点诊断">' + svg('diag') + '</button>';
       actions += '<button class="round-btn" data-head="addprofile" title="导入订阅">' + svg('plus') + '</button>';
-      actions += '<button class="round-btn" data-head="resources" title="配置资源">' + svg('resource') + '</button>';
     }
     if (state.tab === 'proxies') {
       actions += '<button class="round-btn" data-head="custom" title="自定义">' + svg('tune') + '</button>';
@@ -1943,18 +1945,13 @@
   }
 
 
-  // 配置方式：全局覆写（免流/不免流/自定义完整配置、JS/YAML 覆写）
-  // 与「不使用覆写」（当前订阅/自配原文生效）二选一，Web 版入口。
-  // 后端 composeConfig：kind=full 时完整配置生效、只合并当前订阅节点；
-  // 无覆写时当前配置原文生效；js/yaml 叠加在当前配置上。
+  // 内置配置已删除，订阅/自配原文直接生效。只剩一种情况要提示：
+  // 以前自己设的自定义覆写还开着时，订阅页顶部一行可一键关掉。
   function currentOverride() {
     const ov = state.overrideData && state.overrideData.override;
     return (ov && ov.enabled && String(ov.content || '').trim()) ? ov : null;
   }
 
-  function overrideKindLabel(kind) {
-    return kind === 'full' ? '完整配置' : (kind === 'yaml' ? 'YAML 覆写' : 'JS 覆写');
-  }
 
   async function loadOverride() {
     try { state.overrideData = await api('/api/override'); } catch (e) { /* 读不到不挡订阅列表 */ }
@@ -1980,92 +1977,60 @@
     }
   }
 
-  function selectBuiltinOverride(name) {
-    const builtins = (state.overrideData && state.overrideData.builtins) || [];
-    const b = builtins.find((x) => x.name === name);
-    if (!b) { toast('找不到内置配置「' + name + '」，下拉刷新后重试'); return; }
-    // 当前就是该内置的改过版本时，点选不覆盖改动（编辑在「编辑覆写」里）
-    const cur = currentOverride();
-    if (cur && cur.name === name && cur.kind === 'full') { toast('已在用「' + name + '」配置'); return; }
-    setOverride({ name: b.name, enabled: true, kind: b.kind || 'full', content: b.content }, '已启用「' + name + '」配置');
-  }
-
-  function overrideCardHtml() {
-    const ov = currentOverride();
-    const busy = state.overrideBusy ? ' disabled' : '';
-    const sel = (name) => (ov && ov.name === name && ov.kind === 'full') ? ' active' : '';
-    let note;
-    if (!ov) {
-      note = '不使用覆写：当前订阅 / 自己上传的配置原文生效，规则、分组、DNS 都按配置走。';
-    } else if (ov.kind === 'full') {
-      note = '完整配置「' + ov.name + '」生效：规则、分组、DNS 按它走，当前订阅只合并节点进来（同名不覆盖）。想让自己配置原文生效，点「不使用覆写」。';
-    } else {
-      note = overrideKindLabel(ov.kind) + '「' + ov.name + '」叠加在当前配置上，其余部分按当前配置生效。';
+  // 配置节点诊断（订阅页右上角）：后端直查内核 /proxies 与
+  // /providers/proxies，状态码/字节/空组/未匹配原样显示，可复制。
+  async function openDiagnose() {
+    openModal('配置节点诊断', '<div class="empty">正在诊断…</div>');
+    let d;
+    try {
+      d = await api('/api/diagnose', { timeoutMs: 15000 });
+    } catch (e) {
+      const body = el('modalBody');
+      if (body) body.innerHTML = '<div class="empty">诊断失败：' + esc(e.message) + '</div>';
+      return;
     }
-    return '<section class="bb-card bb-override-card">' +
-      '<div class="bb-profile-head"><span class="bb-profile-main">' +
-        '<span class="bb-profile-name">配置方式</span>' +
-        '<span class="bb-profile-sub">' + (ov ? '当前：' + esc(ov.name) + ' · ' + overrideKindLabel(ov.kind) : '当前：不使用覆写') + '</span>' +
-      '</span><button class="bb-text-btn" id="editOverrideBtn"' + busy + '>编辑覆写</button></div>' +
-      '<div class="segmented pill-seg bb-override-seg">' +
-        '<button data-override-sel="免流" class="' + sel('免流').trim() + '"' + busy + '>免流</button>' +
-        '<button data-override-sel="不免流" class="' + sel('不免流').trim() + '"' + busy + '>不免流</button>' +
-        '<button data-override-sel="none" class="' + (!ov ? 'active' : '') + '"' + busy + '>不使用覆写</button>' +
-      '</div>' +
-      '<div class="bb-quota-sub bb-override-note">' + esc(note) + '</div>' +
-    '</section>';
-  }
-
-  function openOverrideEditor() {
-    const data = state.overrideData || {};
-    const ov = data.override || null;
-    const builtins = data.builtins || [];
-    const scripts = data.scripts || [];
-    const kindOpts = [['full', '完整配置 · 直接启动'], ['yaml', 'YAML 片段'], ['js', 'JS 脚本']];
-    openModal('配置覆写',
-      '<div class="bb-note" style="padding:0 2px 8px">完整配置：它本身生效，当前订阅只合并节点；YAML/JS：叠加在当前配置上。清空内容保存 = 不使用覆写。</div>' +
-      (builtins.length ? '<div class="bb-opt-sec">内置配置（点击填入）</div><div class="bb-btn-row" style="margin:0 0 10px">' +
-        builtins.map((b, i) => '<button class="bb-pill-btn sm" data-ov-builtin="' + i + '">' + esc(b.name) + '</button>').join('') + '</div>' : '') +
-      (scripts.length ? '<div class="bb-opt-sec">已有覆写脚本（点击填入）</div><div class="bb-btn-row" style="margin:0 0 10px">' +
-        scripts.map((b, i) => '<button class="bb-pill-btn sm" data-ov-script="' + i + '">' + esc(b.name || '未命名') + '</button>').join('') + '</div>' : '') +
-      '<div class="field"><label class="field-label">名称</label>' +
-      '<input class="input" id="ovName" value="' + esc(ov ? ov.name || '' : '') + '" placeholder="例如：我的配置"></div>' +
-      '<div class="field"><label class="field-label">类型</label>' +
-      '<div class="segmented pill-seg" id="ovKindSeg">' +
-        kindOpts.map((k) => '<button data-ov-kind="' + k[0] + '" class="' + ((ov ? ov.kind : 'full') === k[0] ? 'active' : '') + '">' + k[1] + '</button>').join('') +
-      '</div></div>' +
-      '<div class="field"><label class="field-label">内容</label>' +
-      '<textarea class="textarea" id="ovContent" spellcheck="false" style="min-height:220px" placeholder="粘贴完整 YAML 配置，或 JS main(config) 脚本"></textarea></div>' +
-      '<div class="modal-actions">' +
-        '<button class="btn" id="ovClear">取消启用</button>' +
-        '<button class="btn primary" id="ovSave">保存并启用</button>' +
-      '</div>');
-    const nameEl = el('ovName'), contentEl = el('ovContent');
-    contentEl.value = ov ? ov.content || '' : '';
-    let kind = ov ? ov.kind : 'full';
-    const setKind = (k) => {
-      kind = k;
-      $$('#ovKindSeg [data-ov-kind]').forEach((b) => b.classList.toggle('active', b.dataset.ovKind === k));
-    };
-    $$('#ovKindSeg [data-ov-kind]').forEach((b) => b.addEventListener('click', () => setKind(b.dataset.ovKind)));
-    $$('[data-ov-builtin]').forEach((b) => b.addEventListener('click', () => {
-      const item = builtins[Number(b.dataset.ovBuiltin)];
-      if (!item) return;
-      nameEl.value = item.name || ''; contentEl.value = item.content || ''; setKind(item.kind || 'full');
-    }));
-    $$('[data-ov-script]').forEach((b) => b.addEventListener('click', () => {
-      const item = scripts[Number(b.dataset.ovScript)];
-      if (!item) return;
-      nameEl.value = item.name || ''; contentEl.value = item.content || ''; setKind('js');
-    }));
-    el('ovClear').addEventListener('click', async () => { closeModal(); await setOverride(null, '已取消覆写，当前配置原文生效'); });
-    el('ovSave').addEventListener('click', async () => {
-      const content = contentEl.value || '';
-      if (!content.trim()) { closeModal(); await setOverride(null, '未选覆写，当前配置原文生效'); return; }
-      const name = (nameEl.value || '').trim() || '未命名';
-      closeModal();
-      await setOverride({ name: name, enabled: true, kind: kind, content: content }, '已保存并启用「' + name + '」');
+    const px = d.proxies || {}, pv = d.providers || {}, cfg = d.config || {};
+    const lines = [];
+    lines.push('内核：' + (d.running ? '运行中' : '未运行') + ' · 当前配置：' + (d.active || '无') +
+      (d.override ? ' · 覆写：' + d.override : ''));
+    lines.push('代理组 ' + (px.groups || 0) + ' · 节点 ' + (px.nodes || 0) + ' · 未匹配 ' + (px.unmatched || 0));
+    lines.push('/proxies 键数量: ' + (px.keys || 0) +
+      '（ok=' + !!px.ok + ' HTTP ' + (px.status || 0) + ' 响应字节=' + (px.bytes || 0) + '）');
+    if (px.error) lines.push('/proxies 错误: ' + px.error);
+    lines.push('provider: ok=' + !!pv.ok + ' 订阅数=' + (pv.count || 0) +
+      ' 索引节点=' + (pv.indexed || 0) + ' 响应字节=' + (pv.bytes || 0));
+    if (pv.error) lines.push('provider 错误: 请求 /providers/proxies | HTTP ' + (pv.status || 0) +
+      ' | 返回 ' + (pv.bytes || 0) + ' 字节 | ' + pv.error);
+    (pv.items || []).forEach((it) => {
+      lines.push('  · ' + it.name + '（' + (it.vehicle_type || '?') + '）节点 ' + it.proxies +
+        (it.updated_at ? ' · 更新 ' + it.updated_at : ''));
     });
+    if ((px.empty_groups || []).length) lines.push('空代理组: ' + px.empty_groups.join('、'));
+    if ((px.unmatched_names || []).length) lines.push('未匹配名字: ' + px.unmatched_names.join('、'));
+    lines.push('生效配置声明: 节点 ' + (cfg.proxies || 0) + ' · 代理组 ' + (cfg.proxy_groups || 0) +
+      ' · proxy-providers ' + (cfg.proxy_providers || 0) + ' · rule-providers ' + (cfg.rule_providers || 0) +
+      ' · 规则 ' + (cfg.rules || 0));
+    if (cfg.error) lines.push('生效配置错误: ' + cfg.error);
+    // 一句话结论
+    let verdict;
+    if (!d.running) verdict = '内核没运行，先启动再诊断。';
+    else if (!px.ok) verdict = '内核控制接口 /proxies 报错（见上），代理页读不到组和节点。';
+    else if (!pv.ok) verdict = '/providers/proxies 报错，订阅节点索引取不到，provider 节点不会显示。';
+    else if ((px.nodes || 0) === 0 && (pv.indexed || 0) === 0) verdict = '内核里一个节点都没有：provider 没拉到或配置里没节点，看空组和生效配置声明。';
+    else if ((px.empty_groups || []).length) verdict = '有空代理组，选到空组就没网；多半是对应 provider 还没拉下来。';
+    else verdict = '组和节点都正常。';
+    const text = lines.join('\n');
+    const body = el('modalBody');
+    if (!body) return;
+    body.innerHTML =
+      '<div class="bb-note" style="padding:0 2px 8px">' + esc(verdict) + '</div>' +
+      '<pre class="diag-pre">' + esc(text) + '</pre>' +
+      '<div class="modal-actions">' +
+        '<button class="btn" id="diagAgain">重新诊断</button>' +
+        '<button class="btn primary" id="diagCopy">复制结果</button>' +
+      '</div>';
+    el('diagAgain').addEventListener('click', openDiagnose);
+    el('diagCopy').addEventListener('click', () => copyText(text));
   }
 
   function renderProfiles() {
@@ -2078,13 +2043,15 @@
     const items = state.profiles.profiles || [];
     // 上版（原生）订阅页：剪贴板导入行 + 上传配置，卡片平铺不折叠，
     // 配额直接嵌在每条订阅里（导入即存），不单独成框。
+    const ov = currentOverride();
     let html = '<div class="bb-page bb-profiles">' +
       '<div class="bb-sub-top">' +
         '<button class="bb-text-btn" id="clipImportBtn">从剪贴板导入</button>' +
-        '<span class="bb-sub-hint">自动识别订阅链接或 YAML 内容</span>' +
         '<span class="bb-flex"></span>' +
         '<button class="bb-text-btn" id="uploadConfigBtn">⬆ 上传配置</button>' +
-      '</div>' + overrideCardHtml();
+      '</div>' +
+      (ov ? '<div class="bb-sub-top"><span class="bb-sub-hint">自定义覆写「' + esc(ov.name) + '」生效中，当前配置原文被盖住</span>' +
+        '<span class="bb-flex"></span><button class="bb-text-btn" id="clearOverrideBtn">关闭覆写</button></div>' : '');
     if (!items.length) {
       html += '<div class="bb-card bb-empty-card"><div class="empty">还没有订阅，点右上角 + 从链接导入，或从剪贴板导入。</div></div>';
     }
@@ -2118,17 +2085,10 @@
         html += '<div class="bb-quota-sub bb-quota-none">' +
           (p.active ? '未获取到配额，可刷新或手动设置' : '未获取到配额，更新订阅后显示') + '</div>';
       }
+      // 一行搞定：启动 / 更新 / 编辑 / 删除。长按卡片还有更多（配额、详情等）。
       html += '<div class="bb-btn-row bb-profile-actions">' +
         (p.active ? '' : '<button class="bb-pill-btn primary" data-profile-act="activate" data-index="' + i + '">启动</button>') +
         (p.source_url ? '<button class="bb-text-btn" data-profile-act="refresh" data-index="' + i + '">更新订阅</button>' : '') +
-        (p.active
-          ? '<button class="bb-text-btn" data-profile-act="quota-refresh" data-index="' + i + '">' + (state.quotaLoading ? '刷新中…' : '刷新配额') + '</button>' +
-            '<button class="bb-text-btn" data-profile-act="quota-manual" data-index="' + i + '">手动设置</button>'
-          : '') +
-        '</div>' +
-        '<div class="bb-btn-row bb-profile-actions bb-profile-actions2">' +
-        '<button class="bb-text-btn" data-profile-act="extend" data-index="' + i + '">覆写 / 脚本</button>' +
-        '<button class="bb-text-btn" data-profile-act="as-full" data-index="' + i + '">设为完整配置</button>' +
         '<button class="bb-text-btn" data-profile-act="edit" data-index="' + i + '">编辑 YAML</button>' +
         (p.active ? '' : '<button class="bb-text-btn danger" data-profile-act="delete" data-index="' + i + '">删除</button>') +
         '</div></section>';
@@ -2139,27 +2099,25 @@
     if (clipBtn) clipBtn.addEventListener('click', importProfileFromClipboard);
     const uploadBtn = el('uploadConfigBtn');
     if (uploadBtn) uploadBtn.addEventListener('click', pickProfileFile);
-    $$('[data-override-sel]').forEach((btn) => btn.addEventListener('click', () => {
-      const v = btn.dataset.overrideSel;
-      if (v === 'none') {
-        if (!currentOverride()) { toast('已是不使用覆写'); return; }
-        setOverride(null, '已取消覆写，当前配置原文生效');
-      } else selectBuiltinOverride(v);
-    }));
-    const editOvBtn = el('editOverrideBtn');
-    if (editOvBtn) editOvBtn.addEventListener('click', async () => { await loadOverride(); openOverrideEditor(); });
+    const clearOvBtn = el('clearOverrideBtn');
+    if (clearOvBtn) clearOvBtn.addEventListener('click', () => setOverride(null, '已关闭覆写，当前配置原文生效'));
   }
 
   async function loadProfiles() {
+    // 马上加载：有缓存先画出来，列表一回来立刻渲染；
+    // 覆写状态和配额兜底后台并行补，不挡列表（以前串行等三趟）。
+    if (state.profiles) renderProfiles();
     try {
       state.profiles = await api('/api/profiles');
-      await loadOverride();
-      // 配额兜底（provider）与刷新/手动设置走 /api/quota，读不到不打扰列表。
-      try { state.quota = await api('/api/quota'); } catch (e2) { /* ignore */ }
       renderProfiles();
     } catch (e) {
-      el('view').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
+      if (!state.profiles) el('view').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
+      return;
     }
+    Promise.all([
+      loadOverride(),
+      api('/api/quota').then((q) => { state.quota = q; }).catch(() => {}),
+    ]).then(() => renderProfiles());
   }
 
   function openModal(title, html) {
@@ -2984,6 +2942,10 @@
       html += profileMenuItem('back', 'back', '返回', { cls: 'muted' });
       if (!p.active) html += profileMenuItem('activate', 'power', '设为当前配置');
       html += profileMenuItem('yaml', 'code', '编辑 YAML');
+      if (p.active) {
+        html += profileMenuItem('quota-refresh', 'refresh', '刷新配额');
+        html += profileMenuItem('quota-manual', 'edit', '手动设置配额');
+      }
       html += profileMenuItem('copy', 'copy', '复制订阅链接', { disabled: !p.source_url });
       html += profileMenuItem('info', 'info', '配置详情');
     }
@@ -3017,6 +2979,7 @@
     if (act === 'delete') { closeProfileMenu(); handleProfileAction('delete', idx); return; }
     if (act === 'activate') { closeProfileMenu(); handleProfileAction('activate', idx); return; }
     if (act === 'yaml') { closeProfileMenu(); openEditModal(p.name); return; }
+    if (act === 'quota-refresh' || act === 'quota-manual') { closeProfileMenu(); handleProfileAction(act, idx); return; }
     if (act === 'copy') { closeProfileMenu(); copyText(p.source_url || ''); return; }
     if (act === 'info') { closeProfileMenu(); openProfileInfoModal(idx); return; }
   }
@@ -4320,6 +4283,7 @@
       }
       if (act === 'logs') { state.toolsTab = 'logs'; go('tools'); return; }
       if (act === 'settings') { state.toolsTab = 'settings'; go('tools'); return; }
+      if (act === 'diagnose') { openDiagnose(); return; }
       if (act === 'resources') { openResources(); return; }
       if (act === 'addprofile') { openImportModal(); return; }
       if (act === 'custom') { openProxyMenu(); return; }

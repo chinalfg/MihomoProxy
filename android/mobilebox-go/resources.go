@@ -157,52 +157,14 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
-	// 旧版免流/不免流是内置 JS 覆写，现改为完整配置：只要当前存的仍被识别为
-	// 旧版内置脚本就迁移（按内容识别、幂等）。不依赖 Version 门控——旧版程序
-	// 可能已写过更高 Version 却留下旧 JS，必须能在后续启动时恢复成内置完整配置。
-	if ov := resData.GlobalOverride; ov != nil && !strings.EqualFold(ov.Kind, "full") &&
-		isLegacyBuiltinOverride(ov.Name, ov.Content) {
-		for _, b := range builtinOverrides() {
-			if b.Name == ov.Name {
-				resData.GlobalOverride = &GlobalOverride{Name: ov.Name, Enabled: ov.Enabled, Kind: "full", Content: b.Content}
-				break
-			}
-		}
-		resData.Version = resourcesVersion
-		if out, err := json.MarshalIndent(resData, "", "  "); err == nil {
-			_ = os.WriteFile(resPath, out, 0o600)
-		}
-	} else if resData.Version < resourcesVersion {
-		resData.Version = resourcesVersion
-		if out, err := json.MarshalIndent(resData, "", "  "); err == nil {
-			_ = os.WriteFile(resPath, out, 0o600)
+	// 内置配置（免流/不免流）已删除：还选着它的直接清掉，
+	// 当前订阅/自己上传的配置原文生效，不再被内置完整配置盖住。
+	if ov := resData.GlobalOverride; ov != nil && (ov.Name == "免流" || ov.Name == "不免流") {
+		resData.GlobalOverride = nil
+		if raw, err := json.MarshalIndent(resData, "", "  "); err == nil {
+			_ = os.WriteFile(resPath, raw, 0o600)
 		}
 	}
-}
-
-// isLegacyBuiltinOverride reports whether content is the old built-in JS
-// override (before it became a full YAML config). The check uses distinctive
-// markers plus a JS shape check so user edits (e.g. filling a subscription URL)
-// still migrate, while YAML overrides or self-written scripts never do.
-func isLegacyBuiltinOverride(name, content string) bool {
-	if strings.TrimSpace(content) == "" {
-		return false
-	}
-	// 旧内置覆写是 JS 脚本：YAML 覆写（哪怕同名）绝不能被替换。
-	if !strings.Contains(content, "function main(") && !strings.Contains(content, "main(config)") &&
-		!strings.Contains(content, "main =") {
-		return false
-	}
-	switch name {
-	case "免流":
-		return strings.Contains(content, "Mihomo 覆写脚本") ||
-			strings.Contains(content, "const providersBase") ||
-			(strings.Contains(content, "DNS_Hijack") && strings.Contains(content, "直连出口"))
-	case "不免流":
-		return strings.Contains(content, "external-ui") &&
-			strings.Contains(content, "find-process-mode")
-	}
-	return false
 }
 
 func loadGlobalRules() []AddedRule {
@@ -254,23 +216,6 @@ func saveGlobalOverride(ov *GlobalOverride) error {
 		return err
 	}
 	return os.WriteFile(resPath, raw, 0o600)
-}
-
-// builtinOverrides ships the two ready-to-use full overrides with the app.
-func builtinOverrides() []ScriptItem {
-	out := []ScriptItem{}
-	for _, item := range []struct{ name, file, kind string }{
-		// 免流/不免流都是完整配置：YAML 原文直接启动，不走覆写合成
-		{"免流", "preset/config_mianliu.yaml", "full"},
-		{"不免流", "preset/config_bumianliu.yaml", "full"},
-	} {
-		raw, err := embedded.ReadFile(item.file)
-		if err != nil || strings.TrimSpace(string(raw)) == "" {
-			continue
-		}
-		out = append(out, ScriptItem{Name: item.name, Enabled: true, Kind: item.kind, Content: string(raw)})
-	}
-	return out
 }
 
 // availableOverrideScripts collects all saved override scripts across profiles,
@@ -1072,7 +1017,7 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, 200, map[string]any{
 			"override": loadGlobalOverride(),
-			"builtins": builtinOverrides(),
+			"builtins": []ScriptItem{}, // 内置配置已删除，字段保留兼容旧前端
 			"scripts":  availableOverrideScripts(),
 		})
 	case http.MethodPut:
