@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -459,29 +460,65 @@ func (s *appState) overview() map[string]any {
 	}
 }
 
+// cpuPercentWhole 把内核子进程的 CPU tick 差换算成整机百分比。
+// /proc/<pid>/stat 的 utime+stime 以 USER_HZ=100 计，算出来是单核口径
+// （多线程忙时能到几百 %）；除以核数才是整机占用，空闲时不会再显 7% 这种
+// 单核数字。结果封顶 100。
+func cpuPercentWhole(deltaTicks int64, elapsed time.Duration, numCPU int) float64 {
+	if deltaTicks <= 0 || elapsed <= 0 {
+		return 0
+	}
+	if numCPU < 1 {
+		numCPU = 1
+	}
+	cpu := float64(deltaTicks) / 100.0 / elapsed.Seconds() * 100.0 / float64(numCPU)
+	if cpu > 100 {
+		cpu = 100
+	}
+	return cpu
+}
+
+// stats 返回内核子进程的整机 CPU% 与 RSS(MiB)。内核永远是外部子进程
+// （内置包也是解压后子进程调用），ext.pid 为 0 说明内核没在跑或正重启，
+// 这时回 0，不能拿 Go 后端自身进程冒充内核采样（旧版就这么干，重启瞬间
+// 数字乱跳、基线还被后端 tick 污染）。
 func (s *appState) stats() (float64, int64) {
 	s.coreMu.Lock()
-	pid := os.Getpid()
-	if s.ext.pid > 0 {
-		pid = s.ext.pid
+	defer s.coreMu.Unlock()
+	pid := s.ext.pid
+	if pid <= 0 {
+		s.cpuPID = 0
+		s.cpuTicks = 0
+		s.cpuAt = time.Time{}
+		s.cpuHist = nil
+		return 0, 0
 	}
 	ticks := procTicks(pid)
 	rssKB := procRSSKB(pid)
+	if rssKB <= 0 {
+		// 进程已退出/读不到：清基线回 0，避免拿 0 tick 当基线，
+		// 下一轮差值爆炸出一个假尖峰。
+		s.cpuPID = 0
+		s.cpuTicks = 0
+		s.cpuAt = time.Time{}
+		s.cpuHist = nil
+		return 0, 0
+	}
 	now := time.Now()
-	lastTicks := s.cpuTicks
-	lastAt := s.cpuAt
-	cpu := 0.0
-	if lastAt.IsZero() {
+	if s.cpuPID != pid || s.cpuAt.IsZero() || now.Sub(s.cpuAt) > 10*time.Second {
+		// 换了进程（重启）、首轮、或后台久了采样间隔太长：只重建基线，
+		// 这一轮 CPU 回 0，下一轮（2 秒后）就是真实值。
+		s.cpuPID = pid
 		s.cpuTicks = ticks
 		s.cpuAt = now
-	} else if now.Sub(lastAt) > 200*time.Millisecond {
-		if ticks >= lastTicks {
-			cpu = float64(ticks-lastTicks) / 100.0 / now.Sub(lastAt).Seconds() * 100.0
-			if cpu < 0 {
-				cpu = 0
-			}
-			// 滑动平均最近 3 次采样，抹掉轮询瞬间打内核的尖峰
-			s.cpuHist = append(s.cpuHist, cpu)
+		s.cpuHist = nil
+		return 0, rssKB / 1024
+	}
+	if elapsed := now.Sub(s.cpuAt); elapsed >= 900*time.Millisecond {
+		// 间隔太短（回前台+轮询撞一起）不采样：tick 分辨率 10ms，
+		// 短窗口差值全是噪声尖峰。基线不消费，等满间隔再算。
+		if ticks >= s.cpuTicks {
+			s.cpuHist = append(s.cpuHist, cpuPercentWhole(ticks-s.cpuTicks, elapsed, runtime.NumCPU()))
 			if len(s.cpuHist) > 3 {
 				s.cpuHist = s.cpuHist[len(s.cpuHist)-3:]
 			}
@@ -489,6 +526,7 @@ func (s *appState) stats() (float64, int64) {
 		s.cpuTicks = ticks
 		s.cpuAt = now
 	}
+	cpu := 0.0
 	if len(s.cpuHist) > 0 {
 		sum := 0.0
 		for _, v := range s.cpuHist {
@@ -496,23 +534,16 @@ func (s *appState) stats() (float64, int64) {
 		}
 		cpu = sum / float64(len(s.cpuHist))
 	}
-	s.coreMu.Unlock()
-	if cpu < 0 {
-		cpu = 0
-	}
 	cpu = float64(int(cpu*10+0.5)) / 10
 	return cpu, rssKB / 1024
 }
 
-// corePID returns the pid shown in the UI: the external core child when one is
-// running, otherwise this process (the builtin core).
+// corePID returns the pid shown in the UI: the external core child pid,
+// or 0 when no core process exists (UI shows —). Never this process.
 func (s *appState) corePID() int {
 	s.coreMu.Lock()
 	defer s.coreMu.Unlock()
-	if s.ext.pid > 0 {
-		return s.ext.pid
-	}
-	return os.Getpid()
+	return s.ext.pid
 }
 
 func selfTicks() int64 { return procTicks(os.Getpid()) }

@@ -106,6 +106,7 @@ type appState struct {
 	pendingAction  string // 忙时排队的 start/stop/restart，当前动作后补跑
 	startedAt      time.Time
 	lastFD         int
+	cpuPID         int // CPU 采样对应的内核 pid，换进程必须重建基线
 	cpuTicks       int64
 	cpuAt          time.Time
 	cpuHist        []float64 // 最近 3 次 CPU 采样（滑动平均，coreMu 保护）
@@ -398,6 +399,7 @@ func (s *appState) stopCore() {
 		s.setRunning(false)
 		s.startedAt = time.Time{}
 		s.lastFD = 0
+		s.cpuPID = 0
 		s.cpuTicks = 0
 		s.cpuAt = time.Time{}
 		s.cpuHist = nil
@@ -408,6 +410,7 @@ func (s *appState) stopCore() {
 	s.setRunning(false)
 	s.startedAt = time.Time{}
 	s.lastFD = 0
+	s.cpuPID = 0
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
 	s.cpuHist = nil

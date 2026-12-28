@@ -1102,6 +1102,7 @@ func (s *appState) awaitExternalCore(cmd *exec.Cmd, done chan struct{}) {
 	s.setRunning(false)
 	s.startedAt = time.Time{}
 	s.lastFD = 0
+	s.cpuPID = 0
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
 	s.cpuHist = nil
@@ -1146,6 +1147,7 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox) erro
 	}
 	s.setRunning(true)
 	s.startedAt = time.Now()
+	s.cpuPID = 0
 	s.cpuTicks = 0
 	s.cpuAt = time.Time{}
 	s.cpuHist = nil
