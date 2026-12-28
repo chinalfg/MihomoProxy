@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -149,10 +148,10 @@ func TestHandleCoresFlow(t *testing.T) {
 		t.Fatalf("expected 400 for amd64, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// list contains the imported core and current is the sole bundled preset
+	// 调用版：list contains the imported core and current falls back to it
 	rec = httptest.NewRecorder()
 	s.handleCores(rec, httptest.NewRequest(http.MethodGet, "/api/cores", nil))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"preset-clash-rs"`) || !strings.Contains(rec.Body.String(), imported.Core.ID) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"`+imported.Core.ID+`"`) || !strings.Contains(rec.Body.String(), imported.Core.ID) {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -180,10 +179,10 @@ func TestHandleCoresFlow(t *testing.T) {
 		t.Fatalf("unknown id: %d", rec.Code)
 	}
 
-	// delete falls back to the sole bundled preset and removes files
+	// 调用版没有内置内核：删掉唯一导入内核后 current 为空
 	rec = httptest.NewRecorder()
 	s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/"+imported.Core.ID, nil), imported.Core.ID)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":"preset-clash-rs"`) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"current":""`) {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 	}
 	if got := s.coreID(); got != defaultCoreID() {
@@ -196,7 +195,7 @@ func TestHandleCoresFlow(t *testing.T) {
 		s.handleCoreDelete(rec, httptest.NewRequest(http.MethodDelete, "/api/cores/"+defaultCoreID(), nil), defaultCoreID())
 		return rec.Code
 	}() != 400 {
-		t.Fatalf("bundled preset delete should be rejected: %d", rec.Code)
+		t.Fatalf("empty id delete should be rejected: %d", rec.Code)
 	}
 }
 
@@ -240,14 +239,7 @@ func TestExternalCoreStartStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// startCore 接管传入的 fd；复制一份再关掉 devnull，避免测试持有的 *os.File
-	// 把已关闭的 fd 号在 TempDir 清理时二次关闭。
-	fd, err := syscall.Dup(int(devnull.Fd()))
-	devnull.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.startCore(fd); err != nil {
+	if err := s.startCore(int(devnull.Fd())); err != nil {
 		t.Fatalf("startCore: %v", err)
 	}
 	if !s.isRunning() {

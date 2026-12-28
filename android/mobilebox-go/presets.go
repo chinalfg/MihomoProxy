@@ -24,14 +24,10 @@ type corePreset struct {
 	Version string // shown until the binary has been unpacked and probed
 }
 
-var corePresets = []corePreset{
-	{
-		ID:      "preset-clash-rs",
-		Name:    "Dance RS+Smart+钉钉直连",
-		File:    "preset/dance-rs.gz",
-		Version: "0.5.22",
-	},
-}
+// 调用版：不内置内核，preset/ 只剩 libc++_shared.so 运行库（导入的
+// Dance RS 靠它启动）。内核靠用户在内核管理里导入、外部进程调用；
+// 老用户已解压的预置内核在 initCores 里转成导入条目保留。
+var corePresets []corePreset
 
 // openPresetFile reads a bundled preset file; tests may replace it.
 var openPresetFile = func(name string) (io.ReadCloser, error) {
@@ -318,10 +314,12 @@ func (s *appState) warmPresets() {
 	}
 }
 
-// defaultCoreID is the sole bundled core used when no core is explicitly selected.
+// defaultCoreID is the bundled core used when none is explicitly selected.
+// 调用版没有内置内核，返回空；coreIDLocked 会退到列表里第一个导入内核，
+// 一个都没有时启动直接报「没有可用的内核，请导入」。
 func defaultCoreID() string {
 	if len(corePresets) > 0 {
 		return corePresets[0].ID
 	}
-	return coreBuiltin
+	return ""
 }

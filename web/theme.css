@@ -96,6 +96,7 @@ body, button, input, select, textarea { font-weight: 500; }
 .page-title.small { font-size: 20px; }
 .page-sub { margin-top: 2px; font-size: 12px; }
 .home-core-sub { color: var(--muted); white-space: normal; word-break: break-word; }
+.home-memcpu { display: flex; gap: 16px; color: var(--muted); }
 .head-actions { padding-top: 0; gap: 8px; }
 .round-btn { width: 38px; height: 38px; border-radius: 50%; background: var(--tile); color: var(--text); box-shadow: none; }
 .round-btn svg { width: 18px; height: 18px; }

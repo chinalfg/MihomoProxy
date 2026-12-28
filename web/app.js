@@ -462,21 +462,36 @@
     return ver ? name + ' ' + ver : name;
   }
 
-  // 置顶：开启后才显示「内核运行状态 · 内核全名 版本」，不开启不显示。
-  function headerSubText() {
+  // 置顶分开显示，不挤一行：第一行「内核运行状态 · 内核全名 版本」，
+  // 第二行内存、CPU 各自一个（中间留空，不用 · 串）。开启后才显示，
+  // 不开启不显示。内存/CPU 是内核子进程的（overview.mem_mib/cpu），
+  // refreshOverview 每轮调 updateHeaderSub 刷新，不是死的。
+  function headerSubParts() {
     const ov = state.overview || {};
-    return state.tab === 'home' && !state.subpage && ov.running
-      ? '内核运行状态 · ' + coreFullLabel(ov) : '';
+    if (!(state.tab === 'home' && !state.subpage && ov.running)) return null;
+    const mem = Math.round(Number(ov.mem_mib) || 0);
+    const cpu = (Number(ov.cpu) || 0).toFixed(1);
+    return {
+      core: '内核运行状态 · ' + coreFullLabel(ov),
+      mem: '内存 ' + mem + ' MB',
+      cpu: 'CPU ' + cpu + '%'
+    };
   }
 
   function updateHeaderSub() {
     if (state.tab !== 'home' || state.subpage) return;
-    const sub = headerSubText();
-    const p = document.querySelector('#pageHead .page-sub');
-    if (!p) { if (sub) renderHeader(); return; }
-    if (!sub) { p.style.display = 'none'; return; }
-    p.style.display = '';
-    if (p.textContent !== sub) p.textContent = sub;
+    const parts = headerSubParts();
+    const core = document.querySelector('#pageHead .home-core-sub');
+    const row = document.querySelector('#pageHead .home-memcpu');
+    if (!core || !row) { if (parts) renderHeader(); return; }
+    if (!parts) { core.style.display = 'none'; row.style.display = 'none'; return; }
+    core.style.display = '';
+    row.style.display = '';
+    if (core.textContent !== parts.core) core.textContent = parts.core;
+    const mem = row.querySelector('.home-mem');
+    const cpu = row.querySelector('.home-cpu');
+    if (mem && mem.textContent !== parts.mem) mem.textContent = parts.mem;
+    if (cpu && cpu.textContent !== parts.cpu) cpu.textContent = parts.cpu;
   }
 
   let lastHeaderKey = '';
@@ -511,7 +526,7 @@
     if (state.tab === 'tools') {
       actions += '<button class="round-btn" data-head="theme" title="切换深浅色">' + svg('moon') + '</button>';
     }
-    const headSub = headerSubText();
+    const headSub = headerSubParts();
     // 首页：运行模式胶囊（规则/全局/直连）放在 Mihomo Proxy 标题后面，
     // 点小三角在胶囊正下方下拉出全局/直连等选项，点选切换。
     const curHomeMode = (state.overview && state.overview.configs && state.overview.configs.mode) || 'rule';
@@ -524,7 +539,7 @@
           '<span>' + m[1] + '</span><span class="home-mode-check">✓</span></button>').join('') +
         '</span></span>'
       : '';
-    const headerKey = [state.tab, curHomeMode, headSub || ''].join('|');
+    const headerKey = [state.tab, curHomeMode, headSub ? headSub.core + '|' + headSub.mem + '|' + headSub.cpu : ''].join('|');
     if (headerKey === lastHeaderKey && el('homeModePill') === (state.tab === 'home' ? el('homeModePill') : null) && $('#pageHead').innerHTML) {
       // 内容没变不重建，避免打断下拉/动画；但切 tab 时 tab 已在 key 里
       if (state.tab !== 'home' || el('homeModePill')) return;
@@ -532,7 +547,8 @@
     lastHeaderKey = headerKey;
     $('#pageHead').innerHTML =
       '<div class="bb-title-wrap"><div><div class="bb-title-row"><h1 class="page-title' + (state.tab === 'home' ? ' bb-pkg' : '') + '">' + (titles[state.tab] || APP_TITLE) + '</h1>' + homeMode + '</div>' +
-      (headSub ? '<p class="page-sub home-core-sub">' + esc(headSub) + '</p>' : '') + '</div></div>' +
+      (headSub ? '<p class="page-sub home-core-sub">' + esc(headSub.core) + '</p>' +
+        '<p class="page-sub home-memcpu"><span class="home-mem">' + esc(headSub.mem) + '</span><span class="home-cpu">' + esc(headSub.cpu) + '</span></p>' : '') + '</div></div>' +
       '<div class="head-actions">' + actions + '</div>';
   }
 
@@ -2379,10 +2395,11 @@
     const list = d.cores || [];
     const cur = d.current || (list[0] && list[0].id) || '';
     const curEntry = list.find((c) => c.id === cur);
-    const curName = (curEntry && curEntry.name) || 'Dance RS+Smart+钉钉直连';
+    const curName = (curEntry && curEntry.name) || '未导入内核';
     let html = '<div class="core-modal">' +
       '<div class="core-summary">当前内核：<b>' + esc(curName) + '</b></div>' +
       '<div class="core-list">' +
+      (list.length ? '' : '<p class="card-note" style="margin:8px 0">调用版不内置内核：点「下载内核」直连下载，或导入内核文件，才能启动代理。</p>') +
       list.map((c) => coreRow(
         c.id,
         c.name || '未命名内核',
@@ -2392,8 +2409,12 @@
       )).join('') +
       '</div>' +
       '<div class="core-import">' +
+        '<button class="btn primary core-import-btn" id="coreDownloadBtn">下载内核（直连）</button>' +
+        '<p class="card-note">从 GitHub 直连下载最新 Dance RS 内核，不走代理；下载完自动选中、直接调用，运行中会自动重启切换。</p>' +
+      '</div>' +
+      '<div class="core-import">' +
         '<input type="file" id="coreFile" class="core-file" accept="*/*">' +
-        '<label class="btn primary core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
+        '<label class="btn core-import-btn" for="coreFile" id="coreImportBtn">' + svg('plus') + '导入内核文件</label>' +
       '</div>' +
       '<div class="core-import"><div class="card-head"><h2 class="card-title">内核更新</h2>' +
       '<span class="pill blue">' + esc((state.overview && state.overview.version) || '—') + '</span></div>' +
@@ -2458,6 +2479,23 @@
         label.innerHTML = svg('plus') + '导入内核文件';
       }
       input.value = '';
+    }
+  }
+
+  async function downloadCore() {
+    const btn = el('coreDownloadBtn');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '直连下载中…（约 9 MB）';
+    try {
+      const data = await api('/api/cores/download', { method: 'POST', timeoutMs: 300000 });
+      toast('内核已下载并选中：' + ((data && data.core && data.core.name) || '') + (data && data.restarting ? '，正在重启…' : ''));
+      await refreshOverview();
+      await openCoreModal();
+    } catch (e) {
+      toast(e.message);
+      btn.disabled = false;
+      btn.textContent = '下载内核（直连）';
     }
   }
 
@@ -4560,6 +4598,7 @@
     const modeBtn = target.closest('[data-mode]');
     if (modeBtn) { setMode(modeBtn.dataset.mode); return; }
 
+    if (target.closest('#coreDownloadBtn')) { downloadCore(); return; }
     if (target.closest('#kernelUpdateBtn')) { checkKernelUpdate(); return; }
 
     if (target.closest('#activeConnsCard')) { openConnsModal(); return; }
