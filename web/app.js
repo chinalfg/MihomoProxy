@@ -1622,6 +1622,7 @@
       val.textContent = cur || '未设置';
       val.classList.toggle('on', on);
     }
+    if (state.tab === 'profiles') renderProfiles();
   }
   function loadHostOverride() {
     if (state.hostLoaded) return Promise.resolve(state.hostOverride);
@@ -2067,6 +2068,14 @@
     // 上版（原生）订阅页：剪贴板导入行 + 上传配置，卡片平铺不折叠，
     // 配额直接嵌在每条订阅里（导入即存），不单独成框。
     const ov = currentOverride();
+    const hh = state.hostOverride || {};
+    const hostVal = hh.host || '';
+    const hostOn = !!(hh.enabled && hostVal);
+    const hostLine = hostVal
+      ? '<div class="bb-host-line"><span class="bb-host-main">自定义 Host <b>' + esc(hostVal) + '</b>' +
+        '<span class="bb-host-state">' + (hostOn ? '已启用' + (hh.sync_sni !== false ? ' · 同步 SNI' : '') + ' · 已应用到订阅节点' : '已保存，未启用') + '</span></span>' +
+        '<span class="bb-flex"></span><button class="bb-text-btn" id="profilesHostBtn">修改</button></div>'
+      : '';
     let html = '<div class="bb-page bb-profiles">' +
       '<div class="bb-sub-top">' +
         '<button class="bb-text-btn" id="clipImportBtn">从剪贴板导入</button>' +
@@ -2074,7 +2083,8 @@
         '<button class="bb-text-btn" id="uploadConfigBtn">⬆ 上传配置</button>' +
       '</div>' +
       (ov ? '<div class="bb-sub-top"><span class="bb-sub-hint">自定义覆写「' + esc(ov.name) + '」生效中，当前配置原文被盖住</span>' +
-        '<span class="bb-flex"></span><button class="bb-text-btn" id="clearOverrideBtn">关闭覆写</button></div>' : '');
+        '<span class="bb-flex"></span><button class="bb-text-btn" id="clearOverrideBtn">关闭覆写</button></div>' : '') +
+      hostLine;
     if (!items.length) {
       html += '<div class="bb-card bb-empty-card"><div class="empty">还没有订阅，点右上角 + 从链接导入，或从剪贴板导入。</div></div>';
     }
@@ -2126,6 +2136,8 @@
     if (uploadBtn) uploadBtn.addEventListener('click', pickProfileFile);
     const clearOvBtn = el('clearOverrideBtn');
     if (clearOvBtn) clearOvBtn.addEventListener('click', () => setOverride(null, '已关闭覆写，当前配置原文生效'));
+    const hostBtn = el('profilesHostBtn');
+    if (hostBtn) hostBtn.addEventListener('click', openHomeHostModal);
   }
 
   function loadProfiles(force) {
@@ -2156,6 +2168,7 @@
       const needQuota = items.some((it) => it.active && !(it.quota_total > 0));
       Promise.all([
         loadOverride(),
+        loadHostOverride(),
         needQuota ? api('/api/quota').then((q) => { state.quota = q; }).catch(() => {}) : Promise.resolve(),
       ]).then(() => renderProfiles());
     })();
@@ -2341,7 +2354,14 @@
   async function openEditModal(name) {
     try {
       const data = await api('/api/profiles/' + encodeURIComponent(name) + '/raw');
+      await loadHostOverride();
+      const hh = state.hostOverride || {};
+      const hostBanner = hh.host
+        ? '<div class="bb-host-banner">自定义 Host <b>' + esc(hh.host) + '</b> ' +
+          (hh.enabled ? '已启用，启动时自动应用到本订阅节点（原文不改，更新订阅不丢失）' : '已保存，未启用') + '</div>'
+        : '';
       openModal('编辑配置 · ' + name,
+        hostBanner +
         '<div class="field"><textarea class="textarea" id="editYaml" spellcheck="false"></textarea></div>' +
         '<div class="modal-actions"><button class="btn" id="editCancel">取消</button>' +
         '<button class="btn primary" id="editSave">保存并应用</button></div>'
@@ -2625,14 +2645,16 @@
       '<div class="field"><label class="field-label">Host</label>' +
       '<input class="input" id="hmHostInput" placeholder="example.com" autocomplete="off" value="' + esc(cur) + '"></div>' +
       '<label class="check-line"><input type="checkbox" id="hmHostSync"' + (sync ? ' checked' : '') + '>同步 TLS SNI</label>' +
+      '<div class="card-note">保存后自动套到订阅节点：ws / http 节点原本没写 Host 的，也会补上这个 Host。</div>' +
       '<div class="modal-actions">' +
-        (on || cur ? '<button class="btn" id="hmHostOff">' + (on ? '恢复普通模式' : '清空 Host') + '</button>' : '') +
+        (cur ? '<button class="btn danger" id="hmHostOff">取消 Host</button>' : '') +
         '<button class="btn primary" id="hmHostSave">' + (on ? '保存' : '保存并启用') + '</button>' +
       '</div>'
     );
     const submit = async (payload, msg) => {
-      const btn = $('#hmHostSave');
-      if (btn) btn.disabled = true;
+      ['#hmHostSave', '#hmHostOff'].forEach((sel) => {
+        const b = $(sel); if (b) b.disabled = true;
+      });
       try {
         state.hostOverride = await api('/api/host-override', { method: 'PUT', body: JSON.stringify(payload) });
         closeModal();
@@ -2640,7 +2662,9 @@
           toast(msg);
       } catch (e) {
         toast(e.message);
-        if (btn) btn.disabled = false;
+        ['#hmHostSave', '#hmHostOff'].forEach((sel) => {
+          const b = $(sel); if (b) b.disabled = false;
+        });
       }
     };
     $('#hmHostSave').addEventListener('click', () => {
@@ -2650,8 +2674,8 @@
     });
     const off = $('#hmHostOff');
     if (off) off.addEventListener('click', () => {
-      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已恢复普通模式，内核重启中');
-      else submit({ host: '', enabled: false, sync_sni: sync }, '已清空 Host，内核重启中');
+      if (on) submit({ host: cur, enabled: false, sync_sni: sync }, '已取消 Host，恢复普通模式，内核重启中');
+      else submit({ host: '', enabled: false, sync_sni: sync }, '已取消并清空 Host，内核重启中');
     });
   }
 

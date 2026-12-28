@@ -425,6 +425,11 @@ proxies:
   - {name: ss-plain, type: ss, server: 203.0.113.12, port: 8388, cipher: aes-256-gcm, password: pw}
   - {name: vmess-ws-nohost, type: vmess, server: 203.0.113.13, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: ws}
   - {name: http-plain, type: http, server: 203.0.113.14, port: 8080}
+  - {name: vmess-websocket, type: vmess, server: 203.0.113.15, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, network: websocket}
+  - {name: vmess-ws-nullopts, type: vmess, server: 203.0.113.16, port: 443, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, tls: true, ws-opts: null}
+  - {name: vmess-http-nullopts, type: vmess, server: 203.0.113.17, port: 80, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, http-opts: null}
+  - {name: http-stale-opts, type: http, server: 203.0.113.18, port: 8080, http-opts: null}
+  - {name: vmess-http-stale-ws, type: vmess, server: 203.0.113.19, port: 80, uuid: 2d30816d-c036-4786-a4f4-165a03c47b6b, network: http, ws-opts: {path: /x}}
 proxy-providers:
   airport: {type: http, url: "https://example.com/sub", override: {override-expr: [".udp = true"]}}
   plain: {type: http, url: "https://example.com/sub2"}
@@ -438,8 +443,8 @@ proxy-providers:
 		t.Fatal(err)
 	}
 	proxies, _ := doc["proxies"].([]any)
-	if len(proxies) != 8 {
-		t.Fatalf("proxies = %d, want 8", len(proxies))
+	if len(proxies) != 13 {
+		t.Fatalf("proxies = %d, want 13", len(proxies))
 	}
 	byName := map[string]map[string]any{}
 	for _, item := range proxies {
@@ -508,6 +513,31 @@ proxy-providers:
 	if httpPlain["Host"] != "front.example" {
 		t.Fatalf("http-plain Host not added: %v", httpPlain)
 	}
+	// network: websocket 别名、无 Host：同样补 ws-opts.headers.Host
+	websocket := byName["vmess-websocket"]["ws-opts"].(map[string]any)["headers"].(map[string]any)
+	if websocket["Host"] != "front.example" {
+		t.Fatalf("vmess-websocket Host not added: %v", websocket)
+	}
+	// ws-opts 写成空值、无 network：按键存在判断，补出 headers.Host
+	nullWS := byName["vmess-ws-nullopts"]["ws-opts"].(map[string]any)["headers"].(map[string]any)
+	if nullWS["Host"] != "front.example" {
+		t.Fatalf("vmess-ws-nullopts Host not added: %v", nullWS)
+	}
+	// http-opts 写成空值：补出 http-opts.headers.Host（数组形式）
+	nullHTTP := byName["vmess-http-nullopts"]["http-opts"].(map[string]any)["headers"].(map[string]any)
+	if v, _ := nullHTTP["Host"].([]any); len(v) != 1 || v[0] != "front.example" {
+		t.Fatalf("vmess-http-nullopts Host not added: %v", nullHTTP)
+	}
+	// 纯 HTTP 节点带残留空 http-opts：Host 仍写顶层 headers
+	staleHTTP := byName["http-stale-opts"]["headers"].(map[string]any)
+	if staleHTTP["Host"] != "front.example" {
+		t.Fatalf("http-stale-opts Host not added: %v", staleHTTP)
+	}
+	// network: http 带残留 ws-opts：Host 写进真正生效的 http-opts
+	staleWS := byName["vmess-http-stale-ws"]["http-opts"].(map[string]any)["headers"].(map[string]any)
+	if v, _ := staleWS["Host"].([]any); len(v) != 1 || v[0] != "front.example" {
+		t.Fatalf("vmess-http-stale-ws Host not added: %v", staleWS)
+	}
 	// proxy-providers 节点：注入 override-expr，原有规则保留且排在前面
 	providers := doc["proxy-providers"].(map[string]any)
 	airport := providers["airport"].(map[string]any)["override"].(map[string]any)
@@ -519,7 +549,7 @@ proxy-providers:
 	for _, e := range exprs {
 		joined += e.(string) + "\n"
 	}
-	for _, want := range []string{`select(.network == "ws")`, `select(.network == "http")`, `select(.type == "http")`, `"front.example"`} {
+	for _, want := range []string{`select(.network == "ws")`, `select(.network == "websocket")`, `select(.network == "WS")`, `select(.network == "http")`, `select(.network == "HTTP")`, `select(.type == "http")`, `select(.type == "HTTP")`, `"front.example"`} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("provider exprs missing %q: %s", want, joined)
 		}

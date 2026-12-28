@@ -863,7 +863,8 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 // applyCustomHost applies the custom Host to WebSocket, TCP HTTP masquerade
 // (http-opts) and plain HTTP proxy nodes simultaneously, plus TLS SNI when
 // enabled. Nodes the subscription ships without any Host (no ws-opts /
-// http-opts / headers at all) get the missing structure created, so a
+// http-opts / headers at all, empty `ws-opts:`/`http-opts:` values, or
+// `network: websocket`) get the missing structure created, so a
 // vmess+ws or http node always carries the custom Host. Existing Host keys
 // are removed case-insensitively so lowercase `host` cannot shadow the
 // override or produce duplicate Host headers on the wire.
@@ -885,10 +886,28 @@ func applyCustomHost(proxiesRaw any, host string, syncSNI bool) {
 		proxyType = strings.ToLower(strings.TrimSpace(proxyType))
 		network, _ := proxy["network"].(string)
 		network = strings.ToLower(strings.TrimSpace(network))
-		wsOpts, hasWSOpts := proxy["ws-opts"].(map[string]any)
-		_, hasHTTPOpts := proxy["http-opts"].(map[string]any)
-		isWS := network == "ws" || hasWSOpts
-		isHTTP := network == "http" || hasHTTPOpts
+		wsOpts, _ := proxy["ws-opts"].(map[string]any)
+		// 按键是否存在判断，不按值类型：订阅常把 ws-opts/http-opts 写成
+		// 空值（`ws-opts:` 后面没内容）或干脆不带 headers，节点本身仍是
+		// ws/http 传输，Host 照样要补上。显式 network 优先于残留的
+		// 另一类 opts，避免 Host 写进内核根本不用的那一侧。
+		_, hasWSOpts := proxy["ws-opts"]
+		_, hasHTTPOpts := proxy["http-opts"]
+		var isWS, isHTTP bool
+		switch network {
+		case "ws", "websocket":
+			isWS = true
+		case "http":
+			isHTTP = true
+		default:
+			isWS = hasWSOpts
+			isHTTP = hasHTTPOpts && !isWS
+		}
+		if proxyType == "http" && network != "ws" && network != "websocket" && network != "http" {
+			// 纯 HTTP 代理节点只认顶层 headers，残留的空 opts 不能把
+			// Host 截走。
+			isWS, isHTTP = false, false
+		}
 
 		if isWS {
 			if wsOpts == nil {
@@ -966,9 +985,22 @@ func applyCustomHostProviders(providersRaw any, host string, syncSNI bool) {
 		`(select(.["http-opts"]) | .["http-opts"].headers.host) = [` + q + `]`,
 		`(select(.type == "http") | .headers.Host) = ` + q,
 		`(select(.type == "http") | .headers.host) = ` + q,
+		// 内核对 network/type 大小写不敏感且认 websocket 别名，
+		// override-expr 的 select 是精确匹配，变体逐个补上，否则这类
+		// 无 Host 节点在 provider 里补不到。
+		`(select(.network == "websocket") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "websocket") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "WS") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "WS") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "WebSocket") | .["ws-opts"].headers.Host) = ` + q,
+		`(select(.network == "WebSocket") | .["ws-opts"].headers.host) = ` + q,
+		`(select(.network == "HTTP") | .["http-opts"].headers.Host) = [` + q + `]`,
+		`(select(.network == "HTTP") | .["http-opts"].headers.host) = [` + q + `]`,
+		`(select(.type == "HTTP") | .headers.Host) = ` + q,
+		`(select(.type == "HTTP") | .headers.host) = ` + q,
 	}
 	if syncSNI {
-		cond := `.network == "ws" or .network == "http" or .type == "http" or .type == "trojan" or .tls == true`
+		cond := `.network == "ws" or .network == "WS" or .network == "websocket" or .network == "WebSocket" or .network == "http" or .network == "HTTP" or .type == "http" or .type == "HTTP" or .type == "trojan" or .tls == true`
 		exprs = append(exprs,
 			`(select(`+cond+`) | .servername) = `+q,
 			`(select(`+cond+`) | .sni) = `+q,
