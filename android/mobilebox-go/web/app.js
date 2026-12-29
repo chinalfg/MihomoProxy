@@ -3529,7 +3529,7 @@
       '<span>定向 <b>' + ucFmt(f) + '</b></span></div>';
   }
   function overlayCardHtml() {
-    const ov = state.unicomOverlay || { enabled: false, template: '时: t2\\n剩: g1\\n耗: c\\n免: f', interval_sec: 30 };
+    const ov = state.unicomOverlay || { enabled: false, template: '时: t2\\n剩: g1\\n耗: c\\n免: f', interval_min: 5 };
     const hasBridge = typeof window.OverlayBridge !== 'undefined' && window.OverlayBridge;
     const running = hasBridge ? !!window.OverlayBridge.running() : false;
     const show = hasBridge ? running : !!ov.enabled;
@@ -3539,8 +3539,8 @@
       '<span class="pill ' + (show ? 'green' : '') + '" id="ovPill">' + (show ? '运行中' : '未启动') + '</span></div>' +
       '<div class="card-note">显示哪张卡跟随流量页的联通/电信切换，当前：' + carrierName + '。</div>';
     html += '<div class="uc-ov-grid">' +
-      '<div class="field"><label class="field-label">刷新间隔（秒）</label>' +
-      '<input class="input" id="ovInterval" type="number" step="1" min="5" max="9999" value="' + esc(ov.interval_sec != null ? ov.interval_sec : 30) + '"></div>' +
+      '<div class="field"><label class="field-label">查询间隔（分钟）</label>' +
+      '<input class="input" id="ovInterval" type="number" step="1" min="1" max="1440" value="' + esc(ov.interval_min != null ? ov.interval_min : 5) + '"></div>' +
       '</div>' +
       '<div class="field"><label class="field-label">显示内容模板</label>' +
       '<textarea class="input uc-ov-tpl" id="ovTpl" rows="3" spellcheck="false">' + esc(ov.template) + '</textarea>' +
@@ -3851,7 +3851,7 @@
       return isNaN(v) ? null : v;
     };
     return {
-      interval_sec: num('ovInterval'),
+      interval_min: num('ovInterval'),
       template: ((el('ovTpl') || {}).value || ''),
     };
   }
@@ -3859,7 +3859,7 @@
   async function saveOverlaySettings(showToast) {
     const v = overlayFormValues();
     const body = {};
-    if (v.interval_sec != null) body.interval_sec = v.interval_sec;
+    if (v.interval_min != null) body.interval_min = v.interval_min;
     if (v.template) body.template = v.template.replace(/\\n/g, '\n');
     body.carrier = state.carrierTab === 'telecom' ? 'telecom' : 'unicom';
     state.unicomOverlay = await api('/api/unicom/overlay', { method: 'PUT', body: JSON.stringify(body) });
