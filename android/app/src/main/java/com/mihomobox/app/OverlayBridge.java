@@ -4,48 +4,18 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
-import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 
 /**
  * JS bridge exposed to the WebView so the flow-monitor page can start/stop
- * the flow display (notification + draggable floating window) and check /
- * request the overlay ("draw over other apps") permission.
+ * the flow notification service. No floating window, no overlay
+ * permission involved.
  */
 public class OverlayBridge {
     private final Context context;
 
     public OverlayBridge(Context context) {
         this.context = context;
-    }
-
-    @JavascriptInterface
-    public boolean hasPermission() {
-        try {
-            return Settings.canDrawOverlays(context);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @JavascriptInterface
-    public void openPermission() {
-        // 跳系统「上层显示」授权页并定位到本应用；个别 ROM 不认 package Uri 时回退到列表页
-        try {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + context.getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-            return;
-        } catch (Throwable ignored) {
-        }
-        try {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        } catch (Throwable ignored) {
-        }
     }
 
     @JavascriptInterface
@@ -70,7 +40,7 @@ public class OverlayBridge {
         }
     }
 
-    /** 保存模板/样式后让运行中的服务立即重读配置套用；未运行则无操作。 */
+    /** 保存模板/轮询设置后让运行中的服务立即重读配置套用；未运行则无操作。 */
     @JavascriptInterface
     public void refresh() {
         if (!UnicomOverlayService.isRunning()) return;

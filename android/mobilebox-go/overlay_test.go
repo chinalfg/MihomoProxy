@@ -118,19 +118,10 @@ func TestOverlayAuthExpiredErr(t *testing.T) {
 
 func TestDefaultOverlay(t *testing.T) {
 	cfg := defaultOverlay()
-	if cfg.FontSize != 12 || cfg.Padding != 10 || cfg.Radius != 14 ||
-		cfg.BgColor != "#E6101626" || cfg.FgColor != "#FFFFFF" || cfg.IntervalSec != 30 ||
-		!cfg.ScreenOffSlowPoll || cfg.EnergySavingHideScreenOff || !cfg.NetworkAutoPause {
-		t.Fatalf("default overlay style invalid: %+v", cfg)
-	}
-	if !cfg.FloatingEnabled || !cfg.CustomTemplateEnabled || !cfg.Border ||
-		cfg.Preset != "neon" || cfg.Opacity != 0.92 || cfg.LineSpacing != 1.0 {
-		t.Fatalf("default overlay custom-template fields invalid: %+v", cfg)
-	}
-	if cfg.TemplateCollapsed != defaultTemplateCollapsed ||
-		cfg.TemplateExpanded != defaultTemplateExpanded ||
-		cfg.TemplateCapsule != defaultTemplateCapsule {
-		t.Fatalf("default three-state templates invalid: %+v", cfg)
+	if cfg.IntervalSec != 30 || !cfg.ScreenOffSlowPoll ||
+		cfg.EnergySavingHideScreenOff || !cfg.NetworkAutoPause ||
+		cfg.Carrier != "unicom" || cfg.Template != defaultOverlayTemplate {
+		t.Fatalf("default overlay polling config invalid: %+v", cfg)
 	}
 }
 
@@ -142,130 +133,45 @@ func overlayTestStore() unicomStore {
 	}
 }
 
-func TestRenderOverlayThreeStates(t *testing.T) {
+func TestRenderOverlayPollCount(t *testing.T) {
 	cfg := defaultOverlay()
-	st := overlayTestStore()
-
-	collapsed, hasData := renderOverlayTemplate(cfg, cfg.TemplateCollapsed, st, telecomStore{}, 12)
-	if !hasData {
-		t.Fatalf("expected hasData=true")
+	cfg.Template = "剩 g1 #[number] [查询次数]"
+	text, _ := renderOverlayText(cfg, overlayTestStore(), telecomStore{}, 12)
+	if text != "剩 524MB #12 12" {
+		t.Errorf("poll count render = %q", text)
 	}
-	for _, want := range []string{
-		"[时:](#7DD3FC)**",
-		"\t[联通](#F9A8D4)\n",
-		"[剩:](#7DD3FC)**524MB**\t[耗:](#F9A8D4)**500MB**\t[免:](#A7F3D0)**200MB**",
-	} {
-		if !strings.Contains(collapsed, want) {
-			t.Errorf("collapsed missing %q: %q", want, collapsed)
-		}
-	}
-	if strings.Contains(collapsed, `\n`) || strings.Contains(collapsed, `\t`) {
-		t.Errorf("literal escapes must become newline/tab: %q", collapsed)
-	}
-
-	expanded, _ := renderOverlayTemplate(cfg, cfg.TemplateExpanded, st, telecomStore{}, 12)
-	for _, want := range []string{
-		"**[联通](#F9A8D4)** 冰激凌套餐\n[时:](#7DD3FC)",
-		"[通用](#7DD3FC) 剩 524MB / 1.00GB\n",
-		"[已耗](#F9A8D4) 500MB\t[定向](#A7F3D0) 200MB / 2.00GB\n[余额](#FDE68A) 88.50",
-	} {
-		if !strings.Contains(expanded, want) {
-			t.Errorf("expanded missing %q: %q", want, expanded)
-		}
-	}
-
-	capsule, _ := renderOverlayTemplate(cfg, cfg.TemplateCapsule, st, telecomStore{}, 12)
-	if capsule != "[剩:](#7DD3FC)**524MB**" {
-		t.Errorf("capsule = %q", capsule)
-	}
-}
-
-func TestRenderOverlayColorNotCorrupted(t *testing.T) {
-	cfg := defaultOverlay()
-	st := overlayTestStore()
-	// Lowercase hex contains the bare-placeholder letters c/f; the colour
-	// segments must survive verbatim while values around them resolve.
-	tpl := "[x](#a7f3d0) c f m p [卡名](#abcdef) [[g1]](#c0ffee) [[TS]](#a7f3d0) [TS](#f9a8d4) {标签}(#fde68a) **g1** *c* `f` __m__ ~~p~~" + `\tg1`
-	got, _ := renderOverlayTemplate(cfg, tpl, st, telecomStore{}, 12)
-	want := "[x](#a7f3d0) 500MB 200MB 88.50 冰激凌套餐 [联通](#abcdef) [[524MB]](#c0ffee) [[524MB]](#a7f3d0) [524MB](#f9a8d4) {标签}(#fde68a) **524MB** *500MB* `200MB` __88.50__ ~~冰激凌套餐~~\t524MB"
-	if got != want {
-		t.Errorf("rendered = %q\nwant     %q", got, want)
-	}
-
 	// Substituted values are not rescanned: placeholder letters inside a
 	// package name survive.
+	st := overlayTestStore()
 	st.Package = "5G cfm p套餐"
-	got, _ = renderOverlayTemplate(cfg, "p c", st, telecomStore{}, 12)
-	if got != "5G cfm p套餐 500MB" {
-		t.Errorf("package value corrupted: %q", got)
+	cfg.Template = "p c"
+	text, _ = renderOverlayText(cfg, st, telecomStore{}, 12)
+	if text != "5G cfm p套餐 500MB" {
+		t.Errorf("package value corrupted: %q", text)
 	}
 }
 
-func TestRenderOverlayAliases(t *testing.T) {
-	cfg := defaultOverlay()
-	st := overlayTestStore()
-	got, _ := renderOverlayTemplate(cfg,
-		"[TS]|[TY]|[FU]|[name]|[carrier]|[balance]|[package]|[total]|[freeTotal]|[通余]|[通用已用]|[免流]|[话费]|[套餐]",
-		st, telecomStore{}, 12)
-	want := "524MB|500MB|200MB|联通|联通|88.50|冰激凌套餐|1.00GB|2.00GB|524MB|500MB|200MB|88.50|冰激凌套餐"
-	if got != want {
-		t.Errorf("aliases = %q\nwant    %q", got, want)
-	}
-	got, _ = renderOverlayTemplate(cfg, "[time] [date] [时间] #[number]", st, telecomStore{}, 12)
-	parts := strings.Split(got, " ")
-	if len(parts) != 4 || parts[3] != "#12" || len(parts[0]) != 5 || len(parts[1]) != 5 || parts[0] != parts[2] || !strings.Contains(parts[1], "-") {
-		t.Errorf("time/date aliases = %q", got)
-	}
-}
-
-func TestOverlayPayloadCustomAndStandard(t *testing.T) {
+func TestOverlayPayloadNoFloatingFields(t *testing.T) {
 	s := &appState{configDir: t.TempDir()}
-	cfg := defaultOverlay()
-	st := overlayTestStore()
-
-	payload := s.overlayPayload(cfg, st)
-	if payload["floating_enabled"] != true || payload["custom_template_enabled"] != true ||
-		payload["preset"] != "neon" || payload["border"] != true ||
-		payload["opacity"] != 0.92 || payload["line_spacing"] != 1.0 {
-		t.Errorf("payload custom fields wrong: %v", payload)
-	}
-	if payload["template_collapsed"] != cfg.TemplateCollapsed ||
-		payload["template_expanded"] != cfg.TemplateExpanded ||
-		payload["template_capsule"] != cfg.TemplateCapsule {
-		t.Errorf("payload must echo raw templates: %v", payload)
-	}
-	if !strings.Contains(payload["text_collapsed"].(string), "**524MB**") ||
-		payload["text_capsule"] != "[剩:](#7DD3FC)**524MB**" {
-		t.Errorf("payload three-state text wrong: %v / %v", payload["text_collapsed"], payload["text_capsule"])
-	}
-	values := payload["values"].(map[string]string)
-	if values["卡名"] != "联通" || values["g1"] != "524MB" || values["g2"] != "1.00GB" ||
-		values["c"] != "500MB" || values["f"] != "200MB" || values["f2"] != "2.00GB" ||
-		values["m"] != "88.50" || values["p"] != "冰激凌套餐" || values["t1"] == "" || values["t2"] == "" {
-		t.Errorf("payload values wrong: %v", values)
-	}
-
-	cfg.CustomTemplateEnabled = false
-	payload = s.overlayPayload(cfg, st)
-	if payload["text_collapsed"] != payload["text"] {
-		t.Errorf("standard collapsed must equal notification text: %q vs %q",
-			payload["text_collapsed"], payload["text"])
-	}
-	expanded := payload["text_expanded"].(string)
-	for _, want := range []string{
-		"联通 冰激凌套餐\n时: ",
-		"\n剩: 524MB / 1.00GB\n耗: 500MB\n免: 200MB / 2.00GB\n余额: 88.50",
+	payload := s.overlayPayload(defaultOverlay(), overlayTestStore())
+	for _, gone := range []string{
+		"floating_enabled", "custom_template_enabled", "preset",
+		"template_collapsed", "template_expanded", "template_capsule",
+		"text_collapsed", "text_expanded", "text_capsule",
+		"opacity", "line_spacing", "border", "values",
+		"font_size", "padding", "radius", "bg_color", "fg_color",
 	} {
-		if !strings.Contains(expanded, want) {
-			t.Errorf("standard expanded missing %q: %q", want, expanded)
+		if _, ok := payload[gone]; ok {
+			t.Errorf("payload must not carry floating field %q", gone)
 		}
 	}
-	if payload["text_capsule"] != "剩 524MB" {
-		t.Errorf("standard capsule = %q", payload["text_capsule"])
+	if payload["interval_sec"] != 30 || payload["poll_count"] != 0 ||
+		!strings.Contains(payload["text"].(string), "524MB") {
+		t.Errorf("payload polling/text wrong: %v", payload)
 	}
 }
 
-func TestOverlayPutNewFields(t *testing.T) {
+func TestOverlayPutPollingFields(t *testing.T) {
 	s := &appState{configDir: t.TempDir()}
 	put := func(body map[string]any) map[string]any {
 		t.Helper()
@@ -284,83 +190,74 @@ func TestOverlayPutNewFields(t *testing.T) {
 	}
 
 	out := put(map[string]any{
-		"floating_enabled":        false,
-		"custom_template_enabled": false,
-		"preset":                  "glass",
-		"template_collapsed":      "[TS] left",
-		"template_expanded":       "[name] [balance]",
-		"template_capsule":        "[通余]",
+		"carrier":                       "telecom",
+		"template":                      "卡名 g1",
+		"interval_sec":                  15,
+		"screen_off_slow_poll":          false,
+		"energy_saving_hide_screen_off": true,
+		"network_auto_pause":            false,
+		// Floating-window fields from an old client are ignored.
+		"floating_enabled":        true,
+		"custom_template_enabled": true,
+		"preset":                  "neon",
+		"template_collapsed":      "[TS]",
 		"opacity":                 0.5,
-		"line_spacing":            1.25,
-		"border":                  false,
-		"bg_color":                "#80112233",
-		"fg_color":                "#abc",
 	})
-	if out["floating_enabled"] != false || out["custom_template_enabled"] != false ||
-		out["preset"] != "glass" || out["template_collapsed"] != "[TS] left" ||
-		out["template_expanded"] != "[name] [balance]" || out["template_capsule"] != "[通余]" ||
-		out["opacity"] != 0.5 || out["line_spacing"] != 1.25 || out["border"] != false ||
-		out["bg_color"] != "#80112233" || out["fg_color"] != "#abc" {
-		t.Errorf("PUT new fields not saved: %v", out)
+	if out["carrier"] != "telecom" || out["template"] != "卡名 g1" ||
+		out["interval_sec"] != float64(15) || out["screen_off_slow_poll"] != false ||
+		out["energy_saving_hide_screen_off"] != true || out["network_auto_pause"] != false {
+		t.Errorf("PUT polling fields not saved: %v", out)
+	}
+	if _, ok := out["floating_enabled"]; ok {
+		t.Errorf("PUT must not echo floating fields: %v", out)
 	}
 	cfg := s.loadOverlay()
-	if cfg.FloatingEnabled || cfg.CustomTemplateEnabled || cfg.Border ||
-		cfg.Preset != "glass" || cfg.Opacity != 0.5 || cfg.LineSpacing != 1.25 {
-		t.Errorf("PUT new fields not persisted: %+v", cfg)
+	if cfg.Carrier != "telecom" || cfg.IntervalSec != 15 || cfg.ScreenOffSlowPoll ||
+		!cfg.EnergySavingHideScreenOff || cfg.NetworkAutoPause {
+		t.Errorf("PUT polling fields not persisted: %+v", cfg)
+	}
+	raw, err := os.ReadFile(filepath.Join(s.configDir, "unicom_overlay.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "floating") || strings.Contains(string(raw), "preset") {
+		t.Errorf("saved config must drop floating fields: %s", raw)
 	}
 
-	// Out-of-range / invalid submissions are ignored, keeping old values.
-	out = put(map[string]any{
-		"opacity":            2.0,
-		"line_spacing":       0.1,
-		"bg_color":           "red",
-		"fg_color":           "#12345",
-		"preset":             strings.Repeat("x", 33),
-		"template_collapsed": strings.Repeat("y", 4001),
-		"font_size":          100.0,
-	})
-	if out["opacity"] != 0.5 || out["line_spacing"] != 1.25 ||
-		out["bg_color"] != "#80112233" || out["fg_color"] != "#abc" ||
-		out["preset"] != "glass" || out["template_collapsed"] != "[TS] left" {
-		t.Errorf("invalid PUT values must be ignored: %v", out)
+	// Out-of-range interval is ignored, keeping the old value.
+	out = put(map[string]any{"interval_sec": 3})
+	if out["interval_sec"] != float64(15) {
+		t.Errorf("invalid interval must be ignored: %v", out)
 	}
 }
 
 func TestLoadOverlayOldConfigDefaults(t *testing.T) {
 	dir := t.TempDir()
 	s := &appState{configDir: dir}
-	old := `{"enabled":true,"font_size":8,"template":"卡名 g1","carrier":"telecom","padding":5,"radius":5,"bg_color":"#0B1B3A","fg_color":"#35D07F","interval_min":5}`
+	// Config written by the floating-window version: appearance and
+	// three-state fields are ignored, template/carrier preserved,
+	// missing polling fields take the 2TS defaults.
+	old := `{"enabled":true,"font_size":8,"template":"卡名 g1","carrier":"telecom","padding":5,"radius":5,"bg_color":"#0B1B3A","fg_color":"#35D07F","interval_min":5,"floating_enabled":true,"custom_template_enabled":true,"preset":"neon","template_collapsed":"[TS]","opacity":0.92}`
 	if err := os.WriteFile(filepath.Join(dir, "unicom_overlay.json"), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := s.loadOverlay()
-	// Old fields preserved as-is...
-	if !cfg.Enabled || cfg.FontSize != 8 || cfg.Template != "卡名 g1" ||
-		cfg.Carrier != "telecom" || cfg.BgColor != "#0B1B3A" {
+	if !cfg.Enabled || cfg.Template != "卡名 g1" || cfg.Carrier != "telecom" {
 		t.Errorf("old config fields not preserved: %+v", cfg)
 	}
-	// ...missing new fields take defaults.
-	if !cfg.FloatingEnabled || !cfg.CustomTemplateEnabled || !cfg.Border ||
-		cfg.Preset != "neon" || cfg.Opacity != 0.92 || cfg.LineSpacing != 1.0 ||
-		cfg.TemplateCollapsed != defaultTemplateCollapsed ||
-		cfg.TemplateExpanded != defaultTemplateExpanded ||
-		cfg.TemplateCapsule != defaultTemplateCapsule ||
-		cfg.IntervalSec != 30 || !cfg.ScreenOffSlowPoll ||
+	if cfg.IntervalSec != 30 || !cfg.ScreenOffSlowPoll ||
 		cfg.EnergySavingHideScreenOff || !cfg.NetworkAutoPause {
-		t.Errorf("missing new fields must default: %+v", cfg)
+		t.Errorf("missing polling fields must default: %+v", cfg)
 	}
-
-	// Explicit false stays false; invalid values are guarded/clamped.
-	bad := `{"floating_enabled":false,"custom_template_enabled":false,"border":false,"opacity":5,"line_spacing":0.1,"preset":"","template_collapsed":"  ","bg_color":"red"}`
-	if err := os.WriteFile(filepath.Join(dir, "unicom_overlay.json"), []byte(bad), 0o600); err != nil {
+	// Next save drops the floating fields for good.
+	s.saveOverlay(cfg)
+	raw, err := os.ReadFile(filepath.Join(dir, "unicom_overlay.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	cfg = s.loadOverlay()
-	if cfg.FloatingEnabled || cfg.CustomTemplateEnabled || cfg.Border {
-		t.Errorf("explicit false must stay false: %+v", cfg)
-	}
-	if cfg.Opacity != 1 || cfg.LineSpacing != 0.85 || cfg.Preset != "neon" ||
-		cfg.TemplateCollapsed != defaultTemplateCollapsed || cfg.BgColor != "#E6101626" {
-		t.Errorf("invalid loaded values must be guarded: %+v", cfg)
+	for _, gone := range []string{"floating", "preset", "template_collapsed", "font_size", "bg_color"} {
+		if strings.Contains(string(raw), gone) {
+			t.Errorf("saved config still carries %q: %s", gone, raw)
+		}
 	}
 }

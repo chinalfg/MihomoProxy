@@ -36,7 +36,7 @@ public class MihomoVpnService extends VpnService {
         return svc != null && svc.foreground;
     }
 
-    /** 悬浮窗每次刷新后调用：更新通知里的流量内容（VPN 没运行时只存值）。 */
+    /** 流量通知每次刷新后调用：更新通知里的流量内容（VPN 没运行时只存值）。 */
     public static void updateOverlayText(String text) {
         overlayText = text == null ? "" : text.trim();
         MihomoVpnService svc = instance;
