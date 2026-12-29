@@ -32,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -124,7 +125,7 @@ private fun SolidWhiteCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun PerAppProxyPage(state: AppState, onBack: () -> Unit) {
+fun PerAppProxyPage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(PerAppProxyStore.getMode(context)) }
@@ -137,10 +138,14 @@ fun PerAppProxyPage(state: AppState, onBack: () -> Unit) {
     var restarting by remember { mutableStateOf(false) }
     // 本次进入页面后是否改过（运行中才需要提示重启）
     var dirty by remember { mutableStateOf(false) }
+    // 内嵌展开时先铺前 60 个（已选排最前），点「显示全部」再铺完，
+    // 避免整表一次组合卡顿；搜索/切系统应用后回到前 60 个。
+    var showAllApps by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { loadApps(context) }
     }
+    LaunchedEffect(query, showSystem) { showAllApps = false }
 
     fun saveMode(m: String) {
         mode = m
@@ -167,6 +172,269 @@ fun PerAppProxyPage(state: AppState, onBack: () -> Unit) {
         )
     }
 
+    // 模式三选一 + 说明 + 重启提示（内嵌/独立页共用，内嵌不套卡）
+    @Composable
+    fun modeBlock() {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(BorderColor.copy(alpha = 0.55f))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    PerAppProxyStore.MODE_ALL to "全部代理",
+                    PerAppProxyStore.MODE_ALLOW to "仅选中走",
+                    PerAppProxyStore.MODE_DENY to "选中不走",
+                ).forEach { (value, label) ->
+                    val on = value == mode
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (on) Teal else Color.Transparent)
+                            .clickable(enabled = !on) { saveMode(value) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 14.sp,
+                            color = if (on) Color.White else TextSub,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                when (mode) {
+                    PerAppProxyStore.MODE_ALLOW ->
+                        "只有勾选的应用走代理，其余直连。没勾选时等同全部代理。"
+                    PerAppProxyStore.MODE_DENY ->
+                        "勾选的应用直连不走代理，其余全部走代理。"
+                    else -> "所有应用都走代理，下面的勾选不生效。"
+                },
+                fontSize = 13.sp,
+                color = TextSub,
+            )
+            if (state.running && dirty) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "改动重启后生效",
+                        fontSize = 13.sp,
+                        color = TextMain,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        enabled = !restarting,
+                        onClick = {
+                            restarting = true
+                            scope.launch {
+                                try {
+                                    Api.request("POST", "/api/core/restart", JSONObject())
+                                    dirty = false
+                                    Toast.makeText(
+                                        context, "正在重启…", Toast.LENGTH_SHORT,
+                                    ).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        e.message ?: "重启失败",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } finally {
+                                    restarting = false
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Teal),
+                    ) {
+                        Text(if (restarting) "重启中…" else "立即重启")
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun searchBlock() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("搜索应用", color = TextSub) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Teal,
+                    unfocusedBorderColor = BorderColor,
+                    focusedContainerColor = LiveTheme.palette.card,
+                    unfocusedContainerColor = LiveTheme.palette.card,
+                    focusedTextColor = TextMain,
+                    unfocusedTextColor = TextMain,
+                    cursorColor = Teal,
+                ),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Switch(
+                    checked = showSystem,
+                    onCheckedChange = { showSystem = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Teal,
+                        uncheckedThumbColor = Color.White,
+                        uncheckedTrackColor = BorderColor,
+                        uncheckedBorderColor = BorderColor,
+                    ),
+                )
+                Text("系统应用", fontSize = 11.sp, color = TextSub)
+            }
+        }
+    }
+
+    @Composable
+    fun countBlock() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "已选 ${selected.size} 个",
+                fontSize = 13.sp,
+                color = TextSub,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected.isNotEmpty()) {
+                TextButton(onClick = {
+                    selected = emptySet()
+                    PerAppProxyStore.setPackages(context, selected)
+                    dirty = true
+                }) {
+                    Text("清空", color = TealDark, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+
+    // boxed=true：独立页每行一张小卡；内嵌展开时不画框，只留行+分隔线
+    @Composable
+    fun appRow(app: AppEntry, boxed: Boolean) {
+        val on = app.pkg in selected
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .then(
+                    if (boxed) {
+                        Modifier
+                            .background(LiveTheme.palette.card)
+                            .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable { toggle(app.pkg, !on) }
+                .padding(horizontal = if (boxed) 12.dp else 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (app.icon != null) {
+                Image(
+                    bitmap = app.icon.asImageBitmap(),
+                    contentDescription = app.label,
+                    modifier = Modifier.size(36.dp),
+                )
+            } else {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SoftColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        app.label.take(1),
+                        color = TealDark,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    app.label,
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    app.pkg + if (app.system) " · 系统" else "",
+                    fontSize = 12.sp,
+                    color = TextSub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Checkbox(
+                checked = on,
+                onCheckedChange = { toggle(app.pkg, it) },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = Teal,
+                    uncheckedColor = TextSub,
+                    checkmarkColor = Color.White,
+                ),
+            )
+        }
+    }
+
+    if (embedded) {
+        // 直接展开在设置组卡里：自然高度、无框、无内层滚动，
+        // 跟着设置页整页一起滚动；长列表先铺 60 个防一次组合卡顿。
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            modeBlock()
+            searchBlock()
+            countBlock()
+            when {
+                apps == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = Teal, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在读取应用列表…", color = TextSub)
+                }
+                filtered.isEmpty() -> Text("没有匹配的应用", color = TextSub)
+                else -> {
+                    val visible = if (showAllApps) filtered else filtered.take(60)
+                    Column {
+                        visible.forEachIndexed { index, app ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    color = BorderColor,
+                                    modifier = Modifier.padding(start = 52.dp),
+                                )
+                            }
+                            appRow(app, boxed = false)
+                        }
+                    }
+                    if (filtered.size > 60) {
+                        TextButton(onClick = { showAllApps = !showAllApps }) {
+                            Text(
+                                if (showAllApps) "收起" else "显示全部 ${filtered.size} 个应用",
+                                color = TealDark,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -189,148 +457,9 @@ fun PerAppProxyPage(state: AppState, onBack: () -> Unit) {
                 )
             }
         }
-        item {
-            SolidWhiteCard {
-                // 模式三选一：全部 / 仅选中走 / 选中不走
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(50))
-                        .background(BorderColor.copy(alpha = 0.55f))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    listOf(
-                        PerAppProxyStore.MODE_ALL to "全部代理",
-                        PerAppProxyStore.MODE_ALLOW to "仅选中走",
-                        PerAppProxyStore.MODE_DENY to "选中不走",
-                    ).forEach { (value, label) ->
-                        val on = value == mode
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (on) Teal else Color.Transparent)
-                                .clickable(enabled = !on) { saveMode(value) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                label,
-                                fontSize = 14.sp,
-                                color = if (on) Color.White else TextSub,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    when (mode) {
-                        PerAppProxyStore.MODE_ALLOW ->
-                            "只有勾选的应用走代理，其余直连。没勾选时等同全部代理。"
-                        PerAppProxyStore.MODE_DENY ->
-                            "勾选的应用直连不走代理，其余全部走代理。"
-                        else -> "所有应用都走代理，下面的勾选不生效。"
-                    },
-                    fontSize = 13.sp,
-                    color = TextSub,
-                )
-                if (state.running && dirty) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "改动重启后生效",
-                            fontSize = 13.sp,
-                            color = TextMain,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            enabled = !restarting,
-                            onClick = {
-                                restarting = true
-                                scope.launch {
-                                    try {
-                                        Api.request("POST", "/api/core/restart", JSONObject())
-                                        dirty = false
-                                        Toast.makeText(
-                                            context, "正在重启…", Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } catch (e: Exception) {
-                                        Toast.makeText(
-                                            context,
-                                            e.message ?: "重启失败",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } finally {
-                                        restarting = false
-                                    }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Teal),
-                        ) {
-                            Text(if (restarting) "重启中…" else "立即重启")
-                        }
-                    }
-                }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("搜索应用", color = TextSub) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Teal,
-                        unfocusedBorderColor = BorderColor,
-                        focusedContainerColor = LiveTheme.palette.card,
-                        unfocusedContainerColor = LiveTheme.palette.card,
-                        focusedTextColor = TextMain,
-                        unfocusedTextColor = TextMain,
-                        cursorColor = Teal,
-                    ),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Switch(
-                        checked = showSystem,
-                        onCheckedChange = { showSystem = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Teal,
-                            uncheckedThumbColor = Color.White,
-                            uncheckedTrackColor = BorderColor,
-                            uncheckedBorderColor = BorderColor,
-                        ),
-                    )
-                    Text("系统应用", fontSize = 11.sp, color = TextSub)
-                }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "已选 ${selected.size} 个",
-                    fontSize = 13.sp,
-                    color = TextSub,
-                    modifier = Modifier.weight(1f),
-                )
-                if (selected.isNotEmpty()) {
-                    TextButton(onClick = {
-                        selected = emptySet()
-                        PerAppProxyStore.setPackages(context, selected)
-                        dirty = true
-                    }) {
-                        Text("清空", color = TealDark, fontSize = 13.sp)
-                    }
-                }
-            }
-        }
+        item { SolidWhiteCard { modeBlock() } }
+        item { searchBlock() }
+        item { countBlock() }
         if (apps == null) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -342,66 +471,7 @@ fun PerAppProxyPage(state: AppState, onBack: () -> Unit) {
         } else if (filtered.isEmpty()) {
             item { Text("没有匹配的应用", color = TextSub) }
         } else {
-            items(filtered, key = { it.pkg }) { app ->
-                val on = app.pkg in selected
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(LiveTheme.palette.card)
-                        .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
-                        .clickable { toggle(app.pkg, !on) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (app.icon != null) {
-                        Image(
-                            bitmap = app.icon.asImageBitmap(),
-                            contentDescription = app.label,
-                            modifier = Modifier.size(36.dp),
-                        )
-                    } else {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SoftColor),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                app.label.take(1),
-                                color = TealDark,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            app.label,
-                            color = TextMain,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            app.pkg + if (app.system) " · 系统" else "",
-                            fontSize = 12.sp,
-                            color = TextSub,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Checkbox(
-                        checked = on,
-                        onCheckedChange = { toggle(app.pkg, it) },
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = Teal,
-                            uncheckedColor = TextSub,
-                            checkmarkColor = Color.White,
-                        ),
-                    )
-                }
-            }
+            items(filtered, key = { it.pkg }) { app -> appRow(app, boxed = true) }
         }
         item { Spacer(Modifier.height(8.dp)) }
     }

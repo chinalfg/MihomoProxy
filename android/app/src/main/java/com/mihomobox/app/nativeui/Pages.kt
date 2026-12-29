@@ -2446,9 +2446,10 @@ fun GeneralPage(state: AppState, onBack: () -> Unit) {
     }
 }
 
-/** 常规内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。 */
+/** 常规内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。
+ *  embedded=true 时不重复「启动与后台」标题、不套内层白卡，直接铺在组卡里。 */
 @Composable
-private fun GeneralBody(state: AppState) {
+private fun GeneralBody(state: AppState, embedded: Boolean = false) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     var showOnDemand by remember { mutableStateOf(false) }
@@ -2546,12 +2547,9 @@ private fun GeneralBody(state: AppState) {
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            "启动与后台", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-        WhiteCard(contentPadding = 14.dp) {
+    @Composable
+    fun generalRows() {
+        Column {
             OptSwitchRow(
                 "自启动", "开机后自动启动代理（需已授予 VPN 权限）",
                 cfg[com.mihomobox.app.AppGeneralStore.KEY_BOOT] == true,
@@ -2597,6 +2595,18 @@ private fun GeneralBody(state: AppState) {
                 cfg[com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP] == true,
             ) { set(com.mihomobox.app.AppGeneralStore.KEY_NOTIF_STOP, it) }
         }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!embedded) {
+            Text(
+                "启动与后台", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+            WhiteCard(contentPadding = 14.dp) { generalRows() }
+        } else {
+            generalRows()
+        }
         Text(
             "自动运行会在打开应用时启动代理；按需运行只停它自己启动的那一次，手动启动的不受影响。",
             fontSize = 11.5.sp, color = TextSub,
@@ -2619,7 +2629,6 @@ private data class CoreEntry(
 @Composable
 fun SettingsPage(
     state: AppState,
-    onOpen: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2629,9 +2638,6 @@ fun SettingsPage(
     var importedCore by remember { mutableStateOf<CoreEntry?>(null) }
     var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
     var coreDeleteBusy by remember { mutableStateOf(false) }
-    // TUN 栈（设置-通用）：mips / gvisor，null=未拉到先不亮
-    var tunStackType by remember { mutableStateOf<String?>(null) }
-    var tunStackBusy by remember { mutableStateOf(false) }
     // 手风琴单开（同 Web 壳 toolsTab）：点行展开、再点收起、开新行关旧行。
     var openSection by remember { mutableStateOf<String?>(null) }
 
@@ -2665,12 +2671,6 @@ fun SettingsPage(
 
     LaunchedEffect(Unit) {
         loadCores()
-        try {
-            val ts = Api.request("GET", "/api/tun-stack").optString("tun_stack", "mips")
-            tunStackType = if (ts == "gvisor") "gvisor" else "mips"
-        } catch (e: Exception) {
-            // 保持未知显示，点选时仍可保存
-        }
     }
 
     val corePicker = rememberLauncherForActivityResult(
@@ -2824,11 +2824,10 @@ fun SettingsPage(
         )
     }
 
-    // 手风琴行/展开区（同 Web 壳 bb-tool-row / bb-tool-body）：
-    // 网络/常规两组都在组卡内展开，不再跳子页；运行参数/DNS/嗅探拆成
-    // 三行各自展开。展开区内嵌现有子页组件（KernelSettingsPage 等在
-    // 其他文件、带自己的页头与滚动），故给固定高度窗格内滚；选项/常规
-    // 本体在本文件，已抽成无页头 Body 直接内嵌展开。
+    // 手风琴行/展开区：网络/常规两组都在组卡内直接展开，不跳子页、
+    // 不再生成新框（无固定高窗格、无内层卡、无内层滚动）；展开内容按
+    // 自然高度铺在组卡里，跟着设置页整页一起滚动。运行参数/DNS/嗅探
+    // 拆成三行各自展开。
     @Composable
     fun accRow(id: String, icon: String, title: String, desc: String, value: String? = null) {
         val open = openSection == id
@@ -2878,16 +2877,6 @@ fun SettingsPage(
         HorizontalDivider(color = BorderColor, modifier = Modifier.padding(start = 54.dp))
     }
 
-    // 内嵌现有子页：固定高度窗格（子页自带滚动），返回键=收起本行。
-    @Composable
-    fun embeddedSubPage(content: @Composable () -> Unit) {
-        Box(
-            Modifier.fillMaxWidth().height(560.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
-        ) { content() }
-    }
-
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2895,13 +2884,6 @@ fun SettingsPage(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(SoftColor.copy(alpha = 0.55f))
-                        .clickable { onOpen("主题") },
-                    contentAlignment = Alignment.Center,
-                ) { LineIcon("moon", TextMain, 18.dp) }
             }
         }
         item {
@@ -2912,30 +2894,24 @@ fun SettingsPage(
         }
         item {
             WhiteCard(contentPadding = 6.dp) {
-                accRow("params", "tune", "运行参数", "端口、局域网、IPv6、日志与 TUN 栈")
+                accRow("params", "tune", "运行参数", "端口、局域网、IPv6、日志")
                 accBody("params") {
-                    embeddedSubPage {
-                        KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "params")
-                    }
+                    KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "params", embedded = true)
                 }
                 accDivider()
                 accRow("dns", "globe", "DNS 设置", "Fake-IP、上游 DNS、域名策略")
                 accBody("dns") {
-                    embeddedSubPage {
-                        KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "dns")
-                    }
+                    KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "dns", embedded = true)
                 }
                 accDivider()
                 accRow("sniffer", "filter", "域名嗅探", "从连接中嗅探 TLS / HTTP / QUIC 域名")
                 accBody("sniffer") {
-                    embeddedSubPage {
-                        KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "sniffer")
-                    }
+                    KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "sniffer", embedded = true)
                 }
                 accDivider()
                 accRow("perapp", "providers", "分应用代理", "全部 / 仅选中走 / 选中不走，重启后生效")
                 accBody("perapp") {
-                    embeddedSubPage { PerAppProxyPage(state) { openSection = null } }
+                    PerAppProxyPage(state, { openSection = null }, embedded = true)
                 }
                 accDivider()
                 accRow("options", "config", "选项", "跳过证书验证、阻止 QUIC、HTTP/2")
@@ -3059,64 +3035,19 @@ fun SettingsPage(
         }
         item {
             WhiteCard(contentPadding = 6.dp) {
-                accRow("general", "gear", "常规", "自启动、自动运行、按需运行与后台")
+                accRow("general", "gear", "启动与后台", "自启动、自动运行、按需运行")
                 accBody("general") {
-                    Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(state) }
-                }
-                accDivider()
-                accRow(
-                    "tunstack", "tune", "TUN 栈",
-                    "mips / gvisor，接管方式为 TUN 时生效",
-                    value = tunStackType ?: "--",
-                )
-                accBody("tunstack") {
-                    Column(Modifier.padding(horizontal = 6.dp)) {
-                        Text(
-                            "接管方式为 TUN 时生效，切换后会自动重启内核。",
-                            fontSize = 12.sp, color = TextSub,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        WebSegmented(
-                            options = listOf("mips" to "mips", "gvisor" to "gvisor"),
-                            selected = tunStackType ?: "",
-                            enabled = !tunStackBusy,
-                        ) { opt ->
-                            tunStackBusy = true
-                            scope.launch {
-                                try {
-                                    val res = Api.request(
-                                        "PUT", "/api/tun-stack",
-                                        JSONObject().put("tun_stack", opt),
-                                    )
-                                    tunStackType =
-                                        res.optString("tun_stack", opt).ifBlank { opt }
-                                    Toast.makeText(
-                                        context,
-                                        if (res.optBoolean("restarted")) {
-                                            "TUN 栈已切换为 $opt，内核重启中"
-                                        } else {
-                                            "TUN 栈已切换为 $opt"
-                                        },
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                } catch (e: Exception) {
-                                    showErrorToast(context, e)
-                                } finally {
-                                    tunStackBusy = false
-                                }
-                            }
-                        }
-                    }
+                    Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(state, embedded = true) }
                 }
                 accDivider()
                 accRow("theme", "moon", "主题", "背景图、透明度、深浅色")
                 accBody("theme") {
-                    embeddedSubPage { ThemePage(state) { openSection = null } }
+                    ThemePage(state, { openSection = null }, embedded = true)
                 }
                 accDivider()
                 accRow("about", "info", "关于", "版本与免责声明")
                 accBody("about") {
-                    embeddedSubPage { AboutPage(state) { openSection = null } }
+                    AboutPage(state, { openSection = null }, embedded = true)
                 }
             }
         }

@@ -45,7 +45,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -389,17 +391,35 @@ private fun toast(context: Context, msg: String, long: Boolean = false) {
     Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 }
 
-/** 子页骨架：顶部返回+标题，背景色/背景图跟随主题（文本缩放由全局 ThemedRoot 做），内容纵向滚动。 */
+/** 内嵌展开标记：S2Card 在设置手风琴里不再画自己的卡框，内容直接铺在组卡里。 */
+private val LocalS2Embedded = compositionLocalOf { false }
+
+/** 子页骨架：顶部返回+标题，背景色/背景图跟随主题（文本缩放由全局 ThemedRoot 做），内容纵向滚动。
+ *  embedded=true（设置页手风琴展开区）：不生成新框——无背景/页头/内层卡/固定高内滚窗格，
+ *  内容按自然高度直接展开在组卡里，跟着设置页整页一起滚动。 */
 @Composable
 private fun S2Page(
     title: String,
     onBack: () -> Unit,
+    embedded: Boolean = false,
     content: @Composable ColumnScope.(ThemePalette) -> Unit,
 ) {
     val context = LocalContext.current
     remember { ThemeStore.init(context) }
     val prefs by ThemeStore.state.collectAsState()
     val palette = rememberThemePalette()
+    if (embedded) {
+        // 直接展开在设置组卡里：自然高度、无框、无内层滚动
+        CompositionLocalProvider(LocalS2Embedded provides true) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                content(palette)
+            }
+        }
+        return
+    }
     // 文本缩放由全局 ThemedRoot 统一做，这里不再二次缩放。
     val bgBitmap = remember(prefs.bgPath, prefs.bgVersion) {
         val path = prefs.bgPath
@@ -458,9 +478,16 @@ private fun S2Page(
     }
 }
 
-/** 主题版白卡：浅色即白卡 20dp，深色/背景图时按 palette 变化。 */
+/** 主题版白卡：浅色即白卡 20dp，深色/背景图时按 palette 变化。
+ *  内嵌展开时不画卡：内容直接铺在设置组卡里，不再套一层框。 */
 @Composable
 private fun S2Card(p: ThemePalette, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalS2Embedded.current) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
+            content()
+        }
+        return
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -722,7 +749,7 @@ private fun JSONArray?.toStringList(): List<String> {
 }
 
 @Composable
-fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String = "params") {
+fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String = "params", embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(initialTab) } // params / dns / sniffer（旧版 toolsTab 同名）
@@ -756,7 +783,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     var snTls by remember { mutableStateOf(false) }
     var snHttp by remember { mutableStateOf(false) }
     var snQuic by remember { mutableStateOf(false) }
-    var takeover by remember { mutableStateOf<String?>(null) }
     // 双标志：哪页保存过哪页为 true；旧后端只有 configured 时两页都按它回填。
     var dnsConfigured by remember { mutableStateOf(false) }
     var snifferConfigured by remember { mutableStateOf(false) }
@@ -822,13 +848,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         ThemeStore.syncFromBackend(force = true)
         delayTimeout = ThemeStore.delayTimeoutMs()
         loadKernelSettings()
-        try {
-            val ts = Api.request("GET", "/api/tun-stack")
-            val stack = ts.optString("stack", "tun")
-            takeover = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-        } catch (e: Exception) {
-            // 接管方式读不到显示 —
-        }
     }
 
     // PATCH /api/mihomo/configs {key: val}（旧版 data-cfg 同逻辑），保存后内核重启。
@@ -963,8 +982,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         }
     }
 
-    S2Page("内核设置", onBack) { p ->
-        Segmented(
+    S2Page("内核设置", onBack, embedded = embedded) { p ->
+        // 内嵌时外层手风琴三行就是入口，不再重复一遍三段切换
+        if (!embedded) Segmented(
             p,
             listOf("params" to "运行参数", "dns" to "DNS 设置", "sniffer" to "域名嗅探"),
             selected = tab,
@@ -973,7 +993,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
 
         when (tab) {
             "params" -> {
-                SectionTitle(p, "运行参数")
+                if (!embedded) SectionTitle(p, "运行参数")
                 S2Card(p) {
                     val ps = params
                     if (ps == null) {
@@ -1003,60 +1023,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             }
                         }
                         ValueRow(p, "日志等级", ps.logLevel, busy == null) { showLogLevel = true }
-                        // TUN 由系统 VPN 决定，此处只读、不可关。
-                        ValueRow(
-                            p, "TUN 模式",
-                            if (ps.tunEnable) "开启" else "关闭",
-                            desc = "由系统 VPN 决定，此处不可关闭",
-                        )
-                        ValueRow(
-                            p, "接管方式",
-                            when (takeover) {
-                                "ebpf" -> "eBPF"
-                                "tproxy" -> "TProxy"
-                                "tun" -> "TUN"
-                                else -> "—"
-                            },
-                            busy == null && takeover != null,
-                            desc = "点一下轮换 TUN / eBPF / TProxy（eBPF/TProxy 需要 root）",
-                        ) {
-                            val next = when (takeover) {
-                                "tun" -> "ebpf"
-                                "ebpf" -> "tproxy"
-                                else -> "tun"
-                            }
-                            val prev = takeover
-                            takeover = next
-                            busy = "takeover"
-                            scope.launch {
-                                try {
-                                    val res = Api.request(
-                                        "PUT", "/api/tun-stack",
-                                        JSONObject().put("stack", next),
-                                    )
-                                    val actual = res.optString("stack", next)
-                                        .takeIf { it == "ebpf" || it == "tproxy" } ?: "tun"
-                                    takeover = actual
-                                    // 与 Web 壳统一：root 提示 + 按 restarted 实况报重启
-                                    val suffix = (if (actual != "tun") "（需要 root）" else "") +
-                                        (if (res.optBoolean("restarted")) "，内核重启中" else "")
-                                    toast(
-                                        context,
-                                        "接管方式已切换为 " + when (actual) {
-                                            "ebpf" -> "eBPF"
-                                            "tproxy" -> "TProxy"
-                                            else -> "TUN"
-                                        } + suffix,
-                                    )
-                                    refreshOverviewDelayed()
-                                } catch (e: Exception) {
-                                    takeover = prev
-                                    toast(context, friendlyError(e), long = true)
-                                } finally {
-                                    busy = null
-                                }
-                            }
-                        }
                         ValueRow(p, "延迟测试超时", "$delayTimeout ms", busy == null) {
                             showDelayDialog = true
                         }
@@ -1170,7 +1136,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             Text("嗅探协议", fontSize = 13.sp, color = p.sub, maxLines = 1)
                             SwitchRow(p, "TLS (443)", snTls) { snTls = it }
                             SwitchRow(p, "HTTP (80)", snHttp) { snHttp = it }
-                            SwitchRow(p, "QUIC (443)", snQuic) { snQuic = it }
+                            SwitchRow(p, "QUIC 嗅探 (443)", snQuic) { snQuic = it }
                         }
                     }
                 }
@@ -1374,7 +1340,7 @@ private suspend fun saveBgImage(context: Context, uri: Uri): String = withContex
 }
 
 @Composable
-fun ThemePage(state: AppState, onBack: () -> Unit) {
+fun ThemePage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     remember { ThemeStore.init(context) }
@@ -1402,7 +1368,7 @@ fun ThemePage(state: AppState, onBack: () -> Unit) {
         }
     }
 
-    S2Page("主题", onBack) { p ->
+    S2Page("主题", onBack, embedded = embedded) { p ->
         SectionTitle(p, "主题模式")
         S2Card(p) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1632,7 +1598,7 @@ private suspend fun fetchLatestRelease(): UpdateInfo = withContext(Dispatchers.I
 }
 
 @Composable
-fun AboutPage(state: AppState, onBack: () -> Unit) {
+fun AboutPage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
@@ -1650,7 +1616,7 @@ fun AboutPage(state: AppState, onBack: () -> Unit) {
     }
     val version = pkgVersion
 
-    S2Page("关于", onBack) { p ->
+    S2Page("关于", onBack, embedded = embedded) { p ->
         S2Card(p) {
             Column(
                 Modifier.fillMaxWidth(),

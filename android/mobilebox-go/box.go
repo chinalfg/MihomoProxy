@@ -436,7 +436,8 @@ func (s *appState) restartCore(fd int) error {
 // normalizeTakeoverMode maps the persisted choice to a takeover mode:
 // "tun" (system VPN TUN), "ebpf" (eBPF redirect into the TProxy inbound) or
 // "tproxy" (TProxy inbound only, traffic redirected by iptables). Legacy
-// TUN-stack values ("mips"/"gvisor") and anything unknown mean TUN.
+// Legacy TUN-stack values ("mips"/"gvisor"/"mixed"/"system") and anything
+// unknown mean TUN.
 func normalizeTakeoverMode(v any) string {
 	raw, _ := v.(string)
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -458,17 +459,23 @@ func (s *appState) takeoverMode() string {
 }
 
 // normalizeTunStackType maps the persisted TUN stack choice to "mips"
-// (default) or "gvisor". Only used in TUN takeover mode.
+// (default), "system" or "mixed". Only used in TUN takeover mode.
+// mixed: 内核 TCP+UDP 都进 smoltcp 协议栈；system: TCP 交手机内核终止
+// （NAT 改写）、UDP 直通；mips: TCP 进栈、UDP 直通。旧 gvisor 已由
+// system 替换，旧保存值直接迁移到 system。
 func normalizeTunStackType(v any) string {
 	raw, _ := v.(string)
-	if strings.ToLower(strings.TrimSpace(raw)) == "gvisor" {
-		return "gvisor"
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "gvisor", "system":
+		return "system"
+	case "mixed":
+		return "mixed"
 	}
 	return "mips"
 }
 
-// tunStackType returns the persisted TUN stack ("mips"/"gvisor") chosen in
-// 设置-通用. Old saves kept the stack in "tun_stack" itself, so fall back
+// tunStackType returns the persisted TUN stack ("mips"/"system"/"mixed") chosen on
+// the home page. Old saves kept the stack in "tun_stack" itself, so fall back
 // to that when the new key is absent.
 func (s *appState) tunStackType() string {
 	s.mu.Lock()
@@ -487,7 +494,7 @@ type patchOptions struct {
 	host       string
 	syncSNI    bool
 	kernel     map[string]any
-	tunStack   string // TUN 接管时的栈：mips（默认）/ gvisor
+	tunStack   string // TUN 接管时的栈：mips（默认）/ system / mixed
 	bypassUID  int    // eBPF 绕过 App 自身 uid（防后端流量回环），0=不下发
 	ebpfCgroup string // root 探测到的 cgroup v2 路径，用户没写时下发
 }
@@ -1187,7 +1194,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		doc["ebpf"] = map[string]any{"enable": false}
 		doc["tproxy-port"] = tproxyInboundPort
 		dns["listen"] = "127.0.0.1:1053"
-	default: // tun：系统 VPN TUN，栈由设置-通用选（mips 默认 / gvisor）
+	default: // tun：系统 VPN TUN，栈由主页选（mips 默认 / system / mixed）
 		tun["enable"] = true
 		tun["stack"] = normalizeTunStackType(opts.tunStack)
 		tun["file-descriptor"] = fd

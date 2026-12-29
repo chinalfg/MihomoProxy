@@ -11,9 +11,10 @@ import (
 
 // handleTunStack serves GET/PUT /api/tun-stack so the UI can pick the
 // takeover mode (tun/ebpf/tproxy) and, for TUN mode, the TUN stack
-// (mips/gvisor, 设置-通用) without editing YAML. The endpoint and the
-// "stack" field keep their legacy names; legacy stack values mips/gvisor
-// sent as "stack" are accepted and mean TUN with that stack. Changing
+// (mips/system/mixed) without editing YAML. The endpoint and the "stack"
+// field keep their legacy names; legacy stack values mips/gvisor/mixed/system
+// sent as "stack" are accepted and mean TUN with that stack (gvisor has been
+// replaced by system and migrates to it). Changing
 // either restarts a running core (via RestartVPN, which re-decides
 // whether to establish the VPN TUN).
 func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +41,7 @@ func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 		}
 		switch stack {
 		case "", "tun", "ebpf", "tproxy":
-		case "mips", "gvisor": // 旧版 TUN 栈选项：TUN 接管 + 该栈
+		case "mips", "gvisor", "mixed", "system": // 旧版 TUN 栈选项：TUN 接管 + 该栈（gvisor 迁 system）
 			if tunStack == "" {
 				tunStack = stack
 			}
@@ -49,8 +50,11 @@ func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "不支持的接管方式（仅支持 TUN / eBPF / TProxy）")
 			return
 		}
-		if tunStack != "" && tunStack != "mips" && tunStack != "gvisor" {
-			writeErr(w, 400, "不支持的 TUN 栈（仅支持 mips / gvisor）")
+		if tunStack == "gvisor" {
+			tunStack = "system" // gvisor 已由 system 替换，旧客户端/旧保存值迁移
+		}
+		if tunStack != "" && tunStack != "mips" && tunStack != "mixed" && tunStack != "system" {
+			writeErr(w, 400, "不支持的 TUN 栈（仅支持 mips / system / mixed）")
 			return
 		}
 		s.mu.Lock()

@@ -760,10 +760,11 @@
     box.innerHTML = '<div class="tun-stack">' +
       '<div class="tun-stack-head"><h4>TUN 栈</h4>' +
       '<span class="pill blue">' + cur + '</span></div>' +
-      '<p class="tun-stack-note">接管方式为 TUN 时生效，切换后会自动重启内核。</p>' +
+      '<p class="tun-stack-note">接管方式为 TUN 时生效，切换后会自动重启内核。system：TCP 交手机内核、UDP 直通；mixed：TCP+UDP 都走协议栈；mips：TCP 走协议栈、UDP 直通。</p>' +
       '<div class="segmented pill-seg">' +
       '<button data-tun-stack-type="mips" class="' + (cur === 'mips' ? 'active' : '') + '">mips</button>' +
-      '<button data-tun-stack-type="gvisor" class="' + (cur === 'gvisor' ? 'active' : '') + '">gvisor</button>' +
+      '<button data-tun-stack-type="system" class="' + (cur === 'system' ? 'active' : '') + '">system</button>' +
+      '<button data-tun-stack-type="mixed" class="' + (cur === 'mixed' ? 'active' : '') + '">mixed</button>' +
       '</div></div>';
   }
 
@@ -3250,7 +3251,7 @@
       '<div class="bb-sec-title">常规</div>' +
       '<div class="bb-card bb-tool-group">' +
         row('general', '常规', '自启动、自动运行、按需运行与后台', 'gear') +
-        row('tunstack', 'TUN 栈', 'mips / gvisor，接管方式为 TUN 时生效', 'tune') +
+        row('tunstack', 'TUN 栈', 'mips / system / mixed，接管方式为 TUN 时生效', 'tune') +
         row('theme', '主题', '背景图、透明度、深浅色', 'moon') +
         row('about', '关于', '版本与免责声明', 'info') +
       '</div>' +
@@ -4047,7 +4048,7 @@
     try {
       const ts = await api('/api/tun-stack');
       state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
-      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'gvisor' : 'mips';
+      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'system' : (ts && (ts.tun_stack === 'mixed' || ts.tun_stack === 'system') ? ts.tun_stack : 'mips');
     } catch (e) {
       state.tunStack = null;
     }
@@ -4090,7 +4091,7 @@
         try {
           const ts = await api('/api/tun-stack');
           state.tunStack = ts && (ts.stack === 'ebpf' || ts.stack === 'tproxy') ? ts.stack : (ts && ts.stack ? 'tun' : null);
-      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'gvisor' : 'mips';
+      state.tunStackType = ts && ts.tun_stack === 'gvisor' ? 'system' : (ts && (ts.tun_stack === 'mixed' || ts.tun_stack === 'system') ? ts.tun_stack : 'mips');
         } catch (e) {
           state.tunStack = null;
         }
