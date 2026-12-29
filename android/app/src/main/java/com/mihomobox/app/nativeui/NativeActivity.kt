@@ -13,6 +13,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -20,6 +26,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -120,7 +129,7 @@ val TileColor: Color
 /** Web 壳 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
  *  路径照抄 web/app.js 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
  *  不再用文字符号/实心 material 图标。 */
-enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES }
+enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES, MENU }
 
 @Composable
 fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
@@ -188,6 +197,12 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
                 line(4f, 6f, 20f, 6f)
                 line(4f, 12f, 20f, 12f)
                 line(4f, 18f, 13f, 18f)
+            }
+            // 三条杠（首页右上设置入口）：三条等长
+            LineIconKind.MENU -> {
+                line(4f, 6f, 20f, 6f)
+                line(4f, 12f, 20f, 12f)
+                line(4f, 18f, 20f, 18f)
             }
         }
     }
@@ -340,7 +355,7 @@ enum class Tab(val label: String, val icon: LineIconKind) {
     HOME("首页", LineIconKind.HOME),
     PROXIES("代理", LineIconKind.PROXY),
     PROFILES("订阅", LineIconKind.CONFIG),
-    SETTINGS("设置", LineIconKind.GEAR),
+    // 设置不在底栏：只从首页右上三条杠进（整页覆盖，见 homeSettingsOpen）
 }
 
 /** 全局主题根：同步 ThemeStore palette 到 LiveTheme，铺背景图，文本缩放，
@@ -427,9 +442,30 @@ fun AppShell(openPage: String? = null) {
     }
     var resProfile by remember { mutableStateOf("") }
     var resExtend by remember { mutableStateOf(false) }
+    // 首页右上三条杠：设置整页覆盖在首页上（SettingsPage 全部功能，
+    // 底栏已无设置入口，这是唯一入口）；返回/页头返回钮关掉回首页。
+    var homeSettingsOpen by remember { mutableStateOf(false) }
     // 子页返回键回上一级（资源页内部栈由其 BackHandler 先处理），不再直接退后台；
     // 抽屉打开时返回先关抽屉（ToolSheet 内部 BackHandler 处理）
     BackHandler(enabled = subPage != null && sheetPage == null) { subPage = null }
+    // 首页设置覆盖层打开且没有子页/抽屉盖在上面时，返回先关覆盖层回首页；
+    // 从覆盖层里点月亮进主题子页时覆盖层先让开，子页返回后覆盖层还在。
+    BackHandler(enabled = homeSettingsOpen && subPage == null && sheetPage == null) {
+        homeSettingsOpen = false
+    }
+    // 设置行标题 → 子页（首页三条杠设置页用）
+    val openSettingsTitle: (String) -> Unit = { title ->
+        subPage = when (title) {
+            "运行参数" -> "kernel:params"
+            "DNS 设置" -> "kernel:dns"
+            "域名嗅探" -> "kernel:sniffer"
+            "分应用代理" -> "perapp"
+            "选项" -> "options"
+            "常规" -> "general"
+            "主题" -> "theme"
+            else -> "about"
+        }
+    }
     // 通知点击深链（onNewIntent 投递）：流量页整页打开，抽屉页进抽屉
     val openRequest = OpenPageBus.request
     LaunchedEffect(openRequest) {
@@ -523,7 +559,7 @@ fun AppShell(openPage: String? = null) {
         containerColor = Color.Transparent,
         bottomBar = {
             // 悬浮胶囊底栏（原版同款）：白底大圆角、左右/底部留边距
-            // 四项严格等宽：按可用宽均分算死每项宽度，选中胶囊与未选同宽居中
+            // 三项（首页/代理/订阅）严格等宽：按可用宽均分算死每项宽度，选中胶囊与未选同宽居中
             BoxWithConstraints(
                 Modifier
                     .fillMaxWidth()
@@ -546,7 +582,10 @@ fun AppShell(openPage: String? = null) {
                             .width(itemWidth)
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (selected) SoftColor else Color.Transparent)
-                            .clickable { tab = t; subPage = null; sheetPage = null }
+                            .clickable {
+                                tab = t; subPage = null; sheetPage = null
+                                homeSettingsOpen = false
+                            }
                             .padding(top = 7.dp, bottom = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -593,6 +632,7 @@ fun AppShell(openPage: String? = null) {
                 Tab.HOME -> HomePage(
                     state = state,
                     onOpenProxies = { tab = Tab.PROXIES },
+                    onOpenSettings = { homeSettingsOpen = true },
                     onOpenTool = { label ->
                         when (label) {
                             "流量监控" -> subPage = "traffic"
@@ -612,19 +652,30 @@ fun AppShell(openPage: String? = null) {
                         subPage = "resources"
                     },
                 )
-                Tab.SETTINGS -> SettingsPage(state) { title ->
-                    subPage = when (title) {
-                        "运行参数" -> "kernel:params"
-                        "DNS 设置" -> "kernel:dns"
-                        "域名嗅探" -> "kernel:sniffer"
-                        "分应用代理" -> "perapp"
-                        "选项" -> "options"
-                        "常规" -> "general"
-                        "主题" -> "theme"
-                        else -> "about"
-                    }
-                }
             }
+        }
+    }
+    // 首页三条杠的设置覆盖层：整页盖住首页与底栏，从右滑入；
+    // 内容就是设置那一整页（网络：运行参数/DNS/域名嗅探/分应用代理/
+    // 选项/内核管理；常规：常规/TUN 栈/主题/关于），功能一份不漏。
+    // 进子页（主题）时先让开，子页返回后还在；抽屉盖在它上面。
+    AnimatedVisibility(
+        visible = homeSettingsOpen && subPage == null,
+        enter = slideInHorizontally(tween(260)) { it } + fadeIn(tween(260)),
+        exit = slideOutHorizontally(tween(220)) { it } + fadeOut(tween(220)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(PageBg)
+                .windowInsetsPadding(WindowInsets.systemBars)
+        ) {
+            SettingsPage(
+                state,
+                onOpen = openSettingsTitle,
+                onClose = { homeSettingsOpen = false },
+            )
         }
     }
     // Host / 活跃连接 / 日志：Web 同款底部抽屉，覆盖底栏，返回/点遮罩/× 先关抽屉
@@ -696,8 +747,10 @@ fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui
 
 
 /**
- * 主页三合一卡的一行：左标签（定宽对齐）+ 右三胶囊（选中绿、未选灰）。
+ * 主页三合一卡的一行：左标签（定宽对齐）+ 右三胶囊。
  * 规则模式与接管方式共用，行高与延迟行一致（58dp），三行同大小。
+ * 胶囊不填底色（选中也不用绿底），透明下只有白线；选中靠更亮更粗的
+ * 白边 + 主文字色加粗区分，未选是 GlassBorder 细白边 + 次文字色。
  */
 @Composable
 private fun HomeSegRow(
@@ -725,19 +778,24 @@ private fun HomeSegRow(
                         .weight(1f)
                         .height(38.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(
-                            when {
-                                isSelected -> Color(0xFF16A34A)
-                                dark -> Color(0xFF22312A)
-                                else -> Color(0xFFEEF1F3)
-                            }
+                        // 透明底、只有白线：选中白边更亮更粗，未选细白边
+                        .border(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                Color.White.copy(alpha = if (dark) 0.75f else 0.95f)
+                            } else {
+                                GlassBorder
+                            },
+                            shape = RoundedCornerShape(50),
                         )
                         .clickable { onSelect(value) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                        color = if (isSelected) Color.White else TextSub,
+                        text, fontSize = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 1,
+                        color = if (isSelected) TextMain else TextSub,
                     )
                 }
             }
@@ -746,7 +804,12 @@ private fun HomeSegRow(
 }
 
 @Composable
-private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (String) -> Unit) {
+private fun HomePage(
+    state: AppState,
+    onOpenProxies: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenTool: (String) -> Unit,
+) {
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
     var tunStack by remember { mutableStateOf<String?>(null) } // 接管方式 tun/ebpf/tproxy，null=未拉到先不亮
@@ -940,7 +1003,6 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
 
     val dark = LiveTheme.palette.dark
     val greenMain = Color(0xFF12805C)
-    val greenSoftBg = if (dark) Color(0xFF1B2E25) else Color(0xFFE3F2E9)
 
     // 首页排版（无地球）：标题 / 状态卡（电源·内核·内存·CPU·出口自动刷新）/
     // 规则模式+接管方式+延迟三合一卡（三行同高）/ 实时流量 / 快捷入口。
@@ -950,6 +1012,8 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
     // 固定卡片总高可能超限，把快捷入口文字挤出内容区压到底栏下。
     // 可用高不足时切紧凑档（间距/三合一行高/快捷入口图标同步收），
     // 剩余高度仍全进实时流量折线，底部文字始终完整露出。
+    // 卡片外圈与代理组 WhiteCard 一致：无阴影、只有 1dp 白边（GlassBorder），
+    // 有背景图时不再有一圈灰色阴影压在图上。
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compactHome = maxHeight < 780.dp
     val segRowHeight = if (compactHome) 52.dp else 58.dp
@@ -960,9 +1024,31 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             .padding(bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(if (compactHome) 8.dp else 10.dp),
     ) {
-        // 页头：只留标题。规则/全局/直连不再置顶小胶囊，
-        // 与接管方式、延迟三行同大小做成一张整体卡（见状态卡下方）。
-        Text("Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+        // 页头：标题 + 右上三条杠（设置全部功能从这里进，整页覆盖）。
+        // 规则/全局/直连不再置顶小胶囊，与接管方式、延迟三行同大小
+        // 做成一张整体卡（见状态卡下方）。
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                color = TextMain, maxLines = 1,
+            )
+            Spacer(Modifier.weight(1f))
+            // 三条杠按钮同主页胶囊：透明底、只有白线（1.5dp 亮白边）
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .border(
+                        1.5.dp,
+                        Color.White.copy(alpha = if (dark) 0.75f else 0.95f),
+                        CircleShape,
+                    )
+                    .clickable { onOpenSettings() },
+                contentAlignment = Alignment.Center,
+            ) {
+                LineIcon(LineIconKind.MENU, color = TextMain, modifier = Modifier.size(20.dp))
+            }
+        }
         // 状态卡（替代原地球留白）：电源 + 运行状态/内核/当前配置/当前节点/
         // 运行时长/内存/CPU + 国内·国外出口（自动刷新）。
         val coreName = state.coreName
@@ -997,9 +1083,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         Column(
             Modifier
                 .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
                 .padding(horizontal = 18.dp, vertical = if (compactHome) 10.dp else 14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1153,9 +1239,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
         Column(
             Modifier
                 .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             HomeSegRow(
@@ -1260,9 +1346,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .shadow(4.dp, RoundedCornerShape(24.dp), clip = false)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
                 .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1271,11 +1357,19 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(greenSoftBg)
+                        // 透明底、只有白线：与规则/接管胶囊一致，不用绿底
+                        .border(
+                            width = 1.5.dp,
+                            color = Color.White.copy(alpha = if (dark) 0.75f else 0.95f),
+                            shape = RoundedCornerShape(50),
+                        )
                         .clickable { onOpenTool("活跃连接") }
                         .padding(horizontal = 16.dp, vertical = 7.dp)
                 ) {
-                    Text("连接 $connCount ›", fontSize = 15.sp, color = greenMain, maxLines = 1)
+                    Text(
+                        "连接 $connCount ›", fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1,
+                    )
                 }
             }
             // Web drawAgSpark：高 10、距标题 6，绿线 + 纵向渐变填充（.26→0），
@@ -1371,9 +1465,9 @@ private fun HomePage(state: AppState, onOpenProxies: () -> Unit, onOpenTool: (St
                 Column(
                     Modifier
                         .weight(1f)
-                        .shadow(3.dp, RoundedCornerShape(18.dp), clip = false)
                         .clip(RoundedCornerShape(18.dp))
                         .background(CardColor)
+                        .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
                         .clickable { onOpenTool(label) }
                         .padding(vertical = if (compactHome) 7.dp else 9.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

@@ -2617,7 +2617,13 @@ private data class CoreEntry(
 )
 
 @Composable
-fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
+fun SettingsPage(
+    state: AppState,
+    onOpen: (String) -> Unit,
+    // 首页三条杠覆盖层打开时传关闭回调，页头多一个返回钮回首页
+    //（底栏已无设置入口，设置只从三条杠进）。
+    onClose: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var cores by remember { mutableStateOf<List<CoreEntry>?>(null) }
@@ -2891,6 +2897,15 @@ fun SettingsPage(state: AppState, onOpen: (String) -> Unit) {
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onClose != null) {
+                    Box(
+                        Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(SoftColor.copy(alpha = 0.55f))
+                            .clickable { onClose() },
+                        contentAlignment = Alignment.Center,
+                    ) { LineIcon("back", TextMain, 18.dp) }
+                    Spacer(Modifier.width(10.dp))
+                }
                 Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
                 Spacer(Modifier.weight(1f))
                 Box(
