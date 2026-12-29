@@ -3529,7 +3529,7 @@
       '<span>定向 <b>' + ucFmt(f) + '</b></span></div>';
   }
   function overlayCardHtml() {
-    const ov = state.unicomOverlay || { enabled: false, font_size: 8, template: '时: t2\\n剩: g1\\n耗: c\\n免: f', padding: 5, radius: 5, bg_color: '#0B1B3A', fg_color: '#35D07F', interval_sec: 30 };
+    const ov = state.unicomOverlay || { enabled: false, template: '时: t2\\n剩: g1\\n耗: c\\n免: f', interval_sec: 30 };
     const hasBridge = typeof window.OverlayBridge !== 'undefined' && window.OverlayBridge;
     const running = hasBridge ? !!window.OverlayBridge.running() : false;
     const show = hasBridge ? running : !!ov.enabled;
@@ -3549,7 +3549,7 @@
       '<button class="btn sm" id="ovSave">保存</button>' +
       '<button class="btn sm primary" id="ovToggle">' + (show ? '停止' : '启动') + '</button>' +
       '</div>' +
-      '<div class="card-note">已无可拖动悬浮窗，通知栏只剩这一条「流量通知」：VPN 运行时停止按钮也在这条上，不再另出「运行中」通知。流量内容横排一行显示。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
+      '<div class="card-note">通知栏只这一条「流量通知」：VPN 运行时停止按钮也在这条上，不再另出「运行中」通知。流量内容横排一行显示。查询仍走本机 Go 后端，不会额外上传凭据。</div>' +
       '</section>';
     return html;
   }
