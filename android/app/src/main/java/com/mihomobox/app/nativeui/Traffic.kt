@@ -39,8 +39,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,8 +84,8 @@ import kotlin.math.roundToLong
  * 凭据只经本机后端接口提交：密码 / token 输入框掩码、已存值不回显（仅显示
  * 「已保存」状态，联通 AppID 与手机号按旧版显示当前值），保存成功后清空
  * 密码 / token / 验证码输入框，不写日志。
- * 流量通知启停走同一个原生桥 OverlayBridge。齿轮抽屉内含 2TS 式
- * 刷新间隔（秒）/息屏省电策略/无网暂停与通知模板；
+ * 流量通知启停走同一个原生桥 OverlayBridge。齿轮抽屉内含原版
+ * 查询间隔（分钟）与通知模板；
  * 通知栏只一条「流量通知」，无悬浮窗。后端契约 GET/PUT /api/unicom/overlay。
  */
 @Composable
@@ -135,14 +133,10 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var tcPassword by remember { mutableStateOf("") }
     var tcCode by remember { mutableStateOf("") }
     // 流量通知表单（契约 GET/PUT /api/unicom/overlay）。
-    // 2TS 更新逻辑：秒间隔预设 5/15/30/60 + 自定义（有效最低 5 秒，
-    // 默认 30），息屏降频/暂停，无网自动暂停。
-    var ovIntervalSec by remember { mutableStateOf(30) }
-    var ovIntervalCustom by remember { mutableStateOf(false) }
-    var ovIntervalText by remember { mutableStateOf("30") }
-    var ovScreenOffSlow by remember { mutableStateOf(true) }
-    var ovEnergySaving by remember { mutableStateOf(false) }
-    var ovNetworkAutoPause by remember { mutableStateOf(true) }
+    // 原版更新逻辑：通知每 15 秒刷新文字，运营商数据按查询间隔
+    // （分钟，默认 5，1-1440）到期才重查。
+    var ovIntervalMin by remember { mutableStateOf(5) }
+    var ovIntervalText by remember { mutableStateOf("5") }
     var ovTemplate by remember { mutableStateOf("时: t2\n剩: g1\n耗: c\n免: f") }
 
     fun toast(msg: String, long: Boolean = false) {
@@ -174,12 +168,8 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     }
 
     fun syncOverlayForm(r: JSONObject) {
-        ovIntervalSec = ovOptNum(r, "interval_sec", 30.0).roundToInt().coerceIn(5, 9999)
-        ovIntervalText = ovIntervalSec.toString()
-        ovIntervalCustom = ovIntervalSec !in listOf(5, 15, 30, 60)
-        ovScreenOffSlow = ovOptBool(r, "screen_off_slow_poll", true)
-        ovEnergySaving = ovOptBool(r, "energy_saving_hide_screen_off", false)
-        ovNetworkAutoPause = ovOptBool(r, "network_auto_pause", true)
+        ovIntervalMin = ovOptNum(r, "interval_min", 5.0).roundToInt().coerceIn(1, 1440)
+        ovIntervalText = ovIntervalMin.toString()
         // 后端存的是真实换行，输入框里反转成字面 \n 显示（与 Web 壳一致）
         ovTemplate = r.optString("template", "")
             .ifBlank { "时: t2\\n剩: g1\\n耗: c\\n免: f" }
@@ -283,15 +273,12 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     }
 
     // 保存提交全套表单字段（契约允许只提交改动字段，全套最稳）：
-    // 运营商、刷新间隔（秒）/息屏策略/无网暂停、通知模板。
+    // 运营商、查询间隔（分钟）、通知模板。
     // enabled（服务启停）不提交。
     suspend fun saveOverlay() {
         val body = JSONObject()
         body.put("carrier", carrier)
-        body.put("interval_sec", ovIntervalSec.coerceIn(5, 9999))
-        body.put("screen_off_slow_poll", ovScreenOffSlow)
-        body.put("energy_saving_hide_screen_off", ovEnergySaving)
-        body.put("network_auto_pause", ovNetworkAutoPause)
+        body.put("interval_min", ovIntervalMin.coerceIn(1, 1440))
         // 输入的字面换行标记转成真实换行再存（与 Web 壳一致）
         if (ovTemplate.isNotEmpty()) {
             body.put("template", ovTemplate.replace("\\n", "\n"))
@@ -299,24 +286,11 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         val r = Api.request("PUT", "/api/unicom/overlay", body)
         overlay = r
         syncOverlayForm(r)
-        // 服务运行中时立即套用新模板与轮询设置（间隔变更重启等待）
+        // 服务运行中时立即套用新模板
         try {
             OverlayBridge(context).refresh()
         } catch (e: Exception) {
             // 刷新失败下轮轮询仍会套用
-        }
-    }
-
-    // 开关/间隔即时保存：先改本地状态再走 saveOverlay，成功 toast，
-    // 失败 toast 报错（本地状态保留，下次同步以后端为准）。
-    fun saveOverlaySoon(key: String, okMsg: String) {
-        launchBusy(key) {
-            try {
-                saveOverlay()
-                toast(okMsg)
-            } catch (e: Exception) {
-                toast(friendlyError(e), long = true)
-            }
         }
     }
 
@@ -878,7 +852,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         )
     }
     }
-    // 流量通知设置抽屉：齿轮点开。刷新间隔/息屏策略/无网暂停
+    // 流量通知设置抽屉：齿轮点开。查询间隔（分钟）
     // + 通知模板 + 保存/启动停止。
     if (overlayOpen) {
         val carrierName = if (carrier == "telecom") "电信" else "联通"
@@ -968,126 +942,22 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Note("显示哪张卡跟随流量页的联通/电信切换，当前：$carrierName。")
                     Spacer(Modifier.height(8.dp))
-                    // 2TS 刷新间隔（秒）+ 息屏省电策略 + 无网暂停
-                    Text(
-                        "刷新间隔",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextMain,
-                        maxLines = 1,
-                    )
-                    Text(
-                        "当前每 $ovIntervalSec 秒自动向运营商查询一次",
-                        fontSize = 12.sp,
-                        color = TextSub,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf(5, 15, 30, 60).forEach { sec ->
-                            OvChip(
-                                "${sec}s",
-                                selected = !ovIntervalCustom && ovIntervalSec == sec,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (busy == null) {
-                                    ovIntervalCustom = false
-                                    ovIntervalSec = sec
-                                    ovIntervalText = sec.toString()
-                                    saveOverlaySoon("ovInterval", "刷新间隔已改为 ${sec} 秒")
-                                }
+                    TrafficField(
+                        label = "查询间隔（分钟）",
+                        value = ovIntervalText,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(4)
+                            ovIntervalText = digits
+                            digits.toIntOrNull()?.let { parsed ->
+                                ovIntervalMin = parsed.coerceIn(1, 1440)
                             }
-                        }
-                        OvChip(
-                            "自定义",
-                            selected = ovIntervalCustom,
-                            modifier = Modifier.weight(1.2f),
-                        ) { ovIntervalCustom = !ovIntervalCustom }
-                    }
-                    if (ovIntervalCustom) {
-                        Spacer(Modifier.height(10.dp))
-                        TrafficField(
-                            label = "自定义间隔（秒，最低 5 秒，保存后生效）",
-                            value = ovIntervalText,
-                            onValueChange = { raw ->
-                                val digits = raw.filter { it.isDigit() }.take(4)
-                                ovIntervalText = digits
-                                digits.toIntOrNull()?.let { parsed ->
-                                    if (parsed >= 3) ovIntervalSec = parsed.coerceIn(5, 9999)
-                                }
-                            },
-                            placeholder = "30",
-                            numeric = true,
-                            maxLength = 4,
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "息屏省电策略",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextMain,
-                        maxLines = 1,
+                        },
+                        placeholder = "5",
+                        numeric = true,
+                        maxLength = 4,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val screenOffIdx = when {
-                            ovEnergySaving -> 2
-                            ovScreenOffSlow -> 1
-                            else -> 0
-                        }
-                        listOf("常驻轮询", "息屏降频", "息屏暂停").forEachIndexed { idx, label ->
-                            OvChip(
-                                label,
-                                selected = screenOffIdx == idx,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (busy == null && screenOffIdx != idx) {
-                                    when (idx) {
-                                        0 -> {
-                                            ovScreenOffSlow = false
-                                            ovEnergySaving = false
-                                        }
-                                        1 -> {
-                                            ovScreenOffSlow = true
-                                            ovEnergySaving = false
-                                        }
-                                        else -> {
-                                            ovScreenOffSlow = true
-                                            ovEnergySaving = true
-                                        }
-                                    }
-                                    saveOverlaySoon("ovScreenOff", "息屏策略已改为$label")
-                                }
-                            }
-                        }
-                    }
                     Spacer(Modifier.height(6.dp))
-                    Note(
-                        when {
-                            ovEnergySaving -> "锁屏暂停轮询，亮屏/解锁立即刷新"
-                            ovScreenOffSlow -> "锁屏自动降频轮询（至少 120 秒），解锁立即刷新"
-                            else -> "锁屏保持设定秒数持续轮询（耗电较高）"
-                        }
-                    )
-                    OvSwitchRow(
-                        title = "无网自动暂停",
-                        subtitle = "没网时不查运营商，网络恢复立即刷新",
-                        checked = ovNetworkAutoPause,
-                        enabled = busy == null,
-                    ) { on ->
-                        ovNetworkAutoPause = on
-                        saveOverlaySoon(
-                            "ovNetPause",
-                            if (on) "无网自动暂停已开启" else "无网自动暂停已关闭",
-                        )
-                    }
+                    Note("通知每 15 秒刷新文字，运营商数据每 $ovIntervalMin 分钟查询一次。")
                     Spacer(Modifier.height(12.dp))
                     TrafficField(
                         label = "通知显示内容模板",
@@ -1100,7 +970,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                     Note(
                         "占位符选联通显示联通、选电信显示电信：" +
                             "卡名 运营商 t1 日期 t2 时间 g1 通用剩余 g2 通用总量 " +
-                            "c 通用已用 f 定向已用 f2 定向总量 m 余额 p 套餐名 [number] 查询次数；" +
+                            "c 通用已用 f 定向已用 f2 定向总量 m 余额 p 套餐名；" +
                             "\\n 换行。"
                     )
                     Spacer(Modifier.height(14.dp))
@@ -1206,83 +1076,12 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
 
 }
 
-/** 一套预设风格：三态模板（字面 \n \t 编辑形态）+ 全套外观。 */
 // ---------------------------------------------------------------- 流量通知设置小组件
-
-private fun ovOptBool(r: JSONObject, name: String, fallback: Boolean): Boolean =
-    if (r.has(name) && !r.isNull(name)) r.optBoolean(name, fallback) else fallback
 
 private fun ovOptNum(r: JSONObject, name: String, fallback: Double): Double {
     if (!r.has(name) || r.isNull(name)) return fallback
     val v = r.optDouble(name, Double.NaN)
     return if (v.isNaN()) fallback else v
-}
-
-/** 开关行（配色与 Settings2 SwitchRow 一致：开=主题绿）。 */
-@Composable
-private fun OvSwitchRow(
-    title: String,
-    subtitle: String?,
-    checked: Boolean,
-    enabled: Boolean = true,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                title, fontSize = 15.sp, color = TextMain, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    subtitle, fontSize = 12.sp, color = TextSub, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Teal,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = BorderColor,
-                uncheckedBorderColor = BorderColor,
-            ),
-        )
-    }
-}
-
-@Composable
-private fun OvChip(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) Teal else SoftColor.copy(alpha = 0.55f))
-            .border(1.dp, if (selected) Teal else BorderColor, RoundedCornerShape(50))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) Color.White else TextMain,
-            maxLines = 1,
-        )
-    }
 }
 
 @Composable

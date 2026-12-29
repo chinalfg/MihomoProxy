@@ -5,20 +5,13 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -38,16 +31,11 @@ import mobilebox.Mobilebox;
  * display is the single 「流量通知」notification (shared channel+ID
  * with the VPN service's foreground notification, so the shade never
  * shows a separate 「Mihomo Proxy 运行中」entry).
- * Update logic follows lidapao1/2TS-Flow-Monitor: this service owns a
- * polling loop (seconds interval, presets 5/15/30/60 + custom, default
- * 30, effective minimum 5); each tick queries only the selected carrier
- * via the Go backend (POST /api/unicom/overlay/query, force=true) and
- * renders the result. Screen-off slowdown (max(interval*4,120)s),
- * optional screen-off pause, offline pause, unlock/network-back
- * debounced refresh (8s), and auth-expired backoff (>=2 consecutive
- * login failures wait at least 300s) all match 2TS. Settings come back
- * in every payload; an interval change restarts the wait, not an
- * immediate query.
+ * Original update logic: this service refreshes the notification
+ * text every 15 seconds via POST /api/unicom/overlay/query; the Go
+ * backend re-queries carrier data only when the configured interval
+ * (minutes, default 5) has elapsed, on restart, or 60 seconds after
+ * a failure.
  */
 public class UnicomOverlayService extends Service {
     public static final String ACTION_START = "com.mihomobox.app.OVERLAY_START";
@@ -61,161 +49,13 @@ public class UnicomOverlayService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean refreshing = new AtomicBoolean(false);
-    // ---- 2TS 轮询状态（主线程访问，设置随 payload 更新）----
-    private int intervalSec = 30;
-    private boolean screenOffSlowPoll = true;
-    private boolean energySavingHideScreenOff = false;
-    private boolean networkAutoPause = true;
-    private int consecutiveAuthExpired = 0;
-    private boolean pendingQuery = false; // 查询在途时合并触发（conflated）
-    private long lastTriggerRefreshMs = 0L;
-    private BroadcastReceiver screenReceiver;
-    private ConnectivityManager connectivityManager;
-    private ConnectivityManager.NetworkCallback networkCallback;
     private volatile int generation = 0; // 停/重启后旧刷新结果作废
 
-    private final Runnable pollTask = this::doPoll;
-
-    private boolean isInteractive() {
-        try {
-            PowerManager pm = getSystemService(PowerManager.class);
-            return pm == null || pm.isInteractive();
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** 2TS computeEffectivePollIntervalSec + 登录失效退避。 */
-    private long effectiveWaitMs() {
-        int sec = Math.max(5, intervalSec);
-        if (!isInteractive() && screenOffSlowPoll) {
-            sec = Math.max(sec * 4, 120);
-        }
-        if (consecutiveAuthExpired >= 2) {
-            sec = Math.max(sec, 300);
-        }
-        return sec * 1000L;
-    }
-
-    private void scheduleNextPoll() {
-        handler.removeCallbacks(pollTask);
-        if (running) {
-            handler.postDelayed(pollTask, effectiveWaitMs());
-        }
-    }
-
-    private boolean hasNetwork() {
-        try {
-            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-            return cm != null && cm.getActiveNetwork() != null;
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** 一轮轮询：息屏暂停/无网暂停只排下一轮，不查运营商。 */
-    private void doPoll() {
+    private final Runnable pollTask = () -> {
         if (!running) return;
-        if (energySavingHideScreenOff && !isInteractive()) {
-            scheduleNextPoll();
-            return;
-        }
-        if (networkAutoPause && !hasNetwork()) {
-            scheduleNextPoll();
-            return;
-        }
-        refresh(true, true);
-    }
-
-    /** 立即查一轮；在途时合并成一轮补查（2TS refreshChannel）。 */
-    private void requestQueryNow() {
-        if (!running) return;
-        if (refreshing.get()) {
-            pendingQuery = true;
-            return;
-        }
-        handler.removeCallbacks(pollTask);
-        doPoll();
-    }
-
-    /** 解锁/网络恢复触发，8 秒防抖（2TS triggerDebouncedRefresh）。 */
-    private void triggerDebouncedRefresh() {
-        long now = System.currentTimeMillis();
-        if (now - lastTriggerRefreshMs >= 8000L) {
-            lastTriggerRefreshMs = now;
-            requestQueryNow();
-        }
-    }
-
-    private void registerSystemRefreshTriggers() {
-        if (screenReceiver != null) return;
-        try {
-            BroadcastReceiver receiver = new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    String action = intent == null ? null : intent.getAction();
-                    if (Intent.ACTION_USER_PRESENT.equals(action)) {
-                        triggerDebouncedRefresh();
-                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
-                        if (energySavingHideScreenOff) {
-                            triggerDebouncedRefresh();
-                        }
-                    }
-                }
-            };
-            IntentFilter filter = new IntentFilter();
-            filter.addAction(Intent.ACTION_USER_PRESENT);
-            filter.addAction(Intent.ACTION_SCREEN_ON);
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                registerReceiver(receiver, filter);
-            }
-            screenReceiver = receiver;
-        } catch (Throwable ignored) {
-        }
-        try {
-            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-            if (cm != null) {
-                ConnectivityManager.NetworkCallback cb =
-                        new ConnectivityManager.NetworkCallback() {
-                            @Override
-                            public void onAvailable(Network network) {
-                                handler.post(() -> triggerDebouncedRefresh());
-                            }
-                        };
-                try {
-                    NetworkRequest req = new NetworkRequest.Builder()
-                            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                            .build();
-                    cm.registerNetworkCallback(req, cb);
-                } catch (Throwable t) {
-                    cm.registerDefaultNetworkCallback(cb);
-                }
-                connectivityManager = cm;
-                networkCallback = cb;
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void unregisterSystemRefreshTriggers() {
-        if (screenReceiver != null) {
-            try {
-                unregisterReceiver(screenReceiver);
-            } catch (Throwable ignored) {
-            }
-            screenReceiver = null;
-        }
-        if (connectivityManager != null && networkCallback != null) {
-            try {
-                connectivityManager.unregisterNetworkCallback(networkCallback);
-            } catch (Throwable ignored) {
-            }
-        }
-        connectivityManager = null;
-        networkCallback = null;
-    }
+        refresh();
+        handler.postDelayed(this.pollTask, 15000L);
+    };
 
     public static boolean isRunning() {
         return running;
@@ -311,14 +151,13 @@ public class UnicomOverlayService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_REFRESH.equals(action)) {
-            // 设置保存后立即套用新模板与轮询设置；
-            // 不查运营商（force=false），只重读后端配置渲染。
-            // 间隔变了照 2TS 重启等待（不立即查）。
+            // 设置保存后立即套用新模板；是否重查运营商由后端
+            // 按查询间隔决定。
             if (!running) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            refresh(false, false);
+            refresh();
             return START_STICKY;
         }
         // 先 startForeground 再查权限：sticky 重启时直接 stopSelf 不补
@@ -336,55 +175,25 @@ public class UnicomOverlayService extends Service {
             return START_NOT_STICKY;
         }
         running = true;
-        pendingQuery = false;
-        consecutiveAuthExpired = 0;
-        lastTriggerRefreshMs = System.currentTimeMillis();
-        registerSystemRefreshTriggers();
         handler.removeCallbacks(pollTask);
-        handler.post(pollTask); // 2TS：启动立即查一轮
+        handler.post(pollTask); // 启动立即刷新一轮，之后每 15 秒
         log("info", "流量通知已启动");
         return START_STICKY;
     }
 
-    /**
-     * force=true 查运营商（轮询一轮），force=false 只重渲染。
-     * fromPoll 的一轮结束后排下一轮（间隔从本轮结束起算，照 2TS
-     * 循环：等待 -> 查询 -> 再等待）；在途合并触发则立即补查一轮。
-     */
-    private void refresh(boolean force, boolean fromPoll) {
+    /** 刷新一轮：后端决定是否重查运营商，这里只渲染返回文本。 */
+    private void refresh() {
         if (!refreshing.compareAndSet(false, true)) {
-            if (fromPoll) pendingQuery = true;
             return;
         }
         final int gen = generation;
         new Thread(() -> {
-            PowerManager.WakeLock wakeLock = null;
-            if (force) {
-                try {
-                    PowerManager pm = getSystemService(PowerManager.class);
-                    if (pm != null) {
-                        wakeLock = pm.newWakeLock(
-                                PowerManager.PARTIAL_WAKE_LOCK, "MihomoProxy::PollingWakeLock");
-                        wakeLock.setReferenceCounted(false);
-                        wakeLock.acquire(38000L); // 2TS 同款 38 秒
-                    }
-                } catch (Throwable ignored) {
-                    wakeLock = null;
-                }
-            }
             JSONObject out = null;
             try {
                 long port = Mobilebox.port();
-                out = postQuery(port, force);
+                out = postQuery(port);
             } catch (Throwable t) {
                 Log.w(MihomoBoxApp.TAG, "overlay refresh failed: " + t.getMessage());
-            } finally {
-                if (wakeLock != null) {
-                    try {
-                        if (wakeLock.isHeld()) wakeLock.release();
-                    } catch (Throwable ignored) {
-                    }
-                }
             }
             final JSONObject payload = out;
             handler.post(() -> {
@@ -395,35 +204,13 @@ public class UnicomOverlayService extends Service {
                         shutdown();
                         return;
                     }
-                    int prevInterval = intervalSec;
-                    intervalSec = Math.max(5, payload.optInt("interval_sec", intervalSec));
-                    screenOffSlowPoll = payload.optBoolean(
-                            "screen_off_slow_poll", screenOffSlowPoll);
-                    energySavingHideScreenOff = payload.optBoolean(
-                            "energy_saving_hide_screen_off", energySavingHideScreenOff);
-                    networkAutoPause = payload.optBoolean(
-                            "network_auto_pause", networkAutoPause);
-                    consecutiveAuthExpired = payload.optInt(
-                            "consecutive_auth_expired", 0);
                     pushTextToNotifications(payload.optString("text", "暂无数据"));
-                    if (!fromPoll && intervalSec != prevInterval) {
-                        scheduleNextPoll(); // 间隔变更重启等待（2TS）
-                        return;
-                    }
-                }
-                if (fromPoll) {
-                    if (pendingQuery) {
-                        pendingQuery = false;
-                        doPoll();
-                    } else {
-                        scheduleNextPoll();
-                    }
                 }
             });
         }).start();
     }
 
-    private JSONObject postQuery(long port, boolean force) throws Exception {
+    private JSONObject postQuery(long port) throws Exception {
         String url = "http://127.0.0.1:" + port + "/api/unicom/overlay/query";
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(5000);
@@ -431,7 +218,7 @@ public class UnicomOverlayService extends Service {
         conn.setRequestMethod("POST");
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setDoOutput(true);
-        String body = force ? "{\"force\":true}" : "{}";
+        String body = "{}";
         try {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(body.getBytes(StandardCharsets.UTF_8));
@@ -457,9 +244,7 @@ public class UnicomOverlayService extends Service {
     private void shutdown() {
         running = false;
         generation++;
-        pendingQuery = false;
         handler.removeCallbacks(pollTask);
-        unregisterSystemRefreshTriggers();
         // VPN 还在时别把共用通知删掉：DETACH 后交回 VPN 续挂
         // （正文清掉流量、回退「点击回到 Mihomo Proxy」）；
         // VPN 不在时才 REMOVE，通知随本服务一起消失。
@@ -480,9 +265,7 @@ public class UnicomOverlayService extends Service {
         if (instance == this) instance = null;
         running = false;
         generation++;
-        pendingQuery = false;
         handler.removeCallbacks(pollTask);
-        unregisterSystemRefreshTriggers();
         super.onDestroy();
     }
 

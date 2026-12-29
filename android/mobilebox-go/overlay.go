@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -21,32 +20,47 @@ import (
 // load and dropped on the next save.
 type overlayConfig struct {
 	Enabled     bool   `json:"enabled"`
-	Template    string `json:"template"`     // notification template; unified placeholders for the selected carrier: 卡名 t1 t2 g1 g2 c f f2 m p, plus [number] poll count
+	Template    string `json:"template"`     // notification template; placeholders: 卡名 t1 t2 g1 g2 c f f2 m p
 	Carrier     string `json:"carrier"`      // selected carrier shown: "unicom" or "telecom"
-	IntervalMin int    `json:"interval_min"` // legacy, minutes; derived from IntervalSec
-	// Update logic follows lidapao1/2TS-Flow-Monitor: the Android
-	// service owns a polling loop with a seconds interval (presets
-	// 5/15/30/60 + custom, default 30, effective minimum 5), queries
-	// only the selected carrier each tick, slows down screen-off,
-	// optionally pauses screen-off / when offline.
-	IntervalSec               int  `json:"interval_sec"`
-	ScreenOffSlowPoll         bool `json:"screen_off_slow_poll"`
-	EnergySavingHideScreenOff bool `json:"energy_saving_hide_screen_off"` // screen-off pause (name kept for config compatibility)
-	NetworkAutoPause          bool `json:"network_auto_pause"`
+	IntervalMin int    `json:"interval_min"` // carrier re-query interval, minutes (default 5, 1-1440)
 }
 
-const defaultOverlayTemplate = "卡名\n时: t2\n剩: g1\n耗: c\n免: f"
+// Original plain notification template (pre-workshop). The styled
+// three-state workshop templates are gone; a saved template still
+// carrying workshop style syntax is reset to this on load/save.
+const defaultOverlayTemplate = "时: t2\n剩: g1\n耗: c\n免: f"
+
+// isWorkshopStyledTemplate reports whether a saved template still
+// carries floating-window workshop syntax: colour spans
+// [文字](#HEX) / {标签}(#HEX), bracket aliases like [TS]/[卡名]
+// (the plain template uses bare placeholders), or markdown
+// bold/underline/strike markers. Such leftovers render as literal
+// junk in the plain notification, so they are reset to the
+// original default instead of being preserved.
+func isWorkshopStyledTemplate(t string) bool {
+	if strings.Contains(t, "(#") || strings.Contains(t, "**") ||
+		strings.Contains(t, "__") || strings.Contains(t, "~~") {
+		return true
+	}
+	for i := 0; i < len(t); i++ {
+		if t[i] != '[' {
+			continue
+		}
+		end := strings.IndexByte(t[i:], ']')
+		if end <= 0 {
+			continue
+		}
+		return true
+	}
+	return false
+}
 
 func defaultOverlay() overlayConfig {
 	return overlayConfig{
-		Enabled:                   false,
-		Template:                  defaultOverlayTemplate,
-		Carrier:                   "unicom",
-		IntervalMin:               1,
-		IntervalSec:               30,
-		ScreenOffSlowPoll:         true,
-		EnergySavingHideScreenOff: false,
-		NetworkAutoPause:          true,
+		Enabled:     false,
+		Template:    defaultOverlayTemplate,
+		Carrier:     "unicom",
+		IntervalMin: 5,
 	}
 }
 
@@ -60,24 +74,26 @@ func (s *appState) loadOverlay() overlayConfig {
 		return cfg
 	}
 	if raw, err := os.ReadFile(s.overlayFile()); err == nil {
+		var keys map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &keys)
 		_ = json.Unmarshal(raw, &cfg)
+		// A config written by the removed seconds-based logic carries
+		// interval_sec and a derived interval_min; restore the original
+		// default instead of keeping that derived value. The extra
+		// fields are ignored here and dropped on the next save.
+		if _, ok := keys["interval_sec"]; ok {
+			cfg.IntervalMin = 5
+		}
 	}
-	// Guard against empty/invalid values sneaking in. An old config file
-	// missing the polling fields keeps the defaultOverlay values
-	// prefilled above (Unmarshal only overwrites fields present).
-	// 2TS logic: seconds interval, effective minimum 5. An old config
-	// without interval_sec keeps the prefilled 30s default (the old
-	// interval_min throttle is retired, not migrated).
-	if cfg.IntervalSec < 5 {
-		cfg.IntervalSec = 5
-	} else if cfg.IntervalSec > 9999 {
-		cfg.IntervalSec = 9999
+	if cfg.IntervalMin < 1 {
+		cfg.IntervalMin = 1
+	} else if cfg.IntervalMin > 1440 {
+		cfg.IntervalMin = 1440
 	}
-	cfg.IntervalMin = (cfg.IntervalSec + 59) / 60
 	if cfg.Carrier != "telecom" {
 		cfg.Carrier = "unicom"
 	}
-	if strings.TrimSpace(cfg.Template) == "" {
+	if strings.TrimSpace(cfg.Template) == "" || isWorkshopStyledTemplate(cfg.Template) {
 		cfg.Template = defaultOverlayTemplate
 	}
 	return cfg
@@ -188,40 +204,28 @@ func replaceOverlayPlaceholders(text string, vals map[string]string) string {
 }
 
 // renderOverlayText renders the notification template (cfg.Template).
-// Literal \n / \t become real newline/tab. [number] / [查询次数] is
-// the successful-poll count from the 2TS update logic.
-func renderOverlayText(cfg overlayConfig, st unicomStore, tc telecomStore, pollCount int) (string, bool) {
+// Literal \n / \t become real newline/tab.
+func renderOverlayText(cfg overlayConfig, st unicomStore, tc telecomStore) (string, bool) {
 	vals, hasData := overlayValues(cfg, st, tc)
 	text := strings.ReplaceAll(cfg.Template, "\x00", "")
 	text = strings.ReplaceAll(text, `\n`, "\n")
 	text = strings.ReplaceAll(text, `\t`, "\t")
-	text = strings.ReplaceAll(text, "[number]", strconv.Itoa(pollCount))
-	text = strings.ReplaceAll(text, "[查询次数]", strconv.Itoa(pollCount))
 	return replaceOverlayPlaceholders(text, vals), hasData
 }
 
 func (s *appState) overlayPayload(cfg overlayConfig, st unicomStore) map[string]any {
 	tc := s.loadTelecom()
-	s.overlayMu.Lock()
-	pollCount, authExpired := s.overlayPollCount, s.overlayAuthExpired
-	s.overlayMu.Unlock()
-	text, hasData := renderOverlayText(cfg, st, tc, pollCount)
+	text, hasData := renderOverlayText(cfg, st, tc)
 	return map[string]any{
-		"enabled":                       cfg.Enabled,
-		"template":                      cfg.Template,
-		"carrier":                       cfg.Carrier,
-		"interval_min":                  cfg.IntervalMin,
-		"interval_sec":                  cfg.IntervalSec,
-		"screen_off_slow_poll":          cfg.ScreenOffSlowPoll,
-		"energy_saving_hide_screen_off": cfg.EnergySavingHideScreenOff,
-		"network_auto_pause":            cfg.NetworkAutoPause,
-		"poll_count":                    pollCount,
-		"consecutive_auth_expired":      authExpired,
-		"text":                          text,
-		"has_data":                      hasData,
-		"has_cookie":                    st.Cookie != "" || (st.AppID != "" && st.Token != ""),
-		"queried_at":                    st.QueriedAt,
-		"error":                         st.LastError,
+		"enabled":      cfg.Enabled,
+		"template":     cfg.Template,
+		"carrier":      cfg.Carrier,
+		"interval_min": cfg.IntervalMin,
+		"text":         text,
+		"has_data":     hasData,
+		"has_cookie":   st.Cookie != "" || (st.AppID != "" && st.Token != ""),
+		"queried_at":   st.QueriedAt,
+		"error":        st.LastError,
 	}
 }
 
@@ -240,13 +244,9 @@ func (s *appState) handleOverlay(w http.ResponseWriter, r *http.Request) {
 		// 开关清掉。越界/非法值一律忽略、保留旧值；loadOverlay
 		// 从磁盘读时则钳制。
 		var body struct {
-			Template                  string `json:"template"`
-			Carrier                   string `json:"carrier"`
-			IntervalMin               *int   `json:"interval_min"`
-			IntervalSec               *int   `json:"interval_sec"`
-			ScreenOffSlowPoll         *bool  `json:"screen_off_slow_poll"`
-			EnergySavingHideScreenOff *bool  `json:"energy_saving_hide_screen_off"`
-			NetworkAutoPause          *bool  `json:"network_auto_pause"`
+			Template    string `json:"template"`
+			Carrier     string `json:"carrier"`
+			IntervalMin *int   `json:"interval_min"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
@@ -258,25 +258,16 @@ func (s *appState) handleOverlay(w http.ResponseWriter, r *http.Request) {
 			cfg.Carrier = body.Carrier
 		}
 		// 模板非空才写、限长 4000 字（超长整条忽略，不截断）。
+		// 带工坊样式语法的旧模板不保存，直接恢复原版默认。
 		if t := strings.TrimSpace(body.Template); t != "" && len([]rune(t)) <= 4000 {
-			cfg.Template = t
+			if isWorkshopStyledTemplate(t) {
+				cfg.Template = defaultOverlayTemplate
+			} else {
+				cfg.Template = t
+			}
 		}
-		// 秒间隔为准（2TS：预设 5/15/30/60 + 自定义，有效最低 5 秒）；
-		// 旧 interval_min（Web 壳旧版）换算成秒兼容。
-		if body.IntervalSec != nil && *body.IntervalSec >= 5 && *body.IntervalSec <= 9999 {
-			cfg.IntervalSec = *body.IntervalSec
-		} else if body.IntervalMin != nil && *body.IntervalMin >= 1 && *body.IntervalMin <= 1440 {
-			cfg.IntervalSec = *body.IntervalMin * 60
-		}
-		cfg.IntervalMin = (cfg.IntervalSec + 59) / 60
-		if body.ScreenOffSlowPoll != nil {
-			cfg.ScreenOffSlowPoll = *body.ScreenOffSlowPoll
-		}
-		if body.EnergySavingHideScreenOff != nil {
-			cfg.EnergySavingHideScreenOff = *body.EnergySavingHideScreenOff
-		}
-		if body.NetworkAutoPause != nil {
-			cfg.NetworkAutoPause = *body.NetworkAutoPause
+		if body.IntervalMin != nil && *body.IntervalMin >= 1 && *body.IntervalMin <= 1440 {
+			cfg.IntervalMin = *body.IntervalMin
 		}
 		s.saveOverlay(cfg)
 		s.overlayMu.Unlock()
@@ -306,6 +297,9 @@ func (s *appState) handleOverlayToggle(w http.ResponseWriter, r *http.Request) {
 	s.overlayMu.Lock()
 	cfg := s.loadOverlay()
 	cfg.Enabled = body.Enabled
+	if body.Enabled {
+		s.overlayForceQuery = true // 重启流量通知强制查一次
+	}
 	s.saveOverlay(cfg)
 	s.overlayMu.Unlock()
 	s.unicomMu.Lock()
@@ -314,64 +308,40 @@ func (s *appState) handleOverlayToggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.overlayPayload(cfg, st))
 }
 
-// overlayAuthExpiredErr 判断错误是否登录失效类（2TS 的 authExpired：
-// 连续 >=2 次后等待拉到至少 300 秒，不再按设定间隔反复打）。
-func overlayAuthExpiredErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "失效") || strings.Contains(msg, "重新在线获取") ||
-		strings.Contains(msg, "重新登录") || strings.Contains(msg, "短信验证")
-}
-
-// effectivePollIntervalSec 照 2TS computeEffectivePollIntervalSec：
-// 亮屏或未开息屏降频用设定秒数；息屏降频 = max(设定*4, 120)。
-// （2TS 对移动账号另有 360 上限，我们没有移动卡，不适用。）
-func effectivePollIntervalSec(intervalSec int, interactive, screenOffSlowPoll bool) int {
-	safe := intervalSec
-	if safe < 5 {
-		safe = 5
-	}
-	if interactive || !screenOffSlowPoll {
-		return safe
-	}
-	if slow := safe * 4; slow > 120 {
-		return slow
-	}
-	return 120
-}
-
-// handleOverlayQuery is called by the Android overlay service's polling
-// loop (2TS logic: the loop owns timing — seconds interval, screen-off
-// slowdown/pause, offline pause, unlock/network triggers, auth-expired
-// backoff). force=true means this tick queries the selected carrier
-// now; force=false only re-renders (settings save). Only the
-// selected carrier is queried, like 2TS's active account. A first
-// non-auth failure retries once after 1.2s; failures still return the
-// last known data so the notification never sticks on 查询中….
+// handleOverlayQuery is called by the Android service every 15 seconds
+// to refresh the notification text. Carrier data is re-queried only
+// when interval_min has elapsed since the last successful query, on
+// the first tick after (re)starting the notification, or 60 seconds
+// after a failure. Both configured carriers are refreshed, as in the
+// original logic; failures keep the last known data.
 func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, 405, "Method Not Allowed")
 		return
 	}
+	// Older clients may still send a force flag; it is ignored. The
+	// backend throttle above is the original timing authority.
 	var body struct {
 		Force bool `json:"force"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = body
 
 	s.overlayMu.Lock()
 	cfg := s.loadOverlay()
+	now := time.Now()
+	due := s.overlayForceQuery || s.overlayLastQueryAt.IsZero() ||
+		now.Sub(s.overlayLastQueryAt) >= time.Duration(cfg.IntervalMin)*time.Minute
+	if !s.overlayLastFailAt.IsZero() && now.Sub(s.overlayLastFailAt) < time.Minute {
+		due = false
+	}
 	s.overlayMu.Unlock()
 
-	if !body.Force {
+	if !due {
 		st := s.loadUnicom()
 		writeJSON(w, 200, s.overlayPayload(cfg, st))
 		return
 	}
-
-	// 单飞：已有查询在途时直接回缓存（2TS 的 refreshChannel 合并
-	// 触发同理），绝不在 unicomMu 上排队堆积。
 	if !s.overlayBusy.CompareAndSwap(false, true) {
 		st := s.loadUnicom()
 		writeJSON(w, 200, s.overlayPayload(cfg, st))
@@ -382,59 +352,36 @@ func (s *appState) handleOverlayQuery(w http.ResponseWriter, r *http.Request) {
 	defer s.unicomMu.Unlock()
 	st := s.loadUnicom()
 
-	s.overlayMu.Lock()
-	failCount := s.overlayFailCount
-	s.overlayMu.Unlock()
-
 	queried := false
-	query := func() error {
-		if cfg.Carrier == "telecom" {
-			tc := s.loadTelecom()
-			if tc.Phone == "" || (tc.Token == "" && tc.Password == "") {
-				return nil // 未配置：不算失败，照 2TS 无账号只渲染
-			}
-			queried = true
-			err := telecomDoQuery(&tc)
-			if err != nil {
-				tc.LastError = err.Error()
-			}
-			s.saveTelecom(tc)
-			return err
-		}
-		if st.Cookie == "" && (st.AppID == "" || st.Token == "") {
-			return nil
-		}
+	var queryErr error
+	if st.Cookie != "" || (st.AppID != "" && st.Token != "") {
 		queried = true
-		err := s.unicomDoQuery(&st)
-		if err != nil {
+		if err := s.unicomDoQuery(&st); err != nil {
 			st.LastError = err.Error()
+			queryErr = err
 		}
 		s.saveUnicom(st)
-		return err
 	}
-
-	err := query()
-	if err != nil && !overlayAuthExpiredErr(err) && failCount == 0 {
-		// 2TS：首次非登录失效失败隔 1.2 秒重试一次
-		time.Sleep(1200 * time.Millisecond)
-		err = query()
+	tc := s.loadTelecom()
+	if tc.Phone != "" && (tc.Token != "" || tc.Password != "") {
+		queried = true
+		if err := telecomDoQuery(&tc); err != nil {
+			tc.LastError = err.Error()
+			if queryErr == nil {
+				queryErr = err
+			}
+		}
+		s.saveTelecom(tc)
 	}
 
 	s.overlayMu.Lock()
-	switch {
-	case err == nil:
-		// 未配置时 query 返回 nil 但没真查，不计数
-		if queried {
-			s.overlayPollCount++
-		}
-		s.overlayFailCount = 0
-		s.overlayAuthExpired = 0
-	case overlayAuthExpiredErr(err):
-		s.overlayFailCount++
-		s.overlayAuthExpired++
-	default:
-		s.overlayFailCount++
-		s.overlayAuthExpired = 0
+	if queried && queryErr == nil {
+		s.overlayLastQueryAt = now
+		s.overlayLastFailAt = time.Time{}
+		s.overlayForceQuery = false
+	} else if queryErr != nil {
+		s.overlayLastFailAt = now
+		s.overlayForceQuery = false
 	}
 	s.overlayMu.Unlock()
 

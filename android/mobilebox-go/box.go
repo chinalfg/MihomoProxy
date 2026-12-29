@@ -85,12 +85,12 @@ type appState struct {
 	presetMu    sync.Mutex
 	unicomMu    sync.Mutex
 	overlayMu   sync.Mutex
-	// 流量轮询状态（overlayMu 保护），照 2TS-Flow-Monitor：
-	// 成功查询计数（模板 [number]）、连续失败（首次失败 1.2 秒重试
-	// 一次）、连续登录失效（>=2 时安卓侧把等待拉到至少 300 秒）。
-	overlayPollCount   int
-	overlayFailCount   int
-	overlayAuthExpired int
+	// 流量通知原版更新状态（overlayMu 保护）：安卓每 15 秒刷新
+	// 通知文字，后端按 interval_min（默认 5 分钟）决定是否重查
+	// 运营商；失败后最快 60 秒重试，重启流量通知强制查一次。
+	overlayLastQueryAt time.Time
+	overlayLastFailAt  time.Time
+	overlayForceQuery  bool
 	overlayBusy        atomic.Bool // 运营商查询单飞：在途时直接回缓存，不排队
 	webFS              fs.FS
 	meta               map[string]map[string]any
