@@ -85,17 +85,20 @@ type appState struct {
 	presetMu    sync.Mutex
 	unicomMu    sync.Mutex
 	overlayMu   sync.Mutex
-	// 悬浮窗上次尝试查询运营商的时间（unix 秒，overlayMu 保护）：
-	// 查询失败时 QueriedAt 不更新，靠它节流，避免 15 秒轮询反复打运营商。
-	overlayTryUnicom  int64
-	overlayTryTelecom int64
-	webFS             fs.FS
-	meta              map[string]map[string]any
-	profileState      map[string]any
-	cb                Callbacks
-	server            *http.Server
-	port              int
-	secret            string
+	// 流量轮询状态（overlayMu 保护），照 2TS-Flow-Monitor：
+	// 成功查询计数（模板 [number]）、连续失败（首次失败 1.2 秒重试
+	// 一次）、连续登录失效（>=2 时安卓侧把等待拉到至少 300 秒）。
+	overlayPollCount   int
+	overlayFailCount   int
+	overlayAuthExpired int
+	overlayBusy        atomic.Bool // 运营商查询单飞：在途时直接回缓存，不排队
+	webFS              fs.FS
+	meta               map[string]map[string]any
+	profileState       map[string]any
+	cb                 Callbacks
+	server             *http.Server
+	port               int
+	secret             string
 
 	coreMu         sync.Mutex
 	running        bool

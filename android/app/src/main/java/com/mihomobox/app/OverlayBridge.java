@@ -4,12 +4,14 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 
 /**
  * JS bridge exposed to the WebView so the flow-monitor page can start/stop
- * the notification-only flow display. No floating window, no overlay
- * permission anymore; hasPermission/openPermission kept for compatibility.
+ * the flow display (notification + draggable floating window) and check /
+ * request the overlay ("draw over other apps") permission.
  */
 public class OverlayBridge {
     private final Context context;
@@ -20,12 +22,30 @@ public class OverlayBridge {
 
     @JavascriptInterface
     public boolean hasPermission() {
-        return true; // 已无悬浮窗，不需要上层显示权限
+        try {
+            return Settings.canDrawOverlays(context);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     @JavascriptInterface
     public void openPermission() {
-        // 已无悬浮窗，无需跳转系统设置
+        // 跳系统「上层显示」授权页并定位到本应用；个别 ROM 不认 package Uri 时回退到列表页
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + context.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            return;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Throwable ignored) {
+        }
     }
 
     @JavascriptInterface
@@ -45,6 +65,18 @@ public class OverlayBridge {
         try {
             Intent intent = new Intent(context, UnicomOverlayService.class);
             intent.setAction(UnicomOverlayService.ACTION_STOP);
+            context.startService(intent);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 保存模板/样式后让运行中的服务立即重读配置套用；未运行则无操作。 */
+    @JavascriptInterface
+    public void refresh() {
+        if (!UnicomOverlayService.isRunning()) return;
+        try {
+            Intent intent = new Intent(context, UnicomOverlayService.class);
+            intent.setAction(UnicomOverlayService.ACTION_REFRESH);
             context.startService(intent);
         } catch (Throwable ignored) {
         }
