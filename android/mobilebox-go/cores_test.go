@@ -83,6 +83,89 @@ func TestPatchConfigExternal(t *testing.T) {
 	}
 }
 
+// 导入的 mihomo 系内核：mips 栈名它不认要映射 mixed，Geo 数据走随包
+// 的 country.mmdb/geosite.dat，不能让它启动时去 GitHub 下载。
+func TestPatchConfigImportedCore(t *testing.T) {
+	raw := []byte("mixed-port: 7890\ngeodata-mode: true\ngeoip-format: metadb\nrules:\n  - GEOIP,CN,DIRECT\n  - GEOSITE,cn,DIRECT\n  - MATCH,DIRECT\n")
+	out, err := patchConfigWith(raw, 4, "tun", patchOptions{importedCore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	tun, _ := doc["tun"].(map[string]any)
+	if tun["stack"] != "mixed" {
+		t.Fatalf("imported stack = %v, want mixed", tun["stack"])
+	}
+	if doc["geodata-mode"] != false {
+		t.Fatalf("geodata-mode = %v, want false without geoip.dat", doc["geodata-mode"])
+	}
+	if doc["geoip-format"] != "mmdb" {
+		t.Fatalf("geoip-format = %v, want mmdb", doc["geoip-format"])
+	}
+	geox, _ := doc["geox-url"].(map[string]any)
+	if mmdb, _ := geox["mmdb"].(string); !strings.Contains(mmdb, "jsdelivr") {
+		t.Fatalf("geox-url.mmdb = %v, want jsdelivr mirror", geox["mmdb"])
+	}
+	// 已有 geoip.dat 时保留 geodata-mode；system/mixed 栈不映射。
+	out, err = patchConfigWith(raw, 4, "tun", patchOptions{importedCore: true, geoipDat: true, tunStack: "system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	tun, _ = doc["tun"].(map[string]any)
+	if tun["stack"] != "system" || doc["geodata-mode"] != true {
+		t.Fatalf("geoip.dat present: stack=%v geodata-mode=%v, want system/true", tun["stack"], doc["geodata-mode"])
+	}
+	// 内置 Dance RS 不受影响：mips 原样、不塞 geox-url。
+	out, err = patchConfigWith([]byte("mixed-port: 7890\n"), 4, "tun", patchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	tun, _ = doc["tun"].(map[string]any)
+	if tun["stack"] != "mips" {
+		t.Fatalf("preset stack = %v, want mips", tun["stack"])
+	}
+	if _, ok := doc["geox-url"]; ok {
+		t.Fatalf("preset config gained geox-url: %s", out)
+	}
+}
+
+func TestMaterializeGeoData(t *testing.T) {
+	dir := t.TempDir()
+	s := &appState{configDir: dir}
+	if err := s.materializeGeoData(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"country.mmdb", "geosite.dat"} {
+		st, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || st.Size() <= 64<<10 {
+			t.Fatalf("%s: size=%v err=%v", name, st, err)
+		}
+	}
+	// 已有文件不覆盖（用户/内核更新过的更新）。
+	custom := bytes.Repeat([]byte("x"), 128<<10)
+	if err := os.WriteFile(filepath.Join(dir, "country.mmdb"), custom, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.materializeGeoData(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "country.mmdb"))
+	if err != nil || !bytes.Equal(got, custom) {
+		t.Fatalf("existing country.mmdb overwritten: err=%v", err)
+	}
+}
+
 func TestMemfdFromFile(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "core")

@@ -936,6 +936,14 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	if err := s.materializeRuntimeLibs(entry.ID); err != nil {
 		s.appendLog("warn", "[app] C++ 运行库准备失败: "+err.Error())
 	}
+	if !entry.Preset {
+		// 导入的 mihomo 系内核没内置 Geo 数据，缺 country.mmdb /
+		// geosite.dat 会联网下载、下载失败直接退出。启动前把随包
+		// 的两份落到配置目录（已有不覆盖）。
+		if err := s.materializeGeoData(); err != nil {
+			s.appendLog("warn", "[app] Geo 数据准备失败: "+err.Error())
+		}
+	}
 	bin := filepath.Join(s.coresDir, entry.ID, "core")
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("内核文件不存在: %s", entry.Name)
@@ -984,7 +992,7 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 	}
 	var lastErr error
 	for _, strategy := range strategies {
-		cmd, last, cleanup, err := s.prepareExternalStart(bin, raw, runPath, tunFile, strategy, root)
+		cmd, last, cleanup, err := s.prepareExternalStart(bin, raw, runPath, tunFile, strategy, root, !entry.Preset)
 		if err != nil {
 			lastErr = err
 			continue
@@ -1065,7 +1073,7 @@ func (s *appState) startExternalCore(fd int, entry coreEntry) error {
 // prepareExternalStart builds the child command and writes its runtime config.
 // It returns the shared "last log line" box and a cleanup function for
 // temporary descriptors created here.
-func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, tunFile *os.File, strategy string, root *rootProbe) (*exec.Cmd, *lastLineBox, func(), error) {
+func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, tunFile *os.File, strategy string, root *rootProbe, importedCore bool) (*exec.Cmd, *lastLineBox, func(), error) {
 	files := []*os.File{}
 	cleanup := func() {}
 	if strategy == "memfd" {
@@ -1080,16 +1088,22 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		files = append(files, tunFile)
 	}
 	childFD := 3 + len(files) - 1
+	geoipDat := false
+	if st, err := os.Stat(filepath.Join(s.configDir, "geoip.dat")); err == nil && st.Size() > 64<<10 {
+		geoipDat = true
+	}
 	patched, err := patchConfigWith(raw, childFD, s.takeoverMode(), patchOptions{
-		controller: fmt.Sprintf("%s:%d", ctlHost, ctlPort),
-		secret:     s.secret,
-		mode:       s.savedMode(),
-		overrides:  s.cfgOverrides(),
-		host:       s.hostOverride(),
-		syncSNI:    s.hostSyncSNI(),
-		kernel:     s.kernelSettings(),
-		tunStack:   s.tunStackType(),
-		bypassUID:  os.Getuid(),
+		importedCore: importedCore,
+		geoipDat:     geoipDat,
+		controller:   fmt.Sprintf("%s:%d", ctlHost, ctlPort),
+		secret:       s.secret,
+		mode:         s.savedMode(),
+		overrides:    s.cfgOverrides(),
+		host:         s.hostOverride(),
+		syncSNI:      s.hostSyncSNI(),
+		kernel:       s.kernelSettings(),
+		tunStack:     s.tunStackType(),
+		bypassUID:    os.Getuid(),
 		ebpfCgroup: func() string {
 			if root != nil {
 				return root.cgroup

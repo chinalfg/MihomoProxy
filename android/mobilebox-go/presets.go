@@ -192,6 +192,75 @@ func (s *appState) materializeRuntimeLibs(id string) error {
 	return nil
 }
 
+// geoDataPresets are the GeoIP/GeoSite databases bundled for imported
+// mihomo-family cores. Dance RS carries its own GeoIP database and needs
+// neither file, but an imported core fatal-exits at startup when
+// country.mmdb / geosite.dat are missing and it cannot download them
+// (GitHub direct from CN usually fails). Stored as .gz.b64.NN shards like
+// the preset core so they travel through text-only repository pushes.
+var geoDataPresets = []struct{ File, Name string }{
+	{"preset/country.mmdb.gz", "country.mmdb"},
+	{"preset/geosite.dat.gz", "geosite.dat"},
+}
+
+// materializeGeoData unpacks the bundled Geo databases into the config
+// directory (the core's -d home) when they are missing or truncated.
+// Existing files are left alone: the user or the core may have updated
+// them to something newer than the bundle.
+func (s *appState) materializeGeoData() error {
+	if s.configDir == "" {
+		return errors.New("配置目录未初始化")
+	}
+	if err := os.MkdirAll(s.configDir, 0o700); err != nil {
+		return err
+	}
+	var firstErr error
+	for _, g := range geoDataPresets {
+		target := filepath.Join(s.configDir, g.Name)
+		if st, err := os.Stat(target); err == nil && st.Size() > 64<<10 {
+			continue
+		}
+		if err := unpackPresetGzip(g.File, target); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("%s: %w", g.Name, err)
+		}
+	}
+	return firstErr
+}
+
+func unpackPresetGzip(name, target string) error {
+	src, err := openPresetFile(name)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return errors.New("随包 Geo 数据损坏")
+	}
+	defer gz.Close()
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, "geo-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	n, copyErr := io.Copy(tmp, io.LimitReader(gz, 64<<20))
+	closeErr := tmp.Close()
+	if copyErr != nil || closeErr != nil || n <= 64<<10 {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("解压 Geo 数据失败: %v %v", copyErr, closeErr)
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 // presetStampPath stores the SHA-256 of the bundled gzip that produced the
 // currently unpacked core, so an app upgrade replaces the cached binary.
 func (s *appState) presetStampPath(id string) string {

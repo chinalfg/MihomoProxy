@@ -500,6 +500,11 @@ type patchOptions struct {
 	tunStack   string // TUN 接管时的栈：mips（默认）/ system / mixed
 	bypassUID  int    // eBPF 绕过 App 自身 uid（防后端流量回环），0=不下发
 	ebpfCgroup string // root 探测到的 cgroup v2 路径，用户没写时下发
+	// importedCore 表示这次跑的是用户导入的内核（mihomo 系），不是内置
+	// Dance RS：mips 是 Dance RS 专有栈名、mihomo 不认，且 mihomo 没有
+	// 内置 GeoIP/GeoSite 数据，配置要按它能离线启动的样子下发。
+	importedCore bool
+	geoipDat     bool // 配置目录已有 geoip.dat（geodata-mode 可保留）
 }
 
 // patchConfig injects the takeover fields for the given mode ("tun",
@@ -1149,6 +1154,32 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	if opts.mode != "" {
 		doc["mode"] = opts.mode
 	}
+	if opts.importedCore {
+		// 导入的 mihomo 系内核没有内置 Geo 数据：启动时若配置目录缺
+		// country.mmdb / geosite.dat，它会去 GitHub 下载，国内直连下
+		// 不动就 fatal 退出（日志停在 "Can't find MMDB, start
+		// download"）。App 已随包带了这两份数据并在启动前落到配置
+		// 目录，这里再把配置对齐到能用上它们：
+		// - 没有 geoip.dat 时关 geodata-mode，GEOIP 走 country.mmdb，
+		//   否则它还会去下 geoip.dat；
+		// - geoip-format 只认随包的 mmdb，metadb 没带；
+		// - geox-url 没写时给 jsdelivr 镜像，剩下要下载的（ASN、
+		//   自动更新）不走 GitHub 直连。
+		if !opts.geoipDat {
+			doc["geodata-mode"] = false
+		}
+		if f, _ := doc["geoip-format"].(string); strings.EqualFold(strings.TrimSpace(f), "metadb") {
+			doc["geoip-format"] = "mmdb"
+		}
+		if _, ok := doc["geox-url"]; !ok {
+			doc["geox-url"] = map[string]any{
+				"geoip":   "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+				"geosite": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+				"mmdb":    "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+				"asn":     "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
+			}
+		}
+	}
 
 	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
 	applyCustomHostProviders(doc["proxy-providers"], opts.host, opts.syncSNI)
@@ -1199,7 +1230,14 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		dns["listen"] = "127.0.0.1:1053"
 	default: // tun：系统 VPN TUN，栈由主页选（mips 默认 / system / mixed）
 		tun["enable"] = true
-		tun["stack"] = normalizeTunStackType(opts.tunStack)
+		stack := normalizeTunStackType(opts.tunStack)
+		if opts.importedCore && stack == "mips" {
+			// mips 是 Dance RS 专有栈名，mihomo 只认 system/gvisor/
+			// mixed，写 mips 它解析配置直接报错退出。导入内核时映射
+			// 成 mixed（导入的是 Dance RS 也认 mixed）。
+			stack = "mixed"
+		}
+		tun["stack"] = stack
 		tun["file-descriptor"] = fd
 		tun["auto-route"] = false
 		tun["auto-detect-interface"] = false
