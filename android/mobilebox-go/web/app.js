@@ -1594,11 +1594,11 @@
     const proxied = el('egressProxied');
     if (!direct || !proxied) return;
     if (!data) {
-      // 出口失败提示两壳统一文案，并保持到下次成功，不回退成「正在获取…」
+      // 出口手动刷新：没查过显示点网络检测获取，失败保持提示到下次成功
       direct.textContent = state.egressHidden ? '已隐藏'
-        : (state.egressFailed ? '获取失败，点网络检测重试' : '正在获取…');
+        : (state.egressFailed ? '获取失败，点网络检测重试' : '点网络检测获取');
       proxied.textContent = state.egressHidden ? '已隐藏'
-        : (state.egressFailed ? '获取失败' : '正在获取…');
+        : (state.egressFailed ? '获取失败' : '点网络检测获取');
       return;
     }
     const fill = (node, item) => {
@@ -4148,7 +4148,7 @@
     if (tab === 'home') {
       refreshOverview();
       loadProxies(7000);
-      if (!state.egress) loadEgress(false);
+      // 出口改手动刷新：进首页不自动查，点「网络检测」才查
       loadQuota(false);
       loadTunStack();
       loadLogs(false);
