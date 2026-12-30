@@ -316,13 +316,19 @@ object NativePageState {
     var connAuto: Boolean = true
     var logLevelFilter: String = "all"
     var logPaused: Boolean = false
+    // 首页出口/延迟手动刷新结果：切 tab 保留上次手动查到的值，不自动重查；
+    // 切节点/模式（egressTick 变化）或启停后作废，点刷新圈才重新查。
+    var homeEgress: JSONObject? = null
+    var homeLatency: JSONObject? = null
+    var homeProbeTickSeen: Int = -1
+    var homeProbeRunningSeen: Boolean? = null
 }
 
 /** 全局共享状态：overview 轮询结果 + 当前节点名。 */
 class AppState {
     var overview by mutableStateOf<JSONObject?>(null)
     var nodeName by mutableStateOf("—")
-    // 切节点/切模式后递增，首页出口强制刷新，不再显示旧出口
+    // 切节点/切模式后递增，首页出口/延迟旧结果作废（手动刷新，不自动查）
     var egressTick by mutableStateOf(0)
     val running: Boolean get() = overview?.optBoolean("running") == true
     val mode: String
@@ -758,6 +764,44 @@ private fun HomeSegRow(
     }
 }
 
+/** 刷新圈图标（出口/延迟手动刷新共用）：busy 时变淡且不可点。 */
+@Composable
+private fun RefreshCircleIcon(
+    busy: Boolean,
+    color: Color,
+    touchSize: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(touchSize).clip(CircleShape)
+            .clickable(enabled = !busy) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        val iconColor = if (busy) color.copy(alpha = 0.4f) else color
+        androidx.compose.foundation.Canvas(Modifier.size(iconSize)) {
+            val sw = 1.6.dp.toPx()
+            val r = size.minDimension * 0.36f
+            val cx = size.width / 2
+            val cy = size.height / 2
+            drawArc(
+                color = iconColor,
+                startAngle = -40f,
+                sweepAngle = 300f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
+                size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                style = Stroke(width = sw, cap = StrokeCap.Round),
+            )
+            // 箭头：弧线起点（右上）处两短线
+            val ax = cx + r * 0.77f
+            val ay = cy - r * 0.64f
+            drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.55f, ay - r * 0.08f), sw, StrokeCap.Round)
+            drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.05f, ay + r * 0.55f), sw, StrokeCap.Round)
+        }
+    }
+}
+
 @Composable
 private fun HomePage(
     state: AppState,
@@ -769,12 +813,12 @@ private fun HomePage(
     var tunStack by remember { mutableStateOf<String?>(null) } // 接管方式 tun/ebpf/tproxy，null=未拉到先不亮
     var tunStackType by remember { mutableStateOf<String?>(null) } // TUN 栈 mips/system/mixed，null=未拉到先不亮
     var tunStackTypeBusy by remember { mutableStateOf(false) }
-    var egress by remember { mutableStateOf<JSONObject?>(null) }
+    var egress by remember { mutableStateOf(NativePageState.homeEgress) }
+    var egressBusy by remember { mutableStateOf(false) }
     var egressFailed by remember { mutableStateOf(false) }
-    // 延迟卡：Baidu/Cloudflare/Google 三站实测（后端 /api/latency）
-    var latency by remember { mutableStateOf<JSONObject?>(null) }
+    // 延迟卡：Baidu/Cloudflare/Google 三站实测（后端 /api/latency），手动刷新
+    var latency by remember { mutableStateOf(NativePageState.homeLatency) }
     var latencyBusy by remember { mutableStateOf(false) }
-    var latencyTick by remember { mutableStateOf(0) }
     // 实时流量：运行中每秒拉累计量，差值算速率，历史留 40 个点画折线
     var downTotal by remember { mutableStateOf(0.0) }
     var upTotal by remember { mutableStateOf(0.0) }
@@ -827,43 +871,70 @@ private fun HomePage(
             tunStack = TakeoverModeStore.getMode(context) // 拉不到按本地镜像
         }
     }
-    // 出口自动刷新：进主页、启停、切节点/模式（egressTick）立即查，
-    // 之后停留在主页每 30 秒查一次，失败 10 秒后自动重试，不用点按钮。
-    // 后端 egress 有 5 分钟缓存，必须 refresh=1 才不拿旧数据。
-    LaunchedEffect(state.running, state.egressTick) {
-        if (state.running) delay(600)
-        while (true) {
-            var ok = false
+    // 出口/延迟改手动刷新（省 CPU）：进主页、停留、失败都不自动查，
+    // 只点各自的刷新圈才发请求。切节点/模式（egressTick）或启停后
+    // 旧结果作废清空，等手动刷新，不再显示旧出口/旧延迟。
+    LaunchedEffect(state.egressTick, state.running) {
+        val tickSeen = NativePageState.homeProbeTickSeen
+        val runningSeen = NativePageState.homeProbeRunningSeen
+        if (tickSeen == -1) {
+            NativePageState.homeProbeTickSeen = state.egressTick
+            NativePageState.homeProbeRunningSeen = state.running
+        } else if (tickSeen != state.egressTick || runningSeen != state.running) {
+            NativePageState.homeProbeTickSeen = state.egressTick
+            NativePageState.homeProbeRunningSeen = state.running
+            egress = null
+            latency = null
+            egressFailed = false
+            NativePageState.homeEgress = null
+            NativePageState.homeLatency = null
+        }
+    }
+
+    fun refreshEgress() {
+        if (egressBusy) return
+        egressBusy = true
+        egressFailed = false
+        AppScope.launch {
             try {
+                // 后端 egress 有 5 分钟缓存，手动刷新必须 refresh=1 才不拿旧数据
                 val data = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 20_000)
                 egress = data
+                NativePageState.homeEgress = data
                 // 两路都空算失败（停止时国外为空是正常的，国内有值即成功）
                 egressFailed = data.optJSONObject("direct") == null &&
                     data.optJSONObject("proxied") == null
-                ok = !egressFailed
             } catch (e: CancellationException) {
-                throw e
+                // 取消静默
             } catch (e: Exception) {
+                egress = null
+                NativePageState.homeEgress = null
                 egressFailed = true
+            } finally {
+                egressBusy = false
             }
-            delay(if (ok) 30_000 else 10_000)
         }
     }
-    // 延迟自动测：进主页、启停、切节点/模式、点刷新立即测，停留主页每 30 秒测一次。
-    // 后端运行中走混合端口按规则分流，没跑直连测；单站超时回 null 显示「超时」。
-    LaunchedEffect(state.running, state.egressTick, latencyTick) {
-        if (state.running) delay(800)
-        while (true) {
-            latencyBusy = true
+
+    fun refreshLatency() {
+        if (latencyBusy) return
+        latencyBusy = true
+        AppScope.launch {
             try {
-                latency = Api.request("GET", "/api/latency", timeoutMs = 9_000)
+                // 后端运行中走混合端口按规则分流，没跑直连测；
+                // 单站超时回 null 显示「超时」
+                val data = Api.request("GET", "/api/latency", timeoutMs = 9_000)
+                latency = data
+                NativePageState.homeLatency = data
             } catch (e: CancellationException) {
-                throw e
+                // 取消静默
             } catch (e: Exception) {
-                // 保留上次结果，30 秒后自动再测
+                // 整请求失败：三格显示「超时」，不留旧值装作刚测的
+                latency = JSONObject()
+                NativePageState.homeLatency = latency
+            } finally {
+                latencyBusy = false
             }
-            latencyBusy = false
-            delay(30_000)
         }
     }
 
@@ -997,7 +1068,7 @@ private fun HomePage(
     val dark = LiveTheme.palette.dark
     val greenMain = Color(0xFF12805C)
 
-    // 首页排版（无地球）：标题+内核运行状态/内核名 / 状态卡（电源·内存·CPU·出口自动刷新）/
+    // 首页排版（无地球）：标题+内核运行状态/内核名 / 状态卡（电源·内存·CPU·出口手动刷新）/
     // 规则模式+接管方式+TUN 栈三合一卡（三行同高）/ 实时流量+延迟合框 / 快捷入口。
     // 一屏固定不滚动。固定间距（SpaceBetween 在内容超高时会算出负间距、
     // 卡片互相叠压），剩余高度全进实时流量卡的折线区，满屏不留白也不叠。
@@ -1064,7 +1135,7 @@ private fun HomePage(
             }
         }
         // 状态卡（替代原地球留白）：电源 + 当前配置/当前节点/
-        // 运行时长/内存/CPU + 国内·国外出口（自动刷新）。
+        // 运行时长/内存/CPU + 国内·国外出口（手动刷新）。
         val mem = state.overview?.optLong("mem_mib", 0) ?: 0
         val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
         val uptimeSec = state.overview?.optInt("uptime", 0) ?: 0
@@ -1077,7 +1148,13 @@ private fun HomePage(
         val activeProfile = state.overview?.optString("active", "")?.ifBlank { "—" } ?: "—"
         fun egressLabel(info: JSONObject?): String {
             val label = info?.optString("label", "") ?: ""
-            return label.ifBlank { if (egressFailed) "获取失败，自动重试中" else "正在获取…" }
+            return label.ifBlank {
+                when {
+                    egressBusy -> "正在获取…"
+                    egressFailed -> "获取失败，点刷新重试"
+                    else -> "点刷新获取"
+                }
+            }
         }
 
         Column(
@@ -1185,7 +1262,7 @@ private fun HomePage(
                     .background(BorderColor)
             )
 
-            // 国内 / 国外出口：自动刷新，无网络检测胶囊，两行占满卡宽
+            // 国内 / 国外出口：手动刷新，右侧刷新圈（无网络检测胶囊），两行占满卡宽
             Row(
                 Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1211,6 +1288,15 @@ private fun HomePage(
                         )
                     }
                 }
+                Spacer(Modifier.width(6.dp))
+                // 网络检测刷新圈：点一下才查国内/国外出口
+                RefreshCircleIcon(
+                    busy = egressBusy,
+                    color = TextSub,
+                    touchSize = 32.dp,
+                    iconSize = 19.dp,
+                    onClick = { refreshEgress() },
+                )
             }
         }
 
@@ -1360,7 +1446,7 @@ private fun HomePage(
                     .background(BorderColor)
             )
             // 延迟行（合框下半）：标签+刷新图标 / Baidu·Cloudflare·Google 三格，
-            // 30 秒自动测不变。
+            // 手动刷新，点刷新圈才测。
             Row(
                 Modifier.fillMaxWidth().height(segRowHeight),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1371,34 +1457,14 @@ private fun HomePage(
                         color = TextMain, maxLines = 1,
                     )
                     Row(Modifier.padding(top = 2.dp)) {
-                        // 刷新图标：立即重测三站
-                        Box(
-                            Modifier.size(24.dp).clip(CircleShape)
-                                .clickable(enabled = !latencyBusy) { latencyTick++ },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val iconColor = if (latencyBusy) TextSub.copy(alpha = 0.4f) else TextSub
-                            androidx.compose.foundation.Canvas(Modifier.size(17.dp)) {
-                                val sw = 1.6.dp.toPx()
-                                val r = size.minDimension * 0.36f
-                                val cx = size.width / 2
-                                val cy = size.height / 2
-                                drawArc(
-                                    color = iconColor,
-                                    startAngle = -40f,
-                                    sweepAngle = 300f,
-                                    useCenter = false,
-                                    topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
-                                    size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                                    style = Stroke(width = sw, cap = StrokeCap.Round),
-                                )
-                                // 箭头：弧线起点（右上）处两短线
-                                val ax = cx + r * 0.77f
-                                val ay = cy - r * 0.64f
-                                drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.55f, ay - r * 0.08f), sw, StrokeCap.Round)
-                                drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.05f, ay + r * 0.55f), sw, StrokeCap.Round)
-                            }
-                        }
+                        // 刷新圈：点一下才重测三站
+                        RefreshCircleIcon(
+                            busy = latencyBusy,
+                            color = TextSub,
+                            touchSize = 24.dp,
+                            iconSize = 17.dp,
+                            onClick = { refreshLatency() },
+                        )
                     }
                 }
                 Spacer(Modifier.width(10.dp))
