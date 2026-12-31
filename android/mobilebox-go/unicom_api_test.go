@@ -1,9 +1,13 @@
 package mobilebox
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -221,33 +225,113 @@ func TestHandleUnicomFlow(t *testing.T) {
 	}
 }
 
-func TestUnicomOnlineLogin(t *testing.T) {
-	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/getAppid":
-			_, _ = w.Write([]byte(`{"code":200,"data":"app-online-1"}`))
-		case "/login":
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["platform"] != "unicom" || body["mobile"] != "13800138000" || body["appId"] != "app-online-1" {
-				_, _ = w.Write([]byte(`{"code":500,"msg":"参数错误"}`))
-				return
-			}
-			if body["code"] != "123456" {
-				_, _ = w.Write([]byte(`{"code":500,"msg":"尊敬的客户您好，请使用短信验证码登录进行身份验证!"}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"code":200,"msg":"登录成功","cookie":"JSESSIONID=online1","token":"tk"}`))
-		default:
-			http.NotFound(w, r)
+func TestGenerateUnicomAppID(t *testing.T) {
+	re := regexp.MustCompile(`^[0-9]f[0-9]af[0-9][0-9]ad[0-9]912d306b5053abf90c7ebbb695887bc870ae0706d573c348539c26c5c0a878641fcc0d3e90acb9be1e6ef858a59af546f3c826988332376b7d18c8ea2398ee3a9c3db947e2471d32a49612$`)
+	id := generateUnicomAppID()
+	if !re.MatchString(id) {
+		t.Fatalf("appid format: %q", id)
+	}
+	// 生成一次后持久化复用，不每次换
+	s := &appState{configDir: t.TempDir()}
+	first := s.ensureUnicomAppID()
+	if first == "" || s.ensureUnicomAppID() != first {
+		t.Fatalf("appid not stable: %q", first)
+	}
+	if st := s.loadUnicom(); st.AppID != first {
+		t.Fatalf("appid not persisted: %q", st.AppID)
+	}
+}
+
+func TestUnicomLocalLogin(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := unicomLoginPublicKey
+	unicomLoginPublicKey = &key.PublicKey
+	t.Cleanup(func() { unicomLoginPublicKey = oldKey })
+
+	decrypt := func(t *testing.T, b64 string) string {
+		t.Helper()
+		cipher, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			t.Fatalf("cipher not base64: %v", err)
 		}
-	}))
-	defer apiSrv.Close()
+		plain, err := rsa.DecryptPKCS1v15(rand.Reader, key, cipher)
+		if err != nil {
+			t.Fatalf("decrypt: %v", err)
+		}
+		return string(plain)
+	}
+	checkSuffix := func(t *testing.T, plain, value string) string {
+		t.Helper()
+		if !strings.HasPrefix(plain, value) || len(plain) != len(value)+6 {
+			t.Fatalf("plain = %q, want %q + 6 digits", plain, value)
+		}
+		suffix := plain[len(value):]
+		for _, c := range suffix {
+			if c < '0' || c > '9' {
+				t.Fatalf("suffix not digits: %q", suffix)
+			}
+		}
+		return suffix
+	}
 
 	var acceptCookie atomic.Value
-	acceptCookie.Store("JSESSIONID=online1")
-	flowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	acceptCookie.Store("ecs_token=ecs1")
+	var onLineLogins int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
 		switch r.URL.Path {
+		case "/login.htm":
+			if r.Form.Get("version") != "android@11.0802" || r.Form.Get("deviceModel") != "Android" ||
+				r.Form.Get("netWay") != "Wifi" || r.Form.Get("isR4") != "0" || r.Form.Get("appId") == "" {
+				t.Errorf("password login form: %v", r.Form)
+			}
+			if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$`).MatchString(r.Form.Get("reqtime")) {
+				t.Errorf("reqtime = %q", r.Form.Get("reqtime"))
+			}
+			mobile := decrypt(t, r.Form.Get("mobile"))
+			password := decrypt(t, r.Form.Get("password"))
+			suffix := checkSuffix(t, mobile, "13800138000")
+			pwValue := "654321"
+			if strings.HasPrefix(password, "000000") {
+				pwValue = "000000"
+			}
+			if checkSuffix(t, password, pwValue) != suffix {
+				t.Errorf("mobile/password suffix mismatch")
+			}
+			if strings.HasPrefix(password, "000000") {
+				_, _ = w.Write([]byte(`{"code":"ECS99999","desc":"账号存在风险，请先验证"}`))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "ecs_token", Value: "ecs1", Path: "/"})
+			_, _ = w.Write([]byte(`{"code":"0","token_online":"tok-local-1"}`))
+		case "/sendRadomNum.htm":
+			if r.Form.Get("send_flag") != "" || r.Form.Get("loginCodeLen") != "6" || r.Form.Get("appId") == "" {
+				t.Errorf("sms send form: %v", r.Form)
+			}
+			checkSuffix(t, decrypt(t, r.Form.Get("mobile")), "13800138000")
+			_, _ = w.Write([]byte(`{"rsp_code":"0000","rsp_desc":"验证码发送成功"}`))
+		case "/radomLogin.htm":
+			if r.Form.Get("loginStyle") != "0" || r.Form.Get("provinceChanel") != "general" {
+				t.Errorf("sms login form: %v", r.Form)
+			}
+			checkSuffix(t, decrypt(t, r.Form.Get("mobile")), "13800138000")
+			checkSuffix(t, decrypt(t, r.Form.Get("password")), "123456")
+			acceptCookie.Store("ecs_token=ecs2")
+			http.SetCookie(w, &http.Cookie{Name: "ecs_token", Value: "ecs2", Path: "/"})
+			_, _ = w.Write([]byte(`{"code":"0000","token_online":"tok-local-2"}`))
+		case "/onLine.htm":
+			atomic.AddInt32(&onLineLogins, 1)
+			if r.Form.Get("token_online") != "tok-local-2" || r.Form.Get("appId") == "" {
+				t.Errorf("onLine form: %v", r.Form)
+			}
+			acceptCookie.Store("ecs_token=ecs3")
+			http.SetCookie(w, &http.Cookie{Name: "ecs_token", Value: "ecs3", Path: "/"})
+			_, _ = w.Write([]byte(`{"code":"0000"}`))
 		case "/query":
 			if r.Header.Get("Cookie") != acceptCookie.Load().(string) {
 				_, _ = w.Write([]byte("1"))
@@ -260,81 +344,82 @@ func TestUnicomOnlineLogin(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer flowSrv.Close()
+	defer srv.Close()
 
-	oldAPI, oldLogin, oldQuery, oldBal := unicomOnlineAPI, unicomLoginURL, unicomQueryURL, unicomBalanceURL
-	unicomOnlineAPI = apiSrv.URL
-	unicomLoginURL, unicomQueryURL, unicomBalanceURL = apiSrv.URL+"/never", flowSrv.URL+"/query", flowSrv.URL+"/balance"
+	oldPw, oldSMS, oldSend := unicomPasswordLoginURL, unicomSMSLoginURL, unicomSMSSendURL
+	oldLogin, oldQuery, oldBal := unicomLoginURL, unicomQueryURL, unicomBalanceURL
+	unicomPasswordLoginURL = srv.URL + "/login.htm"
+	unicomSMSLoginURL = srv.URL + "/radomLogin.htm"
+	unicomSMSSendURL = srv.URL + "/sendRadomNum.htm"
+	unicomLoginURL, unicomQueryURL, unicomBalanceURL = srv.URL+"/onLine.htm", srv.URL+"/query", srv.URL+"/balance"
 	t.Cleanup(func() {
-		unicomOnlineAPI, unicomLoginURL, unicomQueryURL, unicomBalanceURL = oldAPI, oldLogin, oldQuery, oldBal
+		unicomPasswordLoginURL, unicomSMSLoginURL, unicomSMSSendURL = oldPw, oldSMS, oldSend
+		unicomLoginURL, unicomQueryURL, unicomBalanceURL = oldLogin, oldQuery, oldBal
 	})
 
 	s := &appState{configDir: t.TempDir()}
 
+	// 风控码：官方 desc 原样透传，错误里不带密码
 	rec := httptest.NewRecorder()
-	s.handleUnicomOnlineAppID(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/appid", nil))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "app-online-1") {
-		t.Fatalf("getAppid: %d %s", rec.Code, rec.Body.String())
+	s.handleUnicomPasswordLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/password",
+		strings.NewReader(`{"mobile":"13800138000","password":"000000"}`)))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "账号存在风险，请先验证") ||
+		!strings.Contains(rec.Body.String(), "ECS99999") || !strings.Contains(rec.Body.String(), "解风控") {
+		t.Fatalf("risk control: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "000000") && !strings.Contains(rec.Body.String(), "ECS99999") {
+		t.Fatalf("password leaked: %s", rec.Body.String())
 	}
 
-	// wrong code: service message is surfaced to the user
+	// 服务密码登录成功：保存 token_online（旧版 bug 是不保存）+ cookie，并已查一次
 	rec = httptest.NewRecorder()
-	s.handleUnicomOnlineLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/login",
-		strings.NewReader(`{"mobile":"13800138000","code":"000000","appid":"app-online-1"}`)))
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "短信验证码") {
-		t.Fatalf("bad code: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// empty fields are rejected locally
-	rec = httptest.NewRecorder()
-	s.handleUnicomOnlineLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/login",
-		strings.NewReader(`{"mobile":"13800138000","code":"","appid":"x"}`)))
-	if rec.Code != 400 {
-		t.Fatalf("missing code: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// good code stores the cookie and exposes a configured state
-	rec = httptest.NewRecorder()
-	s.handleUnicomOnlineLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/online/login",
-		strings.NewReader(`{"mobile":"13800138000","code":"123456","appid":"app-online-1"}`)))
+	s.handleUnicomPasswordLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/password",
+		strings.NewReader(`{"mobile":"13800138000","password":"654321"}`)))
 	if rec.Code != 200 {
-		t.Fatalf("online login: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("password login: %d %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "online1") {
-		t.Fatalf("cookie must not leak to the client: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "tok-local-1") || strings.Contains(rec.Body.String(), "ecs1") ||
+		strings.Contains(rec.Body.String(), "654321") {
+		t.Fatalf("secret leaked to client: %s", rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"has_cookie":true`) || !strings.Contains(rec.Body.String(), `"configured":true`) {
+	if !strings.Contains(rec.Body.String(), `"has_cookie":true`) ||
+		!strings.Contains(rec.Body.String(), `"has_token":true`) ||
+		!strings.Contains(rec.Body.String(), `"has_appid":true`) ||
+		!strings.Contains(rec.Body.String(), `"general_used":1224.5`) {
 		t.Fatalf("payload after login: %s", rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), `"mobile"`) {
-		t.Fatalf("unexpected field in payload: %s", rec.Body.String())
+	st := s.loadUnicom()
+	if st.Token != "tok-local-1" || st.Cookie != "ecs_token=ecs1" || st.Phone != "13800138000" || st.AppID == "" {
+		t.Fatalf("stored state: %+v", st)
+	}
+	appID := st.AppID
+
+	// 短信发码 + 短信登录，AppID 复用同一个
+	rec = httptest.NewRecorder()
+	s.handleUnicomSMSSend(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/sms/send",
+		strings.NewReader(`{"mobile":"13800138000"}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "验证码发送成功") {
+		t.Fatalf("sms send: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.handleUnicomSMSLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/sms",
+		strings.NewReader(`{"mobile":"13800138000","code":"123456"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("sms login: %d %s", rec.Code, rec.Body.String())
+	}
+	st = s.loadUnicom()
+	if st.Token != "tok-local-2" || st.Cookie != "ecs_token=ecs2" || st.AppID != appID {
+		t.Fatalf("stored after sms login: %+v", st)
 	}
 
-	// cookie-only query works without appId/token
+	// Cookie 失效后用保存的 token_online 走 onLine.htm 自动刷新
+	acceptCookie.Store("ecs_token=gone")
 	rec = httptest.NewRecorder()
 	s.handleUnicomQuery(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/query", nil))
 	if rec.Code != 200 {
-		t.Fatalf("query with online cookie: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("query after cookie expiry: %d %s", rec.Code, rec.Body.String())
 	}
-	var payload struct {
-		Current unicomUsage `json:"current"`
-		Phone   string      `json:"phone"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.Current.GeneralUsed != 1224.5 {
-		t.Fatalf("usage = %+v", payload.Current)
-	}
-	if payload.Phone != "138****8000" {
-		t.Fatalf("phone not remembered: %q", payload.Phone)
-	}
-
-	// once the cookie dies and no appId/token pair exists, tell the user to re-login
-	acceptCookie.Store("JSESSIONID=gone")
-	rec = httptest.NewRecorder()
-	s.handleUnicomQuery(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/query", nil))
-	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "重新在线获取") {
-		t.Fatalf("expired cookie: %d %s", rec.Code, rec.Body.String())
+	if atomic.LoadInt32(&onLineLogins) != 1 {
+		t.Fatalf("expected one onLine refresh, got %d", onLineLogins)
 	}
 }

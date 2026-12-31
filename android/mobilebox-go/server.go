@@ -141,10 +141,12 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleUnicomQuery(w, r)
 	case path == "/api/unicom/reset" && method == http.MethodPost:
 		s.handleUnicomReset(w, r)
-	case path == "/api/unicom/online/appid" && method == http.MethodPost:
-		s.handleUnicomOnlineAppID(w, r)
-	case path == "/api/unicom/online/login" && method == http.MethodPost:
-		s.handleUnicomOnlineLogin(w, r)
+	case path == "/api/unicom/login/password" && method == http.MethodPost:
+		s.handleUnicomPasswordLogin(w, r)
+	case path == "/api/unicom/login/sms/send" && method == http.MethodPost:
+		s.handleUnicomSMSSend(w, r)
+	case path == "/api/unicom/login/sms" && method == http.MethodPost:
+		s.handleUnicomSMSLogin(w, r)
 	case path == "/api/unicom/overlay" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleOverlay(w, r)
 	case path == "/api/unicom/overlay/toggle" && method == http.MethodPost:

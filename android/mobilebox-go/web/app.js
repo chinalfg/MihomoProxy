@@ -3737,19 +3737,20 @@
       '<div class="card-note">「本次查询的流量」为与上一次查询的差值，「首次查询流量」为与首次查询（或点「重置」后）的差值；运营商接口有几分钟延迟，手动查询即可。</div>' +
       '</section>';
 
-    html += '<section class="card"><div class="card-head" id="ucOnlineToggle" style="cursor:pointer"><h2 class="card-title">在线获取 Cookie</h2>' +
-      '<span class="pill ' + (d.has_cookie ? 'green' : '') + '">' + (d.has_cookie ? '已登录' : '未登录') + '</span><span class="acc-caret">' + (state.ucOnlineOpen ? '▾' : '▸') + '</span></div>' +
-      (state.ucOnlineOpen ? '' : '<div style="display:none">') +
-      '<div class="card-note">填写联通手机号与短信验证码，由 <b>get-cookie.mxzu.net</b> 代为完成联通登录并返回 Cookie（仅在本机使用，手机号与验证码会发送给该第三方服务）。验证码在「中国联通」App 的登录页获取；AppID 点「生成」自动取。</div>' +
+    html += '<section class="card"><div class="card-head" id="ucLoginToggle" style="cursor:pointer"><h2 class="card-title">本地登录</h2>' +
+      '<span class="pill ' + (d.has_cookie ? 'green' : '') + '">' + (d.has_cookie ? '已登录' : '未登录') + '</span><span class="acc-caret">' + (state.ucLoginOpen ? '▾' : '▸') + '</span></div>' +
+      (state.ucLoginOpen ? '' : '<div style="display:none">') +
+      '<div class="card-note">手机号 + 服务密码（或短信验证码）直连联通官方接口登录，凭据只保存在本机，不经任何第三方服务器。AppID 由本机自动生成并固定复用，无需填写；登录成功会自动保存 token_online，Cookie 过期后自动刷新。' + (d.has_appid ? '当前 AppID 已配置（' + esc(d.appid) + '）。' : '') + '</div>' +
       '<div class="field"><label class="field-label">手机号</label>' +
-      '<input class="input" id="ucOnlineMobile" inputmode="numeric" maxlength="11" placeholder="11 位联通手机号" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label">验证码</label>' +
-      '<input class="input" id="ucOnlineCode" inputmode="numeric" maxlength="8" placeholder="联通 App 获取的短信验证码" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label">AppID</label>' +
-      '<div class="uc-appid-row"><input class="input" id="ucOnlineAppId" placeholder="点右侧生成" autocomplete="off">' +
-      '<button class="btn sm" id="ucGenAppId">生成</button></div></div>' +
-      '<div class="row gap-10"><button class="btn primary" id="ucOnlineLogin">登录并查询</button></div>' +
-      '</section>' + (state.ucOnlineOpen ? '' : '</div>');
+      '<input class="input" id="ucLoginMobile" inputmode="numeric" maxlength="11" placeholder="11 位联通手机号" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label">服务密码</label>' +
+      '<input class="input" id="ucLoginPassword" type="password" placeholder="联通服务密码（不保存）" autocomplete="off"></div>' +
+      '<div class="row gap-10"><button class="btn primary" id="ucPwdLogin">服务密码登录并查询</button></div>' +
+      '<div class="field"><label class="field-label">短信验证码</label>' +
+      '<div class="uc-appid-row"><input class="input" id="ucLoginCode" inputmode="numeric" maxlength="8" placeholder="6 位验证码" autocomplete="off">' +
+      '<button class="btn sm" id="ucSmsSend">发送验证码</button></div></div>' +
+      '<div class="row gap-10"><button class="btn" id="ucSmsLogin">短信验证码登录并查询</button></div>' +
+      '</section>' + (state.ucLoginOpen ? '' : '</div>');
 
 
     html += '<section class="card"><div class="card-head" id="ucCredToggle" style="cursor:pointer"><h2 class="card-title">查询凭据</h2>' +
@@ -3768,47 +3769,71 @@
       '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer;display:grid;place-items:center"><span style="display:block;width:26px;height:26px">' + svg('gear') + '</span></button></div>';
     box.innerHTML = html;
 
-    const ot = el('ucOnlineToggle'); if (ot) ot.addEventListener('click', () => { state.ucOnlineOpen = !state.ucOnlineOpen; render(); });
+    const ot = el('ucLoginToggle'); if (ot) ot.addEventListener('click', () => { state.ucLoginOpen = !state.ucLoginOpen; render(); });
     const ct = el('ucCredToggle'); if (ct) ct.addEventListener('click', () => { state.ucCredOpen = !state.ucCredOpen; render(); });
     const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('流量通知', overlayCardHtml()); bindOverlayControls(); });
     bindCarrierToggle();
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
-    const genBtn = el('ucGenAppId');
-    if (genBtn) genBtn.addEventListener('click', async () => {
-      genBtn.disabled = true;
-      genBtn.textContent = '获取中…';
+    const pwdBtn = el('ucPwdLogin');
+    if (pwdBtn) pwdBtn.addEventListener('click', async () => {
+      const mobile = ((el('ucLoginMobile') || {}).value || '').trim();
+      const password = ((el('ucLoginPassword') || {}).value || '').trim();
+      if (mobile.length !== 11 || !password) { toast('请填写 11 位手机号和服务密码'); return; }
+      pwdBtn.disabled = true;
+      pwdBtn.textContent = '登录中…';
       try {
-        const res = await api('/api/unicom/online/appid', { method: 'POST' });
-        const inp = el('ucOnlineAppId');
-        if (inp) inp.value = (res && res.appid) || '';
-        toast('已生成 AppID');
+        state.unicom = await api('/api/unicom/login/password', {
+          method: 'POST',
+          body: JSON.stringify({ mobile: mobile, password: password }),
+        });
+        const inp = el('ucLoginPassword'); if (inp) inp.value = '';
+        toast('登录成功');
+        render();
+      } catch (e) {
+        toast(e.message);
+        pwdBtn.disabled = false;
+        pwdBtn.textContent = '服务密码登录并查询';
+      }
+    });
+    const smsSendBtn = el('ucSmsSend');
+    if (smsSendBtn) smsSendBtn.addEventListener('click', async () => {
+      const mobile = ((el('ucLoginMobile') || {}).value || '').trim();
+      if (mobile.length !== 11) { toast('请先填写 11 位手机号'); return; }
+      smsSendBtn.disabled = true;
+      smsSendBtn.textContent = '发送中…';
+      try {
+        const res = await api('/api/unicom/login/sms/send', {
+          method: 'POST',
+          body: JSON.stringify({ mobile: mobile }),
+        });
+        toast((res && res.message) || '验证码已发送');
       } catch (e) {
         toast(e.message);
       } finally {
-        genBtn.disabled = false;
-        genBtn.textContent = '生成';
+        smsSendBtn.disabled = false;
+        smsSendBtn.textContent = '发送验证码';
       }
     });
-    const onlineBtn = el('ucOnlineLogin');
-    if (onlineBtn) onlineBtn.addEventListener('click', async () => {
-      const mobile = ((el('ucOnlineMobile') || {}).value || '').trim();
-      const code = ((el('ucOnlineCode') || {}).value || '').trim();
-      const appid = ((el('ucOnlineAppId') || {}).value || '').trim();
-      if (!mobile || !code || !appid) { toast('请填写手机号、验证码，并先生成 AppID'); return; }
-      onlineBtn.disabled = true;
-      onlineBtn.textContent = '登录中…';
+    const smsBtn = el('ucSmsLogin');
+    if (smsBtn) smsBtn.addEventListener('click', async () => {
+      const mobile = ((el('ucLoginMobile') || {}).value || '').trim();
+      const code = ((el('ucLoginCode') || {}).value || '').trim();
+      if (mobile.length !== 11 || !code) { toast('请填写 11 位手机号和短信验证码'); return; }
+      smsBtn.disabled = true;
+      smsBtn.textContent = '登录中…';
       try {
-        state.unicom = await api('/api/unicom/online/login', {
+        state.unicom = await api('/api/unicom/login/sms', {
           method: 'POST',
-          body: JSON.stringify({ mobile: mobile, code: code, appid: appid }),
+          body: JSON.stringify({ mobile: mobile, code: code }),
         });
-        toast('登录成功，正在查询');
-        await runUnicomQuery(onlineBtn);
+        const inp = el('ucLoginCode'); if (inp) inp.value = '';
+        toast('登录成功');
+        render();
       } catch (e) {
         toast(e.message);
-        onlineBtn.disabled = false;
-        onlineBtn.textContent = '登录并查询';
+        smsBtn.disabled = false;
+        smsBtn.textContent = '短信验证码登录并查询';
       }
     });
     const resetBtn = el('ucReset');

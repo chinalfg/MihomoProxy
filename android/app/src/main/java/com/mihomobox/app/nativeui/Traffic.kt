@@ -114,16 +114,16 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     // 全局忙碌键：任一请求进行中禁用全部操作按钮，防重复点 / 并发冲突。
     var busy by remember { mutableStateOf<String?>(null) }
 
-    var ucOnlineOpen by remember { mutableStateOf(false) }
+    var ucLoginOpen by remember { mutableStateOf(false) }
     var ucCredOpen by remember { mutableStateOf(false) }
     var tcCredOpen by remember { mutableStateOf(false) }
     var overlayOpen by remember { mutableStateOf(false) }
     var showUcReset by remember { mutableStateOf(false) }
 
-    // 联通在线获取 Cookie 表单
-    var ucOnlineMobile by remember { mutableStateOf("") }
-    var ucOnlineCode by remember { mutableStateOf("") }
-    var ucOnlineAppId by remember { mutableStateOf("") }
+    // 联通本地登录表单（直连官方接口，AppID 本机自动生成复用）
+    var ucLoginMobile by remember { mutableStateOf("") }
+    var ucLoginPassword by remember { mutableStateOf("") }
+    var ucLoginCode by remember { mutableStateOf("") }
     // 联通查询凭据表单（留空不修改，照旧版）
     var ucAppId by remember { mutableStateOf("") }
     var ucToken by remember { mutableStateOf("") }
@@ -429,96 +429,135 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                     onReset = { if (busy == null) showUcReset = true },
                 )
 
-                // 在线获取 Cookie（照旧版流程：生成 AppID → 手机号+验证码登录 → 查询）
+                // 本地登录（直连联通官方接口，不经第三方；AppID 本机自动生成）
                 WhiteCard {
                     CollapseHeader(
-                        title = "在线获取 Cookie",
+                        title = "本地登录",
                         pillText = if (d.optBoolean("has_cookie")) "已登录" else "未登录",
                         pillGreen = d.optBoolean("has_cookie"),
-                        open = ucOnlineOpen,
-                        onToggle = { ucOnlineOpen = !ucOnlineOpen },
+                        open = ucLoginOpen,
+                        onToggle = { ucLoginOpen = !ucLoginOpen },
                     )
-                    if (ucOnlineOpen) {
+                    if (ucLoginOpen) {
                         Spacer(Modifier.height(12.dp))
                         Note(
-                            "填写联通手机号与短信验证码，由 get-cookie.mxzu.net 代为完成联通登录" +
-                                "并返回 Cookie（仅在本机使用，手机号与验证码会发送给该第三方服务）。" +
-                                "验证码在「中国联通」App 的登录页获取；AppID 点「生成」自动取。"
+                            "手机号 + 服务密码（或短信验证码）直连联通官方接口登录，" +
+                                "凭据只保存在本机，不经任何第三方服务器。AppID 由本机" +
+                                "自动生成并固定复用，无需填写；登录成功会自动保存 " +
+                                "token_online，Cookie 过期后自动刷新。" +
+                                if (d.optBoolean("has_appid")) {
+                                    "当前 AppID 已配置（" + d.optString("appid", "") + "）。"
+                                } else {
+                                    ""
+                                }
                         )
                         Spacer(Modifier.height(12.dp))
                         TrafficField(
                             label = "手机号",
-                            value = ucOnlineMobile,
-                            onValueChange = { ucOnlineMobile = it },
+                            value = ucLoginMobile,
+                            onValueChange = { ucLoginMobile = it },
                             placeholder = "11 位联通手机号",
                             numeric = true,
                             maxLength = 11,
                         )
                         Spacer(Modifier.height(12.dp))
                         TrafficField(
-                            label = "验证码",
-                            value = ucOnlineCode,
-                            onValueChange = { ucOnlineCode = it },
-                            placeholder = "联通 App 获取的短信验证码",
-                            numeric = true,
-                            maxLength = 8,
+                            label = "服务密码",
+                            value = ucLoginPassword,
+                            onValueChange = { ucLoginPassword = it },
+                            placeholder = "联通服务密码（不保存）",
+                            password = true,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
+                        PrimaryAction(
+                            text = if (busy == "ucPwdLogin") "登录中…" else "服务密码登录并查询",
+                            enabled = busy == null,
+                            onClick = {
+                                val mobile = ucLoginMobile.trim()
+                                val password = ucLoginPassword.trim()
+                                if (mobile.length != 11 || password.isEmpty()) {
+                                    toast("请填写 11 位手机号和服务密码")
+                                } else {
+                                    launchBusy("ucPwdLogin") {
+                                        try {
+                                            unicom = Api.request(
+                                                "POST", "/api/unicom/login/password",
+                                                JSONObject()
+                                                    .put("mobile", mobile)
+                                                    .put("password", password),
+                                                60_000,
+                                            )
+                                            ucLoginPassword = ""
+                                            toast("登录成功")
+                                        } catch (e: Exception) {
+                                            toast(friendlyError(e), long = true)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(16.dp))
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             TrafficField(
-                                label = "AppID",
-                                value = ucOnlineAppId,
-                                onValueChange = { ucOnlineAppId = it },
-                                placeholder = "点右侧生成",
+                                label = "短信验证码",
+                                value = ucLoginCode,
+                                onValueChange = { ucLoginCode = it },
+                                placeholder = "6 位验证码",
+                                numeric = true,
+                                maxLength = 8,
                                 modifier = Modifier.weight(1f),
                             )
                             GhostAction(
-                                text = if (busy == "ucGen") "获取中…" else "生成",
+                                text = if (busy == "ucSmsSend") "发送中…" else "发送验证码",
                                 enabled = busy == null,
                                 onClick = {
-                                    launchBusy("ucGen") {
-                                        try {
-                                            val res = Api.request(
-                                                "POST", "/api/unicom/online/appid",
-                                                JSONObject(), 60_000,
-                                            )
-                                            ucOnlineAppId = res.optString("appid", "")
-                                            toast("已生成 AppID")
-                                        } catch (e: Exception) {
-                                            toast(friendlyError(e), long = true)
+                                    val mobile = ucLoginMobile.trim()
+                                    if (mobile.length != 11) {
+                                        toast("请先填写 11 位手机号")
+                                    } else {
+                                        launchBusy("ucSmsSend") {
+                                            try {
+                                                val res = Api.request(
+                                                    "POST", "/api/unicom/login/sms/send",
+                                                    JSONObject().put("mobile", mobile),
+                                                    60_000,
+                                                )
+                                                toast(
+                                                    res.optString("message", "验证码已发送"),
+                                                    long = true,
+                                                )
+                                            } catch (e: Exception) {
+                                                toast(friendlyError(e), long = true)
+                                            }
                                         }
                                     }
                                 },
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        PrimaryAction(
-                            text = if (busy == "ucOnline") "登录中…" else "登录并查询",
+                        GhostAction(
+                            text = if (busy == "ucSmsLogin") "登录中…" else "短信验证码登录并查询",
                             enabled = busy == null,
                             onClick = {
-                                val mobile = ucOnlineMobile.trim()
-                                val code = ucOnlineCode.trim()
-                                val appid = ucOnlineAppId.trim()
-                                if (mobile.isEmpty() || code.isEmpty() || appid.isEmpty()) {
-                                    toast("请填写手机号、验证码，并先生成 AppID")
+                                val mobile = ucLoginMobile.trim()
+                                val code = ucLoginCode.trim()
+                                if (mobile.length != 11 || code.isEmpty()) {
+                                    toast("请填写 11 位手机号和短信验证码")
                                 } else {
-                                    launchBusy("ucOnline") {
+                                    launchBusy("ucSmsLogin") {
                                         try {
                                             unicom = Api.request(
-                                                "POST", "/api/unicom/online/login",
+                                                "POST", "/api/unicom/login/sms",
                                                 JSONObject()
                                                     .put("mobile", mobile)
-                                                    .put("code", code)
-                                                    .put("appid", appid),
+                                                    .put("code", code),
                                                 60_000,
                                             )
-                                            ucOnlineCode = ""
-                                            toast("登录成功，正在查询")
-                                            busy = "ucQuery"
-                                            doUnicomQuery()
+                                            ucLoginCode = ""
+                                            toast("登录成功")
                                         } catch (e: Exception) {
                                             toast(friendlyError(e), long = true)
                                         }
