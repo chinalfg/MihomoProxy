@@ -761,7 +761,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         if (params == null) params = parseParams(state.overview)
     }
     var delayTimeout by remember { mutableStateOf(5000) }
-    // 延迟测试地址（Web 壳 delay-probe.js 同款）：空=自动（国内百度/国外 gstatic）
+    // 延迟测试地址（Web 壳 delay-probe.js 同款）：空=内置 http://1.1.1.1/generate_204
     var delayProbeUrl by remember { mutableStateOf("") }
     var showDelayUrlDialog by remember { mutableStateOf(false) }
     var portDialog by remember { mutableStateOf<Pair<String, String>?>(null) } // key to 标题
@@ -1036,9 +1036,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         }
                         ValueRow(
                             p, "延迟测试地址",
-                            delayProbeUrl.ifBlank { "自动" },
+                            delayProbeUrl.ifBlank { "内置" },
                             busy == null,
-                            desc = if (delayProbeUrl.isBlank()) "国内百度 / 国外 gstatic" else null,
+                            desc = if (delayProbeUrl.isBlank()) "1.1.1.1 · 不分国内外" else null,
                         ) {
                             showDelayUrlDialog = true
                         }
@@ -1253,7 +1253,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         InputDialog(
             p,
             title = "延迟测试地址",
-            label = "留空自动选择（国内百度 / 国外 gstatic）",
+            label = "留空用内置 http://1.1.1.1/generate_204",
             initial = delayProbeUrl,
             onDismiss = { showDelayUrlDialog = false },
         ) { input ->
@@ -1267,7 +1267,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     delayProbeUrl = out.optString("url", v)
                     toast(
                         context,
-                        if (delayProbeUrl.isBlank()) "已恢复自动选择测速地址"
+                        if (delayProbeUrl.isBlank()) "已恢复内置测速地址 1.1.1.1"
                         else "测速地址已设为 $delayProbeUrl",
                     )
                 } catch (e: Exception) {

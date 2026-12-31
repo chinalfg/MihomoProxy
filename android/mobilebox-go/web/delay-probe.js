@@ -1,5 +1,5 @@
-// 延迟测速地址设置：后端会自动为国内免流直连节点改用百度探测地址，
-// 本脚本只在设置页提供「延迟测试地址」自定义入口（留空恢复自动）。
+// 延迟测速地址设置：内置统一 http://1.1.1.1/generate_204，不分国内外；
+// 本脚本只在设置页提供「延迟测试地址」自定义入口（留空恢复内置）。
 (function () {
   "use strict";
 
@@ -23,7 +23,7 @@
     .catch(() => {});
 
   function label() {
-    return customUrl || "自动（国内百度 / 国外 gstatic）";
+    return customUrl || "内置（1.1.1.1）";
   }
 
   // 在「延迟测试超时」行后注入「延迟测试地址」行（设置页每次重绘都需补回）。
@@ -63,7 +63,7 @@
         '<span class="bb-param-val">' + esc(label()) + " ›</span>";
       row.addEventListener("click", (e) => {
         e.stopPropagation();
-        const input = prompt("延迟测试地址（留空自动选择：国内百度 / 国外 gstatic）", customUrl);
+        const input = prompt("延迟测试地址（留空用内置 http://1.1.1.1/generate_204）", customUrl);
         if (input === null) return;
         const v = String(input).trim();
         fetch("/api/delay-probe", {
@@ -77,7 +77,7 @@
             customUrl = String(d.url || "");
             const val = row.querySelector(".bb-param-val");
             if (val) val.textContent = esc(label()) + " ›";
-            showToast(customUrl ? "测速地址已设为 " + customUrl : "已恢复自动选择测速地址");
+            showToast(customUrl ? "测速地址已设为 " + customUrl : "已恢复内置测速地址 1.1.1.1");
           })
           .catch((err) => showToast(err.message || "保存失败"));
       });

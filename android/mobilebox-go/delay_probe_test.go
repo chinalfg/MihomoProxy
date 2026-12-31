@@ -10,8 +10,11 @@ import (
 )
 
 func TestRewriteDelayProbe(t *testing.T) {
+	if defaultDelayProbeURL != "http://1.1.1.1/generate_204" {
+		t.Fatalf("defaultDelayProbeURL = %q", defaultDelayProbeURL)
+	}
 	s := &appState{profileState: map[string]any{}}
-	orig := "https://www.gstatic.com/generate_204"
+	orig := "https://example.com/old-probe"
 	q := url.Values{"timeout": {"5000"}, "url": {orig}}.Encode()
 	cnNode := url.PathEscape("百度直连/保定联通①")
 	cnsNode := url.PathEscape("CNS订阅/节点A")
@@ -25,35 +28,35 @@ func TestRewriteDelayProbe(t *testing.T) {
 	}{
 		// 转发层实际传入的是去掉 /api/mihomo/ 的 suffix（无前导斜杠）
 		{
-			name:     "转发 suffix：百度直连节点改用百度",
+			name:     "转发 suffix：国内节点统一改 1.1.1.1",
 			path:     "proxies/" + cnNode + "/delay",
 			query:    q,
-			expected: cnDelayProbeURL,
+			expected: defaultDelayProbeURL,
 		},
 		{
-			name:     "转发 suffix：CNS 节点改用百度",
+			name:     "转发 suffix：CNS 节点统一改 1.1.1.1",
 			path:     "proxies/" + cnsNode + "/delay",
 			query:    q,
-			expected: cnDelayProbeURL,
+			expected: defaultDelayProbeURL,
 		},
 		{
-			name:     "转发 suffix：国外节点保持 gstatic",
+			name:     "转发 suffix：国外节点也统一改 1.1.1.1",
 			path:     "proxies/" + foreignNode + "/delay",
 			query:    q,
-			expected: orig,
+			expected: defaultDelayProbeURL,
 		},
 		// 兼容完整请求路径与带前导斜杠路径
 		{
-			name:     "完整路径：百度直连节点改用百度",
+			name:     "完整路径：国内节点统一改 1.1.1.1",
 			path:     "/api/mihomo/proxies/" + cnNode + "/delay",
 			query:    q,
-			expected: cnDelayProbeURL,
+			expected: defaultDelayProbeURL,
 		},
 		{
-			name:     "带斜杠路径：百度直连节点改用百度",
+			name:     "带斜杠路径：国内节点统一改 1.1.1.1",
 			path:     "/proxies/" + cnNode + "/delay",
 			query:    q,
-			expected: cnDelayProbeURL,
+			expected: defaultDelayProbeURL,
 		},
 		{
 			name:     "非 delay 请求不改写",
@@ -91,15 +94,15 @@ func TestRewriteDelayProbeMatchesForwardedSuffix(t *testing.T) {
 	s := &appState{profileState: map[string]any{}}
 	escaped := "/api/mihomo/proxies/" + url.PathEscape("百度直连/保定联通①") + "/delay"
 	suffix := strings.TrimPrefix(escaped, "/api/mihomo/")
-	q := url.Values{"timeout": {"5000"}, "url": {"https://www.gstatic.com/generate_204"}}.Encode()
+	q := url.Values{"timeout": {"5000"}, "url": {"https://example.com/old-probe"}}.Encode()
 	v, _ := url.ParseQuery(s.rewriteDelayProbe(suffix, q))
-	if v.Get("url") != cnDelayProbeURL {
-		t.Fatalf("forwarded suffix url = %q, want %q", v.Get("url"), cnDelayProbeURL)
+	if v.Get("url") != defaultDelayProbeURL {
+		t.Fatalf("forwarded suffix url = %q, want %q", v.Get("url"), defaultDelayProbeURL)
 	}
 }
 
 // 转发层必须真的调用 rewriteDelayProbe：函数写好没接线时，
-// 国内免流节点一直拿 gstatic 测速、全超时（2026-12-31 实测坏）。
+// 改写函数写好没接线时测速地址不生效（2026-12-31 实测坏）。
 func TestHandleMihomoProxyRewritesDelayProbe(t *testing.T) {
 	var gotQuery string
 	ln, err := net.Listen("tcp", "127.0.0.1:19090")
@@ -116,11 +119,11 @@ func TestHandleMihomoProxyRewritesDelayProbe(t *testing.T) {
 
 	s := &appState{profileState: map[string]any{}}
 	s.runningFlag.Store(true)
-	q := url.Values{"timeout": {"5000"}, "url": {"https://www.gstatic.com/generate_204"}}.Encode()
+	q := url.Values{"timeout": {"5000"}, "url": {"https://example.com/old-probe"}}.Encode()
 
 	for _, tc := range []struct{ node, want string }{
-		{"钉钉直连/节点A", cnDelayProbeURL},
-		{"香港/节点A", "https://www.gstatic.com/generate_204"},
+		{"钉钉直连/节点A", defaultDelayProbeURL},
+		{"香港/节点A", defaultDelayProbeURL},
 	} {
 		gotQuery = ""
 		req := httptest.NewRequest(http.MethodGet,

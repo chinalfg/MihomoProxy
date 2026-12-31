@@ -7,28 +7,11 @@ import (
 	"strings"
 )
 
-const (
-	defaultDelayProbeURL = "https://www.gstatic.com/generate_204"
-	cnDelayProbeURL      = "https://www.baidu.com"
-)
+// 内置测速地址统一用 1.1.1.1，不分国内外节点（用户 2026-12-31 指定；
+// 此前国内外分流测速有问题，已去掉）。
+const defaultDelayProbeURL = "http://1.1.1.1/generate_204"
 
-// 国内免流直连节点走国内运营商出口，连不到 gstatic，测速需改用国内地址。
-var cnDelayProbeKeywords = []string{
-	"百度直连", "钉钉直连", "CNS订阅", "免流订阅", "免流节点",
-	"国内出口", "直连出口", "T5",
-}
-
-func isCnDelayNode(name string) bool {
-	lower := strings.ToLower(name)
-	for _, k := range cnDelayProbeKeywords {
-		if strings.Contains(lower, strings.ToLower(k)) {
-			return true
-		}
-	}
-	return false
-}
-
-// customDelayProbeURL 返回用户配置的测速地址；空串表示自动选择。
+// customDelayProbeURL 返回用户配置的测速地址；空串表示用内置地址。
 func (s *appState) customDelayProbeURL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -38,7 +21,8 @@ func (s *appState) customDelayProbeURL() string {
 
 // rewriteDelayProbe 在转发 /proxies/<name>/delay 时按节点改写 url 参数。
 // 兼容完整请求路径（/api/mihomo/proxies/...）、带斜杠路径（/proxies/...）
-// 与去掉前缀后的 suffix（proxies/...）。自定义地址优先；否则国内免流节点用百度。
+// 与去掉前缀后的 suffix（proxies/...）。自定义地址优先；留空统一改写为
+// 内置 http://1.1.1.1/generate_204，不分国内外节点。
 func (s *appState) rewriteDelayProbe(escapedPath, rawQuery string) string {
 	clean := strings.TrimPrefix(escapedPath, "/api/mihomo/")
 	clean = strings.TrimPrefix(clean, "/")
@@ -59,10 +43,7 @@ func (s *appState) rewriteDelayProbe(escapedPath, rawQuery string) string {
 	target := s.customDelayProbeURL()
 	orig := q.Get("url")
 	if target == "" {
-		if !isCnDelayNode(name) {
-			return rawQuery
-		}
-		target = cnDelayProbeURL
+		target = defaultDelayProbeURL
 	}
 	if target != orig {
 		s.appendLog("info", "[app] delay probe: "+name+" -> "+target)
@@ -76,9 +57,8 @@ func (s *appState) handleDelayProbe(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, 200, map[string]any{
-			"url":          s.customDelayProbeURL(),
-			"auto_cn":      cnDelayProbeURL,
-			"auto_default": defaultDelayProbeURL,
+			"url":     s.customDelayProbeURL(),
+			"default": defaultDelayProbeURL,
 		})
 	case http.MethodPut:
 		var body struct {

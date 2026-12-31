@@ -1990,7 +1990,7 @@
         try {
           const timeoutMs = state.delayTimeout || 5000;
           const url = '/api/mihomo/proxies/' + encodeURIComponent(node) +
-            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('https://www.gstatic.com/generate_204');
+            '/delay?timeout=' + timeoutMs + '&url=' + encodeURIComponent('http://1.1.1.1/generate_204');
           const out = await api(url, { timeoutMs: timeoutMs + 3000 });
           delay = out && out.delay ? out.delay : 0;
         } catch (e) {
