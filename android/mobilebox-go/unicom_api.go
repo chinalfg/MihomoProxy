@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -138,59 +139,18 @@ func (s *appState) unicomPayload(st unicomStore) map[string]any {
 	}
 }
 
+// handleUnicom 只读：AppID 与 token_online 由本地登录（服务密码 / 短信）
+// 成功后自动保存，不再提供手动填写凭据的入口。payload 只回脱敏 AppID 与
+// has_appid / has_token 状态位，绝不回传 token 值。
 func (s *appState) handleUnicom(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.unicomMu.Lock()
-		st := s.loadUnicom()
-		s.unicomMu.Unlock()
-		writeJSON(w, 200, s.unicomPayload(st))
-	case http.MethodPut:
-		var body struct {
-			AppID string  `json:"appid"`
-			Token string  `json:"token_online"`
-			Phone *string `json:"phone"` // 指针区分未提交与清空：只存 token 不能清掉手机号
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeErr(w, 400, "请求格式错误")
-			return
-		}
-		s.unicomMu.Lock()
-		st := s.loadUnicom()
-		prevID, prevToken := st.AppID, st.Token
-		if v := strings.TrimSpace(body.AppID); v != "" {
-			st.AppID = v
-		}
-		if v := strings.TrimSpace(body.Token); v != "" {
-			st.Token = v
-		}
-		digits := ""
-		phoneRaw := ""
-		if body.Phone != nil {
-			phoneRaw = *body.Phone
-		}
-		for _, c := range phoneRaw {
-			if c >= '0' && c <= '9' {
-				digits += string(c)
-			}
-		}
-		if body.Phone != nil && digits == "" {
-			st.Phone = ""
-		} else if len(digits) >= 11 {
-			st.Phone = digits
-		}
-		// credentials changed -> drop cached cookie so the next query logs in again
-		if st.AppID != prevID || st.Token != prevToken {
-			st.Cookie = ""
-			st.CookieAt = 0
-			st.LastError = ""
-		}
-		s.saveUnicom(st)
-		s.unicomMu.Unlock()
-		writeJSON(w, 200, s.unicomPayload(st))
-	default:
+	if r.Method != http.MethodGet {
 		writeErr(w, 405, "Method Not Allowed")
+		return
 	}
+	s.unicomMu.Lock()
+	st := s.loadUnicom()
+	s.unicomMu.Unlock()
+	writeJSON(w, 200, s.unicomPayload(st))
 }
 
 func (s *appState) handleUnicomQuery(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +164,7 @@ func (s *appState) handleUnicomQuery(w http.ResponseWriter, r *http.Request) {
 	st := s.loadUnicom()
 	s.unicomMu.Unlock()
 	if st.Cookie == "" && (st.AppID == "" || st.Token == "") {
-		writeErr(w, 400, "请先用服务密码或短信验证码登录联通，或填写并保存 AppID 与 token_online")
+		writeErr(w, 400, "请先用服务密码或短信验证码登录联通")
 		return
 	}
 	if err := s.unicomDoQuery(&st); err != nil {
@@ -659,6 +619,15 @@ func unicomParseFlow(raw []byte, phone string) (unicomUsage, string, error) {
 //     RSA 公钥加密（PKCS1v15，值后拼 6 位随机数字）；
 //   - 成功后保存 appId + token_online + phone + cookie，后续走
 //     onLine.htm 自动刷新。密码/验证码不落盘、不写日志、不回显。
+//   - 官方要求图形/身份验证时返回 ECS99998/ECS99999 + type + url
+//     （img.client.10010.com/loginRisk/index.html）+ mobile 上下文，
+//     不是图片验证码输入框：前端内嵌官方验证页，把完整上下文
+//     postMessage 给它，用户完成验证后页面回 resultToken，后端复用
+//     原请求密文与会话 Cookie、加 resultToken 重发原请求。
+//     待恢复请求只存后端内存 5 分钟、单次使用，不落盘。
+//     流程出处：yatotm/unicomvue server/src/upstream/verification.js
+//     与 src/composables/useOperatorVerification.js（实网验证过
+//     login.htm 图形验证后 code=0）；短信发码/登录同样可能触发。
 
 // unicomLoginPublicKey 是联通 App 内置的登录 RSA 公钥（SPKI DER base64）。
 // 变量而非常量，方便测试换成自备密钥对断言密文格式。
@@ -792,7 +761,7 @@ func unicomLoginError(doc map[string]any, fallback string) error {
 	msg := unicomOfficialMessage(doc, fallback)
 	if code == "ECS99998" || code == "ECS99999" {
 		// 风控：不自动重试，把官方 desc 原样报给用户并提示解风控路径。
-		return fmt.Errorf("%s（%s，先在「中国联通」App 登录一次解风控再试）", msg, code)
+		return fmt.Errorf("%s（%s，请先在「中国联通」App 完成验证再试）", msg, code)
 	}
 	return errors.New(msg)
 }
@@ -806,12 +775,16 @@ func unicomSuccessCode(code string) bool {
 }
 
 // unicomPostOfficial POST 表单到联通官方接口，返回 JSON 与 Set-Cookie。
-func unicomPostOfficial(client *http.Client, target string, form url.Values) (map[string]any, []*http.Cookie, error) {
+// cookieHeader 非空时带上（验证重试要复用原会话 Cookie）。
+func unicomPostOfficial(client *http.Client, target string, form url.Values, cookieHeader string) (map[string]any, []*http.Cookie, error) {
 	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if cookieHeader != "" {
+		req.Header.Set("Cookie", cookieHeader)
+	}
 	req.Header.Set("User-Agent", unicomUA)
 	if unicomDebugHook != nil {
 		unicomDebugHook("official-login", target)
@@ -831,44 +804,176 @@ func unicomPostOfficial(client *http.Client, target string, form url.Values) (ma
 	return doc, resp.Cookies(), nil
 }
 
-// unicomOfficialLogin 走官方 login.htm / radomLogin.htm 登录，
-// 成功返回 token_online 与 Cookie（ecs_token 等）。
-func unicomOfficialLogin(client *http.Client, target, appID, mobile, secret string, sms bool) (unicomLoginResult, error) {
-	form, err := unicomLoginForm(appID, mobile, secret, sms)
-	if err != nil {
-		return unicomLoginResult{}, errors.New("登录加密失败")
+// unicomVerifyBrowserTypes 是官方验证页（loginRisk H5）能处理的
+// 验证 type 集合（unicomvue verification.js 同表）；type=4 是人脸，
+// 只能在中国联通 App 内完成。
+var unicomVerifyBrowserTypes = map[string]bool{
+	"1": true, "2": true, "3": true, "5": true, "6": true, "7": true,
+	"8": true, "10": true, "12": true, "13": true, "15": true,
+	"16": true, "24": true, "34": true, "124": true, "134": true,
+	"102": true, "103": true, "1024": true, "1034": true,
+}
+
+type unicomVerifyChallenge struct {
+	Type    string
+	URL     string
+	Context map[string]any
+}
+
+// unicomParseVerifyChallenge 识别 ECS99998/ECS99999 身份验证要求。
+// 只认官方验证页地址与完整上下文，其余返回 nil 走普通错误透传。
+func unicomParseVerifyChallenge(doc map[string]any) *unicomVerifyChallenge {
+	code := unicomStr(doc["code"])
+	if code == "" {
+		code = unicomStr(doc["rsp_code"])
 	}
-	doc, cookies, err := unicomPostOfficial(client, target, form)
-	if err != nil {
-		return unicomLoginResult{}, err
+	if code != "ECS99998" && code != "ECS99999" {
+		return nil
 	}
+	typ := unicomStr(doc["type"])
+	rawURL := unicomStr(doc["url"])
+	if !unicomVerifyBrowserTypes[typ] || unicomStr(doc["mobile"]) == "" {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Host != "img.client.10010.com" ||
+		u.Path != "/loginRisk/index.html" || u.User != nil {
+		return nil
+	}
+	return &unicomVerifyChallenge{Type: typ, URL: rawURL, Context: doc}
+}
+
+// 待恢复的验证请求：原表单密文 + 会话 Cookie，只存内存、5 分钟、
+// 单次使用，绑定动作与手机号。密码明文不在里面（只有 RSA 密文）。
+type unicomPendingVerify struct {
+	action  string // password / sms / send
+	mobile  string
+	appID   string
+	target  string
+	form    url.Values
+	cookies string
+	expires time.Time
+}
+
+var (
+	unicomVerifyMu      sync.Mutex
+	unicomVerifyPending = map[string]*unicomPendingVerify{}
+)
+
+func unicomStorePendingVerify(pv *unicomPendingVerify) string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	id := fmt.Sprintf("%x", b[:])
+	pv.expires = time.Now().Add(5 * time.Minute)
+	unicomVerifyMu.Lock()
+	defer unicomVerifyMu.Unlock()
+	now := time.Now()
+	for k, v := range unicomVerifyPending {
+		if v.expires.Before(now) {
+			delete(unicomVerifyPending, k)
+		}
+	}
+	if len(unicomVerifyPending) >= 16 {
+		return ""
+	}
+	unicomVerifyPending[id] = pv
+	return id
+}
+
+func unicomTakePendingVerify(id, action, mobile string) *unicomPendingVerify {
+	unicomVerifyMu.Lock()
+	defer unicomVerifyMu.Unlock()
+	pv := unicomVerifyPending[id]
+	if pv == nil {
+		return nil
+	}
+	delete(unicomVerifyPending, id)
+	if pv.expires.Before(time.Now()) || pv.action != action || pv.mobile != mobile {
+		return nil
+	}
+	return pv
+}
+
+// unicomMergeCookieHeader 把 Set-Cookie 合进已有 Cookie 头（同名覆盖）。
+func unicomMergeCookieHeader(existing string, cookies []*http.Cookie) string {
+	order := []string{}
+	vals := map[string]string{}
+	for _, part := range strings.Split(existing, ";") {
+		part = strings.TrimSpace(part)
+		if i := strings.Index(part, "="); i > 0 {
+			name := part[:i]
+			if _, ok := vals[name]; !ok {
+				order = append(order, name)
+			}
+			vals[name] = part[i+1:]
+		}
+	}
+	for _, c := range cookies {
+		if _, ok := vals[c.Name]; !ok {
+			order = append(order, c.Name)
+		}
+		vals[c.Name] = c.Value
+	}
+	parts := make([]string, 0, len(order))
+	for _, name := range order {
+		parts = append(parts, name+"="+vals[name])
+	}
+	return strings.Join(parts, "; ")
+}
+
+// unicomWriteVerifyChallenge 把验证要求回给前端内嵌官方验证页。
+func unicomWriteVerifyChallenge(w http.ResponseWriter, doc map[string]any, ch *unicomVerifyChallenge, id string) {
+	writeJSON(w, 200, map[string]any{
+		"need_verification": true,
+		"message":           unicomOfficialMessage(doc, "请完成联通官方身份验证"),
+		"verification": map[string]any{
+			"id":      id,
+			"url":     ch.URL,
+			"type":    ch.Type,
+			"context": ch.Context,
+		},
+	})
+}
+
+// unicomAttemptLogin 发一次官方登录请求（form 已含或不含 resultToken）。
+// 返回成功结果；官方要求验证时返回 challenge 与合并后的会话 Cookie，
+// 调用方暂存原 form 后让前端走官方验证页。
+func unicomAttemptLogin(client *http.Client, target string, form url.Values, cookieHeader string) (unicomLoginResult, *unicomVerifyChallenge, string, error) {
+	doc, cookies, err := unicomPostOfficial(client, target, form, cookieHeader)
+	if err != nil {
+		return unicomLoginResult{}, nil, "", err
+	}
+	merged := unicomMergeCookieHeader(cookieHeader, cookies)
 	code := unicomStr(doc["code"])
 	if code == "" {
 		code = unicomStr(doc["rsp_code"])
 	}
 	if !unicomSuccessCode(code) {
-		return unicomLoginResult{}, unicomLoginError(doc, "登录失败")
+		if ch := unicomParseVerifyChallenge(doc); ch != nil {
+			return unicomLoginResult{}, ch, merged, nil
+		}
+		return unicomLoginResult{}, nil, "", unicomLoginError(doc, "登录失败")
 	}
 	token := unicomStr(doc["token_online"])
 	if token == "" {
 		token = unicomStr(doc["onlin_token"])
 	}
-	parts := make([]string, 0, len(cookies)+1)
 	seen := map[string]bool{}
 	for _, c := range cookies {
-		parts = append(parts, c.Name+"="+c.Value)
 		seen[c.Name] = true
 		if token == "" && c.Name == "onlin_token" {
 			token = c.Value
 		}
 	}
 	if ecs := unicomStr(doc["ecs_token"]); ecs != "" && !seen["ecs_token"] {
-		parts = append(parts, "ecs_token="+ecs)
+		merged = unicomMergeCookieHeader(merged, []*http.Cookie{{Name: "ecs_token", Value: ecs}})
 	}
-	if len(parts) == 0 && token == "" {
-		return unicomLoginResult{}, errors.New("登录失败：官方接口未返回 Cookie 与 token_online")
+	if merged == "" && token == "" {
+		return unicomLoginResult{}, nil, "", errors.New("登录失败：官方接口未返回 Cookie 与 token_online")
 	}
-	return unicomLoginResult{Token: token, Cookie: strings.Join(parts, "; ")}, nil
+	return unicomLoginResult{Token: token, Cookie: merged}, nil, "", nil
 }
 
 func unicomDigits(v string) string {
@@ -883,47 +988,100 @@ func unicomDigits(v string) string {
 
 // handleUnicomLocalLogin 服务密码 / 短信验证码本地直连官方登录：
 // 保存 appId + token_online + phone + cookie 后立即查一次流量验证。
+// 官方要求图形/身份验证时回 need_verification，前端内嵌官方验证页
+// 拿到 resultToken 后带 verification_id 重发（不需再传密码）。
 func (s *appState) handleUnicomLocalLogin(w http.ResponseWriter, r *http.Request, sms bool) {
 	if r.Method != http.MethodPost {
 		writeErr(w, 405, "Method Not Allowed")
 		return
 	}
 	var body struct {
-		Mobile   string `json:"mobile"`
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Mobile         string `json:"mobile"`
+		Password       string `json:"password"`
+		Code           string `json:"code"`
+		VerificationID string `json:"verification_id"`
+		ResultToken    string `json:"result_token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
 	mobile := unicomDigits(body.Mobile)
-	secret := strings.TrimSpace(body.Password)
-	if sms {
-		secret = unicomDigits(body.Code)
-	}
 	if len(mobile) != 11 {
 		writeErr(w, 400, "请填写 11 位联通手机号")
 		return
 	}
-	if secret == "" {
-		if sms {
-			writeErr(w, 400, "请填写短信验证码")
-		} else {
-			writeErr(w, 400, "请填写服务密码")
-		}
-		return
-	}
-	appID := s.ensureUnicomAppID()
+	action := "password"
 	target := unicomPasswordLoginURL
 	if sms {
+		action = "sms"
 		target = unicomSMSLoginURL
 	}
+	var form url.Values
+	cookieHeader := ""
+	appID := ""
+	if body.VerificationID != "" {
+		// 验证后重试：复用原请求密文与会话 Cookie，只加 resultToken。
+		if strings.TrimSpace(body.ResultToken) == "" {
+			writeErr(w, 400, "验证未完成，请重新登录")
+			return
+		}
+		pv := unicomTakePendingVerify(body.VerificationID, action, mobile)
+		if pv == nil {
+			writeErr(w, 400, "联通验证已失效，请重新登录")
+			return
+		}
+		form = pv.form
+		form.Set("resultToken", strings.TrimSpace(body.ResultToken))
+		cookieHeader = pv.cookies
+		appID = pv.appID
+		target = pv.target
+	} else {
+		secret := strings.TrimSpace(body.Password)
+		if sms {
+			secret = unicomDigits(body.Code)
+		}
+		if secret == "" {
+			if sms {
+				writeErr(w, 400, "请填写短信验证码")
+			} else {
+				writeErr(w, 400, "请填写服务密码")
+			}
+			return
+		}
+		appID = s.ensureUnicomAppID()
+		var err error
+		form, err = unicomLoginForm(appID, mobile, secret, sms)
+		if err != nil {
+			writeErr(w, 500, "登录加密失败")
+			return
+		}
+	}
 	client := &http.Client{Timeout: 25 * time.Second}
-	res, err := unicomOfficialLogin(client, target, appID, mobile, secret, sms)
+	res, ch, mergedCookies, err := unicomAttemptLogin(client, target, form, cookieHeader)
 	if err != nil {
 		// 官方 desc 原样透传；错误里不带手机号/密码/验证码。
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if ch != nil {
+		// 暂存原请求（去掉 resultToken）等前端完成官方验证。
+		pendingForm := url.Values{}
+		for k, v := range form {
+			if k != "resultToken" {
+				pendingForm[k] = append([]string(nil), v...)
+			}
+		}
+		id := unicomStorePendingVerify(&unicomPendingVerify{
+			action: action, mobile: mobile, appID: appID,
+			target: target, form: pendingForm, cookies: mergedCookies,
+		})
+		if id == "" {
+			writeErr(w, 400, "联通验证会话繁忙，请稍后再试")
+			return
+		}
+		s.appendLog("info", "[app] unicom login needs official verification type="+ch.Type)
+		unicomWriteVerifyChallenge(w, ch.Context, ch, id)
 		return
 	}
 	now := time.Now().Unix()
@@ -959,14 +1117,16 @@ func (s *appState) handleUnicomSMSLogin(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleUnicomSMSSend 本地直连官方 sendRadomNum.htm 发短信验证码。
-// 只发一次、不自动重试，风控/失败把官方 desc 原样报给用户。
+// 只发一次、不自动重试；官方要求验证时同样走官方验证页后重发原请求。
 func (s *appState) handleUnicomSMSSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, 405, "Method Not Allowed")
 		return
 	}
 	var body struct {
-		Mobile string `json:"mobile"`
+		Mobile         string `json:"mobile"`
+		VerificationID string `json:"verification_id"`
+		ResultToken    string `json:"result_token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "请求格式错误")
@@ -977,34 +1137,53 @@ func (s *appState) handleUnicomSMSSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请填写 11 位联通手机号")
 		return
 	}
-	appID := s.ensureUnicomAppID()
-	suffix := unicomRandomSuffix()
-	encMobile, err := unicomEncryptCredential(mobile, suffix)
-	if err != nil {
-		writeErr(w, 500, "登录加密失败")
-		return
+	var form url.Values
+	cookieHeader := ""
+	appID := ""
+	if body.VerificationID != "" {
+		if strings.TrimSpace(body.ResultToken) == "" {
+			writeErr(w, 400, "验证未完成，请重新发送")
+			return
+		}
+		pv := unicomTakePendingVerify(body.VerificationID, "send", mobile)
+		if pv == nil {
+			writeErr(w, 400, "联通验证已失效，请重新发送")
+			return
+		}
+		form = pv.form
+		form.Set("resultToken", strings.TrimSpace(body.ResultToken))
+		cookieHeader = pv.cookies
+		appID = pv.appID
+	} else {
+		appID = s.ensureUnicomAppID()
+		suffix := unicomRandomSuffix()
+		encMobile, err := unicomEncryptCredential(mobile, suffix)
+		if err != nil {
+			writeErr(w, 500, "登录加密失败")
+			return
+		}
+		now := time.Now().In(time.FixedZone("CST", 8*3600))
+		form = url.Values{}
+		form.Set("version", "android@11.0802")
+		form.Set("mobile", encMobile)
+		form.Set("reqtime", now.Format("2006-01-02 15:04:05"))
+		form.Set("timestamp", now.Format("20060102150405"))
+		form.Set("deviceModel", "Android")
+		form.Set("deviceOS", "android13")
+		form.Set("netWay", "Wifi")
+		form.Set("appId", appID)
+		form.Set("deviceId", appID)
+		form.Set("deviceCode", appID)
+		if len(appID) >= 24 {
+			form.Set("androidId", appID[8:24])
+		}
+		form.Set("keyVersion", "")
+		form.Set("isFirstInstall", "1")
+		form.Set("send_flag", "")
+		form.Set("loginCodeLen", "6")
 	}
-	now := time.Now().In(time.FixedZone("CST", 8*3600))
-	form := url.Values{}
-	form.Set("version", "android@11.0802")
-	form.Set("mobile", encMobile)
-	form.Set("reqtime", now.Format("2006-01-02 15:04:05"))
-	form.Set("timestamp", now.Format("20060102150405"))
-	form.Set("deviceModel", "Android")
-	form.Set("deviceOS", "android13")
-	form.Set("netWay", "Wifi")
-	form.Set("appId", appID)
-	form.Set("deviceId", appID)
-	form.Set("deviceCode", appID)
-	if len(appID) >= 24 {
-		form.Set("androidId", appID[8:24])
-	}
-	form.Set("keyVersion", "")
-	form.Set("isFirstInstall", "1")
-	form.Set("send_flag", "")
-	form.Set("loginCodeLen", "6")
 	client := &http.Client{Timeout: 25 * time.Second}
-	doc, _, err := unicomPostOfficial(client, unicomSMSSendURL, form)
+	doc, cookies, err := unicomPostOfficial(client, unicomSMSSendURL, form, cookieHeader)
 	if err != nil {
 		writeErr(w, 502, err.Error())
 		return
@@ -1014,6 +1193,26 @@ func (s *appState) handleUnicomSMSSend(w http.ResponseWriter, r *http.Request) {
 		code = unicomStr(doc["code"])
 	}
 	if !unicomSuccessCode(code) {
+		if ch := unicomParseVerifyChallenge(doc); ch != nil {
+			pendingForm := url.Values{}
+			for k, v := range form {
+				if k != "resultToken" {
+					pendingForm[k] = append([]string(nil), v...)
+				}
+			}
+			id := unicomStorePendingVerify(&unicomPendingVerify{
+				action: "send", mobile: mobile, appID: appID,
+				target: unicomSMSSendURL, form: pendingForm,
+				cookies: unicomMergeCookieHeader(cookieHeader, cookies),
+			})
+			if id == "" {
+				writeErr(w, 400, "联通验证会话繁忙，请稍后再试")
+				return
+			}
+			s.appendLog("info", "[app] unicom sms send needs official verification type="+ch.Type)
+			unicomWriteVerifyChallenge(w, doc, ch, id)
+			return
+		}
 		writeErr(w, 400, unicomLoginError(doc, "验证码发送失败").Error())
 		return
 	}

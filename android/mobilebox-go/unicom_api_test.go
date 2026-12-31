@@ -124,14 +124,32 @@ func TestHandleUnicomFlow(t *testing.T) {
 		t.Fatalf("query without creds: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// save credentials
+	// 手动保存凭据接口已删：PUT /api/unicom 不再是路由（404），
+	// handleUnicom 本身也只认 GET（405）。AppID / token_online 只由
+	// 本地登录成功后自动保存（见 TestUnicomLocalLogin）。
 	rec = httptest.NewRecorder()
-	s.handleUnicom(rec, httptest.NewRequest(http.MethodPut, "/api/unicom",
-		strings.NewReader(`{"appid":"app-123","token_online":"tok-456","phone":"13800138000"}`)))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"configured":true`) {
-		t.Fatalf("save creds: %d %s", rec.Code, rec.Body.String())
+	s.route(rec, httptest.NewRequest(http.MethodPut, "/api/unicom",
+		strings.NewReader(`{"appid":"app-123","token_online":"tok-456"}`)))
+	if rec.Code != 404 {
+		t.Fatalf("PUT /api/unicom route should be gone: %d %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), `"tok-456"`) {
+	rec = httptest.NewRecorder()
+	s.handleUnicom(rec, httptest.NewRequest(http.MethodPut, "/api/unicom", nil))
+	if rec.Code != 405 {
+		t.Fatalf("handleUnicom PUT: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 登录成功后自动保存的凭据（这里直接落盘模拟），GET 只回状态位：
+	// has_appid / has_token 为 true、AppID 脱敏、token 值绝不回传。
+	s.saveUnicom(unicomStore{AppID: "app-123", Token: "tok-456", Phone: "13800138000"})
+	rec = httptest.NewRecorder()
+	s.handleUnicom(rec, httptest.NewRequest(http.MethodGet, "/api/unicom", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"configured":true`) ||
+		!strings.Contains(rec.Body.String(), `"has_appid":true`) ||
+		!strings.Contains(rec.Body.String(), `"has_token":true`) {
+		t.Fatalf("saved creds state: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "tok-456") {
 		t.Fatalf("token must not be echoed back: %s", rec.Body.String())
 	}
 
@@ -279,6 +297,9 @@ func TestUnicomLocalLogin(t *testing.T) {
 
 	var acceptCookie atomic.Value
 	acceptCookie.Store("ecs_token=ecs1")
+	var firstVerifyCipher atomic.Value
+	firstVerifyCipher.Store("")
+	var smsNeedVerify int32
 	var onLineLogins int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -300,12 +321,32 @@ func TestUnicomLocalLogin(t *testing.T) {
 			if strings.HasPrefix(password, "000000") {
 				pwValue = "000000"
 			}
+			if strings.HasPrefix(password, "111111") {
+				pwValue = "111111"
+			}
 			if checkSuffix(t, password, pwValue) != suffix {
 				t.Errorf("mobile/password suffix mismatch")
 			}
-			if strings.HasPrefix(password, "000000") {
-				_, _ = w.Write([]byte(`{"code":"ECS99999","desc":"账号存在风险，请先验证"}`))
+			if strings.HasPrefix(password, "111111") {
+				_, _ = w.Write([]byte(`{"code":"ECS99999","type":"4","mobile":"ctx","url":"https://img.client.10010.com/loginRisk/index.html","dsc":"需要人脸验证[ECS1500]"}`))
 				return
+			}
+			if strings.HasPrefix(password, "000000") {
+				if r.Form.Get("resultToken") == "" {
+					firstVerifyCipher.Store(r.Form.Get("mobile") + "|" + r.Form.Get("password"))
+					http.SetCookie(w, &http.Cookie{Name: "verify_sess", Value: "v1", Path: "/"})
+					_, _ = w.Write([]byte(`{"code":"ECS99998","type":"10","mobile":"opaque-ctx","url":"https://img.client.10010.com/loginRisk/index.html","dsc":"当前账号登录需要图形验证码校验[ECS1164]"}`))
+					return
+				}
+				if r.Form.Get("resultToken") != "rt-ok" {
+					t.Errorf("resultToken = %q", r.Form.Get("resultToken"))
+				}
+				if !strings.Contains(r.Header.Get("Cookie"), "verify_sess=v1") {
+					t.Errorf("verify retry cookie = %q", r.Header.Get("Cookie"))
+				}
+				if got := r.Form.Get("mobile") + "|" + r.Form.Get("password"); got != firstVerifyCipher.Load().(string) {
+					t.Errorf("verify retry must reuse original ciphertext")
+				}
 			}
 			http.SetCookie(w, &http.Cookie{Name: "ecs_token", Value: "ecs1", Path: "/"})
 			_, _ = w.Write([]byte(`{"code":"0","token_online":"tok-local-1"}`))
@@ -314,6 +355,17 @@ func TestUnicomLocalLogin(t *testing.T) {
 				t.Errorf("sms send form: %v", r.Form)
 			}
 			checkSuffix(t, decrypt(t, r.Form.Get("mobile")), "13800138000")
+			if atomic.LoadInt32(&smsNeedVerify) == 1 && r.Form.Get("resultToken") == "" {
+				http.SetCookie(w, &http.Cookie{Name: "verify_sess", Value: "v2", Path: "/"})
+				_, _ = w.Write([]byte(`{"code":"ECS99998","type":"10","mobile":"opaque-ctx","url":"https://img.client.10010.com/loginRisk/index.html","dsc":"当前账号登录需要图形验证码校验[ECS1164]"}`))
+				return
+			}
+			if atomic.LoadInt32(&smsNeedVerify) == 1 {
+				if r.Form.Get("resultToken") != "rt-sms" || !strings.Contains(r.Header.Get("Cookie"), "verify_sess=v2") {
+					t.Errorf("sms verify retry token=%q cookie=%q", r.Form.Get("resultToken"), r.Header.Get("Cookie"))
+				}
+				atomic.StoreInt32(&smsNeedVerify, 0)
+			}
 			_, _ = w.Write([]byte(`{"rsp_code":"0000","rsp_desc":"验证码发送成功"}`))
 		case "/radomLogin.htm":
 			if r.Form.Get("loginStyle") != "0" || r.Form.Get("provinceChanel") != "general" {
@@ -333,7 +385,7 @@ func TestUnicomLocalLogin(t *testing.T) {
 			http.SetCookie(w, &http.Cookie{Name: "ecs_token", Value: "ecs3", Path: "/"})
 			_, _ = w.Write([]byte(`{"code":"0000"}`))
 		case "/query":
-			if r.Header.Get("Cookie") != acceptCookie.Load().(string) {
+			if !strings.Contains(r.Header.Get("Cookie"), acceptCookie.Load().(string)) {
 				_, _ = w.Write([]byte("1"))
 				return
 			}
@@ -359,16 +411,45 @@ func TestUnicomLocalLogin(t *testing.T) {
 
 	s := &appState{configDir: t.TempDir()}
 
-	// 风控码：官方 desc 原样透传，错误里不带密码
+	// 图形验证（ECS99998/ECS1164）：回 need_verification + 官方验证页上下文，
+	// 前端完成验证后带 verification_id + result_token 重发原请求。
 	rec := httptest.NewRecorder()
 	s.handleUnicomPasswordLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/password",
 		strings.NewReader(`{"mobile":"13800138000","password":"000000"}`)))
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "账号存在风险，请先验证") ||
-		!strings.Contains(rec.Body.String(), "ECS99999") || !strings.Contains(rec.Body.String(), "解风控") {
-		t.Fatalf("risk control: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"need_verification":true`) ||
+		!strings.Contains(rec.Body.String(), "loginRisk/index.html") ||
+		!strings.Contains(rec.Body.String(), "ECS1164") {
+		t.Fatalf("need verification: %d %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "000000") && !strings.Contains(rec.Body.String(), "ECS99999") {
-		t.Fatalf("password leaked: %s", rec.Body.String())
+	var verifyResp struct {
+		Verification struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"verification"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &verifyResp); err != nil || verifyResp.Verification.ID == "" || verifyResp.Verification.Type != "10" {
+		t.Fatalf("verification payload: %v %s", err, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.handleUnicomPasswordLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/password",
+		strings.NewReader(`{"mobile":"13800138000","verification_id":"`+verifyResp.Verification.ID+`","result_token":"rt-ok"}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"has_cookie":true`) {
+		t.Fatalf("login after verification: %d %s", rec.Code, rec.Body.String())
+	}
+	// 验证会话单次使用：同一 id 再用直接失效，不打官方接口。
+	rec = httptest.NewRecorder()
+	s.handleUnicomPasswordLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/password",
+		strings.NewReader(`{"mobile":"13800138000","verification_id":"`+verifyResp.Verification.ID+`","result_token":"rt-ok"}`)))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "已失效") {
+		t.Fatalf("verification reuse: %d %s", rec.Code, rec.Body.String())
+	}
+	// 人脸验证 type=4 网页做不了：官方 desc 透传并提示去官方 App。
+	rec = httptest.NewRecorder()
+	s.handleUnicomPasswordLogin(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/password",
+		strings.NewReader(`{"mobile":"13800138000","password":"111111"}`)))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "ECS1500") ||
+		!strings.Contains(rec.Body.String(), "中国联通") {
+		t.Fatalf("face verification: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 服务密码登录成功：保存 token_online（旧版 bug 是不保存）+ cookie，并已查一次
@@ -389,10 +470,28 @@ func TestUnicomLocalLogin(t *testing.T) {
 		t.Fatalf("payload after login: %s", rec.Body.String())
 	}
 	st := s.loadUnicom()
-	if st.Token != "tok-local-1" || st.Cookie != "ecs_token=ecs1" || st.Phone != "13800138000" || st.AppID == "" {
+	if st.Token != "tok-local-1" || !strings.Contains(st.Cookie, "ecs_token=ecs1") || st.Phone != "13800138000" || st.AppID == "" {
 		t.Fatalf("stored state: %+v", st)
 	}
 	appID := st.AppID
+
+	// 短信发码也可能要图形验证：验证后重发原请求才真正发码。
+	atomic.StoreInt32(&smsNeedVerify, 1)
+	rec = httptest.NewRecorder()
+	s.handleUnicomSMSSend(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/sms/send",
+		strings.NewReader(`{"mobile":"13800138000"}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"need_verification":true`) {
+		t.Fatalf("sms send need verification: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &verifyResp); err != nil || verifyResp.Verification.ID == "" {
+		t.Fatalf("sms verification payload: %v %s", err, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.handleUnicomSMSSend(rec, httptest.NewRequest(http.MethodPost, "/api/unicom/login/sms/send",
+		strings.NewReader(`{"mobile":"13800138000","verification_id":"`+verifyResp.Verification.ID+`","result_token":"rt-sms"}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "验证码发送成功") {
+		t.Fatalf("sms send after verification: %d %s", rec.Code, rec.Body.String())
+	}
 
 	// 短信发码 + 短信登录，AppID 复用同一个
 	rec = httptest.NewRecorder()
@@ -408,7 +507,7 @@ func TestUnicomLocalLogin(t *testing.T) {
 		t.Fatalf("sms login: %d %s", rec.Code, rec.Body.String())
 	}
 	st = s.loadUnicom()
-	if st.Token != "tok-local-2" || st.Cookie != "ecs_token=ecs2" || st.AppID != appID {
+	if st.Token != "tok-local-2" || !strings.Contains(st.Cookie, "ecs_token=ecs2") || st.AppID != appID {
 		t.Fatalf("stored after sms login: %+v", st)
 	}
 

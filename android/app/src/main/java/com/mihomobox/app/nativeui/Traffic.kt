@@ -1,6 +1,11 @@
 package com.mihomobox.app.nativeui
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -64,6 +69,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -81,9 +87,9 @@ import kotlin.math.roundToLong
 /**
  * 流量监控（联通 / 电信），移植自旧版 web/app.js 的 renderUnicom / renderTelecom /
  * overlayCardHtml。接口、请求字段、展示字段与旧版一一对应，不新增接口。
- * 凭据只经本机后端接口提交：密码 / token 输入框掩码、已存值不回显（仅显示
- * 「已保存」状态，联通 AppID 与手机号按旧版显示当前值），保存成功后清空
- * 密码 / token / 验证码输入框，不写日志。
+ * 凭据只经本机后端接口提交：密码输入框掩码、登录成功后清空密码 / 验证码
+ * 输入框，不写日志。联通 AppID 与 token_online 登录成功后自动填写保存，
+ * 界面只显脱敏 AppID 与「已保存」状态，不回显 token 值。
  * 流量通知启停走同一个原生桥 OverlayBridge。齿轮抽屉内含原版
  * 查询间隔（分钟）与通知模板；
  * 通知栏只一条「流量通知」，无悬浮窗。后端契约 GET/PUT /api/unicom/overlay。
@@ -115,19 +121,20 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
 
     var ucLoginOpen by remember { mutableStateOf(false) }
-    var ucCredOpen by remember { mutableStateOf(false) }
     var tcCredOpen by remember { mutableStateOf(false) }
     var overlayOpen by remember { mutableStateOf(false) }
     var showUcReset by remember { mutableStateOf(false) }
 
     // 联通本地登录表单（直连官方接口，AppID 本机自动生成复用）
+    // 联通官方图形/身份验证（loginRisk 验证页）：后端回 need_verification 时
+    // 内嵌官方页，用户完成验证拿到 resultToken 后重发原请求。
+    var ucVerify by remember { mutableStateOf<JSONObject?>(null) }
+    var ucVerifyAction by remember { mutableStateOf("password") }
+    var ucVerifyMobile by remember { mutableStateOf("") }
+    var ucVerifyRounds by remember { mutableStateOf(0) }
     var ucLoginMobile by remember { mutableStateOf("") }
     var ucLoginPassword by remember { mutableStateOf("") }
     var ucLoginCode by remember { mutableStateOf("") }
-    // 联通查询凭据表单（留空不修改，照旧版）
-    var ucAppId by remember { mutableStateOf("") }
-    var ucToken by remember { mutableStateOf("") }
-    var ucPhone by remember { mutableStateOf("") }
     // 电信账号表单
     var tcPhone by remember { mutableStateOf("") }
     var tcPassword by remember { mutableStateOf("") }
@@ -156,6 +163,75 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 busy = null
             }
         }
+    }
+
+    // 联通登录/发码：官方要求验证时弹官方验证页，验证后带
+    // verification_id + result_token 重发（后端复用原请求密文，
+    // 前端不再传密码）。最多走 2 轮验证，避免反复触发风控。
+    suspend fun doUcLogin(
+        action: String,
+        mobile: String,
+        secret: String?,
+        verifyId: String?,
+        resultToken: String?,
+        rounds: Int,
+    ) {
+        val body = JSONObject().put("mobile", mobile)
+        if (verifyId != null) {
+            body.put("verification_id", verifyId).put("result_token", resultToken ?: "")
+        } else if (action == "sms") {
+            body.put("code", secret ?: "")
+        } else {
+            body.put("password", secret ?: "")
+        }
+        val res = Api.request(
+            "POST",
+            if (action == "sms") "/api/unicom/login/sms" else "/api/unicom/login/password",
+            body,
+            60_000,
+        )
+        if (res.optBoolean("need_verification")) {
+            if (rounds >= 2) {
+                toast("联通仍要求身份验证，请先在「中国联通」App 完成验证再试", long = true)
+                return
+            }
+            ucVerifyAction = action
+            ucVerifyMobile = mobile
+            ucVerifyRounds = rounds + 1
+            ucVerify = res.optJSONObject("verification")
+            toast("请完成联通官方图形验证", long = true)
+            return
+        }
+        unicom = res
+        ucLoginPassword = ""
+        ucLoginCode = ""
+        toast("登录成功")
+    }
+
+    suspend fun doUcSmsSend(
+        mobile: String,
+        verifyId: String?,
+        resultToken: String?,
+        rounds: Int,
+    ) {
+        val body = JSONObject().put("mobile", mobile)
+        if (verifyId != null) {
+            body.put("verification_id", verifyId).put("result_token", resultToken ?: "")
+        }
+        val res = Api.request("POST", "/api/unicom/login/sms/send", body, 60_000)
+        if (res.optBoolean("need_verification")) {
+            if (rounds >= 2) {
+                toast("联通仍要求身份验证，请先在「中国联通」App 完成验证再试", long = true)
+                return
+            }
+            ucVerifyAction = "send"
+            ucVerifyMobile = mobile
+            ucVerifyRounds = rounds + 1
+            ucVerify = res.optJSONObject("verification")
+            toast("请完成联通官方图形验证", long = true)
+            return
+        }
+        toast(res.optString("message", "验证码已发送"), long = true)
     }
 
     fun refreshBridge() {
@@ -433,8 +509,8 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 WhiteCard {
                     CollapseHeader(
                         title = "本地登录",
-                        pillText = if (d.optBoolean("has_cookie")) "已登录" else "未登录",
-                        pillGreen = d.optBoolean("has_cookie"),
+                        pillText = if (d.optBoolean("configured")) "已登录" else "未登录",
+                        pillGreen = d.optBoolean("configured"),
                         open = ucLoginOpen,
                         onToggle = { ucLoginOpen = !ucLoginOpen },
                     )
@@ -443,12 +519,34 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                         Note(
                             "手机号 + 服务密码（或短信验证码）直连联通官方接口登录，" +
                                 "凭据只保存在本机，不经任何第三方服务器。AppID 由本机" +
-                                "自动生成并固定复用，无需填写；登录成功会自动保存 " +
-                                "token_online，Cookie 过期后自动刷新。" +
+                                "自动生成并固定复用，登录成功后自动填写并保存 AppID 与 " +
+                                "token_online，无需手动填写；Cookie 过期后自动刷新。" +
+                                "官方要求图形验证时会在这里弹出联通官方验证页，完成验证后自动继续登录。"
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        // 自动填写状态：AppID 只显后端脱敏值，token 只显已保存
+                        Note(
+                            "AppID：" +
                                 if (d.optBoolean("has_appid")) {
-                                    "当前 AppID 已配置（" + d.optString("appid", "") + "）。"
+                                    "已自动填写（" + d.optString("appid", "") + "）"
+                                } else {
+                                    "登录后自动生成"
+                                } +
+                                " · token_online：" +
+                                if (d.optBoolean("has_token")) {
+                                    "已保存（自动填写）"
+                                } else {
+                                    "登录后自动保存"
+                                } +
+                                if (d.optString("phone", "").isNotBlank()) {
+                                    " · 手机号 " + d.optString("phone", "")
                                 } else {
                                     ""
+                                } +
+                                when {
+                                    d.optBoolean("cookie_fresh") -> " · 登录态有效"
+                                    d.optBoolean("has_token") -> " · 下次查询会自动登录"
+                                    else -> ""
                                 }
                         )
                         Spacer(Modifier.height(12.dp))
@@ -480,15 +578,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                 } else {
                                     launchBusy("ucPwdLogin") {
                                         try {
-                                            unicom = Api.request(
-                                                "POST", "/api/unicom/login/password",
-                                                JSONObject()
-                                                    .put("mobile", mobile)
-                                                    .put("password", password),
-                                                60_000,
-                                            )
-                                            ucLoginPassword = ""
-                                            toast("登录成功")
+                                            doUcLogin("password", mobile, password, null, null, 0)
                                         } catch (e: Exception) {
                                             toast(friendlyError(e), long = true)
                                         }
@@ -520,15 +610,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                     } else {
                                         launchBusy("ucSmsSend") {
                                             try {
-                                                val res = Api.request(
-                                                    "POST", "/api/unicom/login/sms/send",
-                                                    JSONObject().put("mobile", mobile),
-                                                    60_000,
-                                                )
-                                                toast(
-                                                    res.optString("message", "验证码已发送"),
-                                                    long = true,
-                                                )
+                                                doUcSmsSend(mobile, null, null, 0)
                                             } catch (e: Exception) {
                                                 toast(friendlyError(e), long = true)
                                             }
@@ -549,15 +631,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                 } else {
                                     launchBusy("ucSmsLogin") {
                                         try {
-                                            unicom = Api.request(
-                                                "POST", "/api/unicom/login/sms",
-                                                JSONObject()
-                                                    .put("mobile", mobile)
-                                                    .put("code", code),
-                                                60_000,
-                                            )
-                                            ucLoginCode = ""
-                                            toast("登录成功")
+                                            doUcLogin("sms", mobile, code, null, null, 0)
                                         } catch (e: Exception) {
                                             toast(friendlyError(e), long = true)
                                         }
@@ -568,111 +642,36 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                     }
                 }
 
-                // 查询凭据（AppID + token_online，留空不修改，照旧版）
-                WhiteCard {
-                    CollapseHeader(
-                        title = "查询凭据",
-                        pillText = if (d.optBoolean("configured")) "已配置" else "未配置",
-                        pillGreen = d.optBoolean("configured"),
-                        open = ucCredOpen,
-                        onToggle = { ucCredOpen = !ucCredOpen },
-                    )
-                    if (ucCredOpen) {
-                        Spacer(Modifier.height(12.dp))
-                        Note(
-                            "在联通 App 登录后，从手机里 Unicom/appid 文件或抓包中取出 AppID 与 " +
-                                "token_online 填入（仅保存在本机，不会上传）。Cookie 失效或约 2 小时后" +
-                                "会自动用这份凭据重新登录；token_online 过期后需重新获取一次。"
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        val savedAppId = d.optString("appid", "")
-                        TrafficField(
-                            label = "AppID" + when {
-                                !d.optBoolean("has_token") -> ""
-                                savedAppId.isNotBlank() -> "（已保存 $savedAppId，留空不修改）"
-                                else -> "（已保存，留空不修改）"
-                            },
-                            value = ucAppId,
-                            onValueChange = { ucAppId = it },
-                            placeholder = "联通 App 的 appId",
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        TrafficField(
-                            label = "token_online" +
-                                if (d.optBoolean("has_token")) "（已保存，留空不修改）" else "",
-                            value = ucToken,
-                            onValueChange = { ucToken = it },
-                            placeholder = "登录 token",
-                            password = true,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        val savedPhone = d.optString("phone", "")
-                        TrafficField(
-                            label = "手机号（可选，共享套餐按号码统计）" +
-                                if (savedPhone.isNotBlank()) {
-                                    "（当前 $savedPhone，留空不修改）"
-                                } else {
-                                    ""
-                                },
-                            value = ucPhone,
-                            onValueChange = { ucPhone = it },
-                            placeholder = "11 位手机号",
-                            numeric = true,
-                            maxLength = 11,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PrimaryAction(
-                                text = if (busy == "ucSave") "保存中…" else "保存并查询",
-                                enabled = busy == null,
-                                onClick = {
-                                    val body = JSONObject()
-                                    if (ucAppId.trim().isNotEmpty()) {
-                                        body.put("appid", ucAppId.trim())
-                                    }
-                                    if (ucToken.trim().isNotEmpty()) {
-                                        body.put("token_online", ucToken.trim())
-                                    }
-                                    if (ucPhone.trim().isNotEmpty()) {
-                                        body.put("phone", ucPhone.trim())
-                                    } else if (savedPhone.isNotBlank() &&
-                                        body.length() > 0
-                                    ) {
-                                        // phone 留空保留原值：后端 PUT 把缺省/
-                                        // 空 phone 解成 "" 并清空已存号码，光不
-                                        // 提交保不住；回填 GET 的脱敏值（数字
-                                        // 不足 11 位）后端既不清空也不覆盖。
-                                        body.put("phone", savedPhone)
-                                    }
-                                    if (body.length() == 0) {
-                                        toast("请填写 AppID 或 token_online")
+                // 联通官方图形/身份验证页（loginRisk）：验证信息直达联通，
+                // 拿到 resultToken 后自动重发原登录/发码请求。
+                ucVerify?.let { verify ->
+                    UnicomVerifyDialog(
+                        verification = verify,
+                        onCancel = {
+                            ucVerify = null
+                            toast("已取消联通身份验证")
+                        },
+                        onResult = { resultToken ->
+                            val verifyId = verify.optString("id")
+                            val action = ucVerifyAction
+                            val mobile = ucVerifyMobile
+                            val rounds = ucVerifyRounds
+                            ucVerify = null
+                            launchBusy("ucVerify") {
+                                try {
+                                    if (action == "send") {
+                                        doUcSmsSend(mobile, verifyId, resultToken, rounds)
                                     } else {
-                                        launchBusy("ucSave") {
-                                            try {
-                                                unicom = Api.request("PUT", "/api/unicom", body)
-                                                ucToken = ""
-                                                toast("凭据已保存")
-                                                busy = "ucQuery"
-                                                doUnicomQuery()
-                                            } catch (e: Exception) {
-                                                toast(friendlyError(e), long = true)
-                                            }
-                                        }
+                                        doUcLogin(action, mobile, null, verifyId, resultToken, rounds)
                                     }
-                                },
-                            )
-                            val freshText = when {
-                                d.optBoolean("cookie_fresh") -> "登录态有效"
-                                d.optBoolean("has_token") -> "下次查询会自动登录"
-                                else -> ""
+                                } catch (e: Exception) {
+                                    toast(friendlyError(e), long = true)
+                                }
                             }
-                            if (freshText.isNotEmpty()) {
-                                Spacer(Modifier.width(10.dp))
-                                Text(freshText, fontSize = 13.sp, color = TextSub, maxLines = 1)
-                            }
-                        }
-                    }
+                        },
+                    )
                 }
+
             }
         } else {
             val d = telecom
@@ -1548,4 +1547,108 @@ private fun numText(d: JSONObject, name: String, fallback: String): String {
     val v = d.optDouble(name, Double.NaN)
     if (v.isNaN()) return fallback
     return if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
+}
+
+
+/**
+ * 联通官方身份验证页（https://img.client.10010.com/loginRisk/index.html）。
+ * 官方流程：把登录接口返回的完整上下文 postMessage 给验证页，用户在
+ * 页内完成图形/滑块等验证后，页面 postMessage 回 code=0000 +
+ * resultToken（0001 为取消，myLoad 为页面就绪需重发上下文）。
+ * 只加载官方域名+路径，消息只认官方来源。
+ */
+@Composable
+private fun UnicomVerifyDialog(
+    verification: JSONObject,
+    onCancel: () -> Unit,
+    onResult: (String) -> Unit,
+) {
+    val url = verification.optString("url")
+    val contextJson = verification.optJSONObject("context")?.toString() ?: "{}"
+    val valid = url.startsWith("https://img.client.10010.com/loginRisk/index.html")
+    Dialog(onDismissRequest = onCancel) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("联通官方身份验证", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                TextButton(onClick = onCancel) { Text("取消验证") }
+            }
+            Note("此区域由中国联通提供，请按页面提示完成图形验证；验证信息直接提交给联通。")
+            Spacer(Modifier.height(8.dp))
+            if (!valid) {
+                Note("联通返回的验证地址不合法，请先在「中国联通」App 完成验证再试。")
+            } else {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(520.dp),
+                    factory = { ctx ->
+                        val mainHandler = Handler(Looper.getMainLooper())
+                        var finished = false
+                        val webView = WebView(ctx)
+                        fun postContext() {
+                            webView.evaluateJavascript(
+                                "window.postMessage($contextJson,'https://img.client.10010.com')",
+                                null,
+                            )
+                        }
+                        val bridge = object {
+                            @JavascriptInterface
+                            fun onMessage(json: String) {
+                                mainHandler.post {
+                                    if (finished) return@post
+                                    try {
+                                        val data = JSONObject(json)
+                                        when (data.optString("code")) {
+                                            "myLoad" -> postContext()
+                                            "0001" -> {
+                                                finished = true
+                                                onCancel()
+                                            }
+                                            "0000" -> {
+                                                val token = data.optString("resultToken")
+                                                if (token.isNotBlank()) {
+                                                    finished = true
+                                                    onResult(token)
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        // 非 JSON 消息忽略
+                                    }
+                                }
+                            }
+                        }
+                        webView.settings.javaScriptEnabled = true
+                        webView.settings.domStorageEnabled = true
+                        webView.addJavascriptInterface(bridge, "UcVerifyBridge")
+                        webView.webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                // 官方页向 parent postMessage；顶层 WebView 里
+                                // parent 就是自身，监听 message 转给原生。
+                                view?.evaluateJavascript(
+                                    "window.addEventListener('message',function(e){" +
+                                        "if(e.origin!=='https://img.client.10010.com')return;" +
+                                        "try{UcVerifyBridge.onMessage(JSON.stringify(e.data));}catch(_){}" +
+                                        "});",
+                                    null,
+                                )
+                                postContext()
+                            }
+                        }
+                        webView.loadUrl(url)
+                        webView
+                    },
+                )
+            }
+        }
+    }
 }

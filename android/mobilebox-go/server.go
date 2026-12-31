@@ -135,7 +135,7 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleTelecomSMSSend(w, r)
 	case path == "/api/telecom/sms/login" && method == http.MethodPost:
 		s.handleTelecomSMSLogin(w, r)
-	case path == "/api/unicom" && (method == http.MethodGet || method == http.MethodPut):
+	case path == "/api/unicom" && method == http.MethodGet:
 		s.handleUnicom(w, r)
 	case path == "/api/unicom/query" && method == http.MethodPost:
 		s.handleUnicomQuery(w, r)

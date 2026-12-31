@@ -3738,9 +3738,13 @@
       '</section>';
 
     html += '<section class="card"><div class="card-head" id="ucLoginToggle" style="cursor:pointer"><h2 class="card-title">本地登录</h2>' +
-      '<span class="pill ' + (d.has_cookie ? 'green' : '') + '">' + (d.has_cookie ? '已登录' : '未登录') + '</span><span class="acc-caret">' + (state.ucLoginOpen ? '▾' : '▸') + '</span></div>' +
+      '<span class="pill ' + (d.configured ? 'green' : '') + '">' + (d.configured ? '已登录' : '未登录') + '</span><span class="acc-caret">' + (state.ucLoginOpen ? '▾' : '▸') + '</span></div>' +
       (state.ucLoginOpen ? '' : '<div style="display:none">') +
-      '<div class="card-note">手机号 + 服务密码（或短信验证码）直连联通官方接口登录，凭据只保存在本机，不经任何第三方服务器。AppID 由本机自动生成并固定复用，无需填写；登录成功会自动保存 token_online，Cookie 过期后自动刷新。' + (d.has_appid ? '当前 AppID 已配置（' + esc(d.appid) + '）。' : '') + '</div>' +
+      '<div class="card-note">手机号 + 服务密码（或短信验证码）直连联通官方接口登录，凭据只保存在本机，不经任何第三方服务器。AppID 由本机自动生成并固定复用，登录成功后自动填写并保存 AppID 与 token_online，无需手动填写；Cookie 过期后自动刷新。官方要求图形验证时会在这里弹出联通官方验证页，完成验证后自动继续登录。</div>' +
+      '<div class="card-note">AppID：' + (d.has_appid ? '已自动填写（' + esc(d.appid) + '）' : '登录后自动生成') +
+      ' · token_online：' + (d.has_token ? '已保存（自动填写）' : '登录后自动保存') +
+      (d.phone ? ' · 手机号 ' + esc(d.phone) : '') +
+      (d.cookie_fresh ? ' · 登录态有效' : (d.has_token ? ' · 下次查询会自动登录' : '')) + '</div>' +
       '<div class="field"><label class="field-label">手机号</label>' +
       '<input class="input" id="ucLoginMobile" inputmode="numeric" maxlength="11" placeholder="11 位联通手机号" autocomplete="off"></div>' +
       '<div class="field"><label class="field-label">服务密码</label>' +
@@ -3750,31 +3754,93 @@
       '<div class="uc-appid-row"><input class="input" id="ucLoginCode" inputmode="numeric" maxlength="8" placeholder="6 位验证码" autocomplete="off">' +
       '<button class="btn sm" id="ucSmsSend">发送验证码</button></div></div>' +
       '<div class="row gap-10"><button class="btn" id="ucSmsLogin">短信验证码登录并查询</button></div>' +
+      (state.ucVerify ?
+        '<div style="margin-top:14px"><div class="row gap-10" style="justify-content:space-between;align-items:center">' +
+        '<b>联通官方身份验证</b><button class="btn sm" id="ucVerifyCancel">取消验证</button></div>' +
+        '<div class="card-note">此区域由中国联通提供，请按页面提示完成图形验证；验证信息直接提交给联通。</div>' +
+        '<iframe id="ucVerifyFrame" title="联通官方身份验证" src="' + esc(state.ucVerify.url) + '" ' +
+        'sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" ' +
+        'style="width:100%;height:min(65vh,560px);min-height:320px;border:0;border-radius:12px;background:#fff"></iframe></div>' : '') +
       '</section>' + (state.ucLoginOpen ? '' : '</div>');
 
 
-    html += '<section class="card"><div class="card-head" id="ucCredToggle" style="cursor:pointer"><h2 class="card-title">查询凭据</h2>' +
-      '<span class="pill ' + (d.configured ? 'green' : '') + '">' + (d.configured ? '已配置' : '未配置') + '</span><span class="acc-caret">' + (state.ucCredOpen ? '▾' : '▸') + '</span></div>' +
-      (state.ucCredOpen ? '' : '<div style="display:none">') +
-      '<div class="card-note">在联通 App 登录后，从手机里 <b>Unicom/appid</b> 文件或抓包中取出 AppID 与 token_online 填入（仅保存在本机，不会上传）。Cookie 失效或约 2 小时后会自动用这份凭据重新登录；token_online 过期后需重新获取一次。</div>' +
-      '<div class="field"><label class="field-label">AppID' + (d.has_token ? '（已保存 ' + esc(d.appid) + '，留空不修改）' : '') + '</label>' +
-      '<input class="input" id="ucAppId" placeholder="联通 App 的 appId" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label">token_online' + (d.has_token ? '（已保存，留空不修改）' : '') + '</label>' +
-      '<input class="input" id="ucToken" type="password" placeholder="登录 token" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label">手机号（可选，共享套餐按号码统计）' + (d.phone ? '（当前 ' + esc(d.phone) + '）' : '') + '</label>' +
-      '<input class="input" id="ucPhone" inputmode="numeric" placeholder="11 位手机号" autocomplete="off"></div>' +
-      '<div class="row gap-10"><button class="btn primary" id="ucSave">保存并查询</button>' +
-      '<span class="card-note" style="margin-top:0">' + (d.cookie_fresh ? '登录态有效' : (d.has_token ? '下次查询会自动登录' : '')) + '</span></div>' +
-      "</section>" +
-      '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer;display:grid;place-items:center"><span style="display:block;width:26px;height:26px">' + svg('gear') + '</span></button></div>';
+    html += '<button id="ucFab" title="流量通知设置" style="position:fixed;right:18px;bottom:110px;width:58px;height:58px;border:none;border-radius:18px;background:var(--blue);color:#fff;font-size:26px;box-shadow:0 10px 28px rgba(0,137,123,.38);z-index:60;cursor:pointer;display:grid;place-items:center"><span style="display:block;width:26px;height:26px">' + svg('gear') + '</span></button></div>';
     box.innerHTML = html;
 
     const ot = el('ucLoginToggle'); if (ot) ot.addEventListener('click', () => { state.ucLoginOpen = !state.ucLoginOpen; render(); });
-    const ct = el('ucCredToggle'); if (ct) ct.addEventListener('click', () => { state.ucCredOpen = !state.ucCredOpen; render(); });
     const fab = el('ucFab'); if (fab) fab.addEventListener('click', () => { openModal('流量通知', overlayCardHtml()); bindOverlayControls(); });
     bindCarrierToggle();
     const queryBtn = el('ucQuery');
     if (queryBtn) queryBtn.addEventListener('click', () => runUnicomQuery(queryBtn));
+    // 联通官方图形/身份验证：后端回 need_verification 时内嵌官方
+    // loginRisk 验证页，把完整上下文 postMessage 给它，用户完成验证后
+    // 页面回 resultToken，再带 verification_id 重发原请求（不传密码）。
+    function ucShowVerify(res, action, mobile, rounds) {
+      if (!res || !res.need_verification) return false;
+      if (rounds >= 2) { toast('联通仍要求身份验证，请先在「中国联通」App 完成验证再试'); return true; }
+      state.ucVerify = Object.assign({}, res.verification, { action: action, mobile: mobile, rounds: rounds + 1 });
+      state.ucLoginOpen = true;
+      toast('请完成联通官方图形验证');
+      render();
+      return true;
+    }
+    async function ucVerifyRetry(resultToken) {
+      const v = state.ucVerify;
+      if (!v) return;
+      state.ucVerify = null;
+      const endpoint = v.action === 'send' ? '/api/unicom/login/sms/send'
+        : v.action === 'sms' ? '/api/unicom/login/sms' : '/api/unicom/login/password';
+      try {
+        const res = await api(endpoint, {
+          method: 'POST',
+          body: JSON.stringify({ mobile: v.mobile, verification_id: v.id, result_token: resultToken }),
+        });
+        if (ucShowVerify(res, v.action, v.mobile, v.rounds)) return;
+        if (v.action === 'send') {
+          toast((res && res.message) || '验证码已发送');
+        } else {
+          state.unicom = res;
+          toast('登录成功');
+        }
+        render();
+      } catch (e) {
+        toast(e.message);
+        render();
+      }
+    }
+    if (!window.__ucVerifyListener) {
+      window.__ucVerifyListener = true;
+      window.addEventListener('message', (event) => {
+        const frame = el('ucVerifyFrame');
+        if (!frame || !state.ucVerify) return;
+        if (event.origin !== 'https://img.client.10010.com' || event.source !== frame.contentWindow) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object') return;
+        if (data.code === 'myLoad') {
+          frame.contentWindow.postMessage(state.ucVerify.context, 'https://img.client.10010.com');
+        } else if (data.code === '0001') {
+          state.ucVerify = null;
+          toast('已取消联通身份验证');
+          render();
+        } else if (data.code === '0000' && typeof data.resultToken === 'string' && data.resultToken) {
+          ucVerifyRetry(data.resultToken);
+        }
+      });
+    }
+    const ucVerifyFrame = el('ucVerifyFrame');
+    if (ucVerifyFrame && state.ucVerify) {
+      ucVerifyFrame.addEventListener('load', () => {
+        if (state.ucVerify && ucVerifyFrame.contentWindow) {
+          ucVerifyFrame.contentWindow.postMessage(state.ucVerify.context, 'https://img.client.10010.com');
+        }
+      });
+    }
+    const ucVerifyCancel = el('ucVerifyCancel');
+    if (ucVerifyCancel) ucVerifyCancel.addEventListener('click', () => {
+      state.ucVerify = null;
+      toast('已取消联通身份验证');
+      render();
+    });
     const pwdBtn = el('ucPwdLogin');
     if (pwdBtn) pwdBtn.addEventListener('click', async () => {
       const mobile = ((el('ucLoginMobile') || {}).value || '').trim();
@@ -3783,10 +3849,12 @@
       pwdBtn.disabled = true;
       pwdBtn.textContent = '登录中…';
       try {
-        state.unicom = await api('/api/unicom/login/password', {
+        const res = await api('/api/unicom/login/password', {
           method: 'POST',
           body: JSON.stringify({ mobile: mobile, password: password }),
         });
+        if (ucShowVerify(res, 'password', mobile, 0)) return;
+        state.unicom = res;
         const inp = el('ucLoginPassword'); if (inp) inp.value = '';
         toast('登录成功');
         render();
@@ -3807,6 +3875,7 @@
           method: 'POST',
           body: JSON.stringify({ mobile: mobile }),
         });
+        if (ucShowVerify(res, 'send', mobile, 0)) return;
         toast((res && res.message) || '验证码已发送');
       } catch (e) {
         toast(e.message);
@@ -3823,10 +3892,12 @@
       smsBtn.disabled = true;
       smsBtn.textContent = '登录中…';
       try {
-        state.unicom = await api('/api/unicom/login/sms', {
+        const res = await api('/api/unicom/login/sms', {
           method: 'POST',
           body: JSON.stringify({ mobile: mobile, code: code }),
         });
+        if (ucShowVerify(res, 'sms', mobile, 0)) return;
+        state.unicom = res;
         const inp = el('ucLoginCode'); if (inp) inp.value = '';
         toast('登录成功');
         render();
@@ -3845,29 +3916,6 @@
         toast('已重置流量基准');
       } catch (e) { toast(e.message); }
     });
-    const saveBtn = el('ucSave');
-    if (saveBtn) saveBtn.addEventListener('click', async () => {
-      const body = {};
-      const appid = (el('ucAppId') || {}).value || '';
-      const token = (el('ucToken') || {}).value || '';
-      const phone = (el('ucPhone') || {}).value || '';
-      if (appid.trim()) body.appid = appid.trim();
-      if (token.trim()) body.token_online = token.trim();
-      if (phone.trim()) body.phone = phone.trim();
-      if (!body.appid && !body.token_online && !body.phone) { toast('请填写 AppID 或 token_online'); return; }
-      saveBtn.disabled = true;
-      saveBtn.textContent = '保存中…';
-      try {
-        state.unicom = await api('/api/unicom', { method: 'PUT', body: JSON.stringify(body) });
-        toast('凭据已保存');
-        await runUnicomQuery(saveBtn);
-      } catch (e) {
-        toast(e.message);
-        saveBtn.disabled = false;
-        saveBtn.textContent = '保存并查询';
-      }
-    });
-
   }
 
   function overlayFormValues() {
