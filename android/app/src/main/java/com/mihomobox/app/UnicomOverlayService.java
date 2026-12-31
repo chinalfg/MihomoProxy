@@ -31,11 +31,14 @@ import mobilebox.Mobilebox;
  * display is the single 「流量通知」notification (shared channel+ID
  * with the VPN service's foreground notification, so the shade never
  * shows a separate 「Mihomo Proxy 运行中」entry).
- * Original update logic: this service refreshes the notification
- * text every 15 seconds via POST /api/unicom/overlay/query; the Go
+ * Update logic: this service refreshes the notification text once
+ * per minute, aligned just after the minute boundary (the template's
+ * t2 clock only changes per minute, carrier data re-queries are
+ * minute-granular too), via POST /api/unicom/overlay/query; the Go
  * backend re-queries carrier data only when the configured interval
  * (minutes, default 5) has elapsed, on restart, or 60 seconds after
- * a failure.
+ * a failure. Unchanged text does not re-post the notification.
+ * Saving settings still applies immediately via ACTION_REFRESH.
  */
 public class UnicomOverlayService extends Service {
     public static final String ACTION_START = "com.mihomobox.app.OVERLAY_START";
@@ -54,7 +57,11 @@ public class UnicomOverlayService extends Service {
     private final Runnable pollTask = () -> {
         if (!running) return;
         refresh();
-        handler.postDelayed(this.pollTask, 15000L);
+        // 对齐到下一分钟边界后 1 秒：t2（HH:mm）刚翻页就刷，
+        // 每分钟只唤醒一次（旧版 15 秒一次，文本没变也重发通知）。
+        long now = System.currentTimeMillis();
+        long delay = 60_000L - (now % 60_000L) + 1_000L;
+        handler.postDelayed(this.pollTask, delay);
     };
 
     public static boolean isRunning() {
@@ -131,8 +138,14 @@ public class UnicomOverlayService extends Service {
         } catch (Throwable ignored) { }
     }
 
+    private volatile boolean textPushed = false;
+
     private void pushTextToNotifications(String text) {
-        lastText = text == null ? "" : text;
+        String next = text == null ? "" : text;
+        // 文本没变不重发通知（停止按钮随 VPN 启停走 refreshNotification，不受影响）
+        if (textPushed && next.equals(lastText)) return;
+        textPushed = true;
+        lastText = next;
         // 同一条共用通知：VPN 在时由它刷新（带停止按钮），不在时自己刷新
         MihomoVpnService.updateOverlayText(lastText);
         if (!MihomoVpnService.isNotificationActive()) {
@@ -176,7 +189,7 @@ public class UnicomOverlayService extends Service {
         }
         running = true;
         handler.removeCallbacks(pollTask);
-        handler.post(pollTask); // 启动立即刷新一轮，之后每 15 秒
+        handler.post(pollTask); // 启动立即刷新一轮，之后每分钟对齐边界刷
         log("info", "流量通知已启动");
         return START_STICKY;
     }

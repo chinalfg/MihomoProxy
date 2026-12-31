@@ -1,8 +1,13 @@
 package mobilebox
 
 import (
+	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -61,5 +66,54 @@ func TestStatsPIDChangeRebaselines(t *testing.T) {
 	}
 	if s.cpuPID != os.Getpid() || s.cpuHist != nil {
 		t.Fatalf("baseline not rebuilt: pid=%d hist=%v", s.cpuPID, s.cpuHist)
+	}
+}
+
+// 首页每秒流量轮询必须合并：并发请求只打一次内核 /connections，
+// 900ms 内复用缓存，过期后才再打。
+func TestTrafficSummaryCoalesces(t *testing.T) {
+	var hits atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		fmt.Fprint(w, `{"downloadTotal":1000,"uploadTotal":200,"connections":[{},{},{}]}`)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	oldPort := ctlPort
+	ctlPort = ln.Addr().(*net.TCPAddr).Port
+	defer func() { ctlPort = oldPort; markCtlUp() }()
+	markCtlUp()
+
+	s := &appState{}
+	s.runningFlag.Store(true)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := s.trafficSummary(); got.downloadTotal != 1000 || got.count != 3 {
+				t.Errorf("summary = %+v", got)
+			}
+		}()
+	}
+	wg.Wait()
+	if hits.Load() != 1 {
+		t.Fatalf("concurrent polls hit core %d times, want 1", hits.Load())
+	}
+	_ = s.trafficSummary()
+	if hits.Load() != 1 {
+		t.Fatalf("cached poll hit core again: %d", hits.Load())
+	}
+	s.ovMu.Lock()
+	s.ovConnsAt = time.Now().Add(-time.Second)
+	s.ovMu.Unlock()
+	_ = s.trafficSummary()
+	if hits.Load() != 2 {
+		t.Fatalf("stale cache did not refetch: hits=%d", hits.Load())
 	}
 }

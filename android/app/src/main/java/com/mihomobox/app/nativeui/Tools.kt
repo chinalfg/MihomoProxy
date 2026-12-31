@@ -794,12 +794,14 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = fals
     }
 
     LaunchedEffect(Unit) { load(silent = false) }
-    // 自动轮询 4 秒一次（降 CPU）；离开页面或关掉开关即停
-    LaunchedEffect(auto) {
-        if (!auto) return@LaunchedEffect
+    // 自动轮询 4 秒一次（降 CPU）；离开页面、关掉开关或退后台即停，
+    // 回前台立即刷一次再继续（load 自带 refreshing 守卫，不会与首拉重叠）
+    val foreground = rememberAppForeground()
+    LaunchedEffect(auto, foreground) {
+        if (!auto || !foreground) return@LaunchedEffect
         while (true) {
-            delay(4000)
             load(silent = true)
+            delay(4000)
         }
     }
 
@@ -1130,12 +1132,14 @@ fun LogsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
     }
 
     LaunchedEffect(Unit) { load(append = false, silent = false) }
-    // 实时刷新 4 秒增量拉取（降 CPU）；暂停或离开页面即停
-    LaunchedEffect(paused) {
-        if (paused) return@LaunchedEffect
+    // 实时刷新 4 秒增量拉取（降 CPU）；暂停、离开页面或退后台即停，
+    // 回前台立即增量拉一次再继续（load 自带 loading 守卫）
+    val foreground = rememberAppForeground()
+    LaunchedEffect(paused, foreground) {
+        if (paused || !foreground) return@LaunchedEffect
         while (true) {
-            delay(4000)
             load(append = true, silent = true)
+            delay(4000)
         }
     }
     val filteredLogs = if (levelFilter == "all") {

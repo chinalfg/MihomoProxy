@@ -419,6 +419,29 @@ fun ThemedRoot(content: @Composable () -> Unit) {
     }
 }
 
+/**
+ * 前后台感知（省电）：退后台/息屏时 Activity 走 ON_STOP，全部页面轮询
+ * 据此暂停，不在后台打内核控制接口；回前台 ON_START 恢复，
+ * LaunchedEffect 重启立即拉一次。组合在后台不销毁，必须靠这个守卫。
+ */
+@Composable
+internal fun rememberAppForeground(): Boolean {
+    var foreground by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalContext.current as? ComponentActivity
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> foreground = true
+                Lifecycle.Event.ON_STOP -> foreground = false
+                else -> {}
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+    return foreground
+}
+
 @Composable
 fun AppShell(openPage: String? = null) {
     val state = remember { AppState() }
@@ -475,21 +498,7 @@ fun AppShell(openPage: String? = null) {
         )
     }
 
-    // 前后台感知：进后台暂停全部轮询（别在后台打内核控制接口），
-    // 回前台 LaunchedEffect 重启立即拉一次。
-    var foreground by remember { mutableStateOf(true) }
-    val lifecycleOwner = LocalContext.current as? ComponentActivity
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> foreground = true
-                Lifecycle.Event.ON_STOP -> foreground = false
-                else -> {}
-            }
-        }
-        lifecycleOwner?.lifecycle?.addObserver(observer)
-        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
-    }
+    val foreground = rememberAppForeground()
 
     // 2 秒轮询 overview 刷新运行状态/内存/CPU；失败静默。
     LaunchedEffect(foreground) {
@@ -615,6 +624,9 @@ fun AppShell(openPage: String? = null) {
             } else when (tab) {
                 Tab.HOME -> HomePage(
                     state = state,
+                    // 切 tab/进子页时 when 分支互斥、HomePage 离开组合自动停；
+                    // 抽屉（sheetPage）只是覆盖、首页组合还活着，靠 visible 停每秒轮询
+                    visible = foreground && sheetPage == null && !showCompliance,
                     onOpenProxies = { tab = Tab.PROXIES },
                     onOpenTool = { label ->
                         when (label) {
@@ -805,6 +817,7 @@ private fun RefreshCircleIcon(
 @Composable
 private fun HomePage(
     state: AppState,
+    visible: Boolean,
     onOpenProxies: () -> Unit,
     onOpenTool: (String) -> Unit,
 ) {
@@ -826,10 +839,19 @@ private fun HomePage(
     var downSpeed by remember { mutableStateOf(0.0) }
     var upSpeed by remember { mutableStateOf(0.0) }
     var speedHist by remember { mutableStateOf<List<Float>>(emptyList()) }
+    // 启停才清零（退后台/开抽屉不清历史，回前台折线还在）
     LaunchedEffect(state.running) {
         downSpeed = 0.0; upSpeed = 0.0; speedHist = emptyList()
         if (!state.running) {
             downTotal = 0.0; upTotal = 0.0; connCount = 0
+        }
+    }
+    // 只在前台且首页可见（无抽屉覆盖）时每秒拉；退后台/息屏/开抽屉即停，
+    // 回前台重启 effect 立即拉一次。prev 随 effect 重建，不会拿后台
+    // 期间的累计差算出假速率尖峰。
+    LaunchedEffect(state.running, visible) {
+        if (!state.running || !visible) {
+            downSpeed = 0.0; upSpeed = 0.0
             return@LaunchedEffect
         }
         var prevDown = -1.0

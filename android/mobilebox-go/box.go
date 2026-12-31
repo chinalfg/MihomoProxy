@@ -30,9 +30,11 @@ import (
 //go:embed web seed.yaml preset
 var embedded embed.FS
 
+// ctlPort 是 var 而非常量：单测要把控制接口指向本地桩服务器。
+var ctlPort = 19090
+
 const (
 	ctlHost   = "127.0.0.1"
-	ctlPort   = 19090
 	tunAddr4  = "172.19.0.1/30"
 	tunAddr6  = "fdfe:dcba:9876::1/126"
 	seedName  = "默认配置"
@@ -126,6 +128,7 @@ type appState struct {
 	pgMu        sync.Mutex // 代理组裁剪接口缓存+单飞
 	pgCache     []byte
 	pgCacheAt   time.Time
+	tsMu        sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
 	ext         extCoreState
 
 	logMu  sync.Mutex

@@ -308,7 +308,7 @@ func (s *appState) handleOverlayToggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.overlayPayload(cfg, st))
 }
 
-// handleOverlayQuery is called by the Android service every 15 seconds
+// handleOverlayQuery is called by the Android service once a minute
 // to refresh the notification text. Carrier data is re-queried only
 // when interval_min has elapsed since the last successful query, on
 // the first tick after (re)starting the notification, or 60 seconds

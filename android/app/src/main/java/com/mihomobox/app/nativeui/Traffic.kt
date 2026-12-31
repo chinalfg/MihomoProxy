@@ -140,7 +140,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     var tcPassword by remember { mutableStateOf("") }
     var tcCode by remember { mutableStateOf("") }
     // 流量通知表单（契约 GET/PUT /api/unicom/overlay）。
-    // 原版更新逻辑：通知每 15 秒刷新文字，运营商数据按查询间隔
+    // 更新逻辑：通知每分钟刷新文字（对齐分钟边界），运营商数据按查询间隔
     // （分钟，默认 5，1-1440）到期才重查。
     var ovIntervalMin by remember { mutableStateOf(5) }
     var ovIntervalText by remember { mutableStateOf("5") }
@@ -388,9 +388,11 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
             loadOverlay(syncForm = overlay == null)
         }
     }
-    // 抽屉打开期间轮询服务运行状态。
-    LaunchedEffect(overlayOpen) {
-        while (overlayOpen) {
+    // 抽屉打开期间轮询服务运行状态（只读本地 volatile 标志、无网络；
+    // 退后台仍停，省每秒唤醒）。
+    val foreground = rememberAppForeground()
+    LaunchedEffect(overlayOpen, foreground) {
+        while (overlayOpen && foreground) {
             delay(1000)
             refreshBridge()
         }
@@ -995,7 +997,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                         maxLength = 4,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Note("通知每 15 秒刷新文字，运营商数据每 $ovIntervalMin 分钟查询一次。")
+                    Note("通知每分钟刷新文字，运营商数据每 $ovIntervalMin 分钟查询一次。")
                     Spacer(Modifier.height(12.dp))
                     TrafficField(
                         label = "通知显示内容模板",

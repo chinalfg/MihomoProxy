@@ -375,6 +375,42 @@ func (s *appState) ctlGetCached(path string) map[string]any {
 	return fresh
 }
 
+// trafficSummary serves the home page's per-second traffic poll.
+// Totals + connection count only exist on the core's /connections,
+// which serializes every live connection — there is no lighter totals
+// source (/traffic streams per-second rates only, no totals/count, and
+// dance-rs compatibility is unverified). So coalesce instead: a 900ms
+// cache shared with overview's ovConns plus singleflight (tsMu held
+// across the fetch, waiters then hit the fresh cache). The home poll
+// (1s) plus overview (2s) plus any second client now cause at most
+// ~1 core /connections fetch per 900ms instead of one per request,
+// and a fetch also refreshes overview's 10s cache. 900ms < the 1s
+// poll period, so the displayed rate stays per-second fresh.
+func (s *appState) trafficSummary() connSummary {
+	s.tsMu.Lock()
+	defer s.tsMu.Unlock()
+	s.ovMu.Lock()
+	cached, at := s.ovConns, s.ovConnsAt
+	s.ovMu.Unlock()
+	if !at.IsZero() && time.Since(at) < 900*time.Millisecond {
+		return cached
+	}
+	fresh := s.ctlGetConnSummary()
+	if !s.isRunning() {
+		return fresh
+	}
+	// 内核卡顿时 ctl 失败回零值：回退旧缓存，别让流量/连接数闪 0；
+	// 不更新时间戳，下一轮重试（ctlDown 冷却期内不打网络）。
+	if fresh.count == 0 && fresh.downloadTotal == 0 && fresh.uploadTotal == 0 &&
+		(cached.count != 0 || cached.downloadTotal != 0 || cached.uploadTotal != 0) {
+		return cached
+	}
+	s.ovMu.Lock()
+	s.ovConns, s.ovConnsAt = fresh, time.Now()
+	s.ovMu.Unlock()
+	return fresh
+}
+
 // connSummaryCached serves the /connections totals from a 10s cache.
 func (s *appState) connSummaryCached() connSummary {
 	s.ovMu.Lock()
