@@ -761,6 +761,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         if (params == null) params = parseParams(state.overview)
     }
     var delayTimeout by remember { mutableStateOf(5000) }
+    // 延迟测试地址（Web 壳 delay-probe.js 同款）：空=自动（国内百度/国外 gstatic）
+    var delayProbeUrl by remember { mutableStateOf("") }
+    var showDelayUrlDialog by remember { mutableStateOf(false) }
     var portDialog by remember { mutableStateOf<Pair<String, String>?>(null) } // key to 标题
     var showLogLevel by remember { mutableStateOf(false) }
     var showDelayDialog by remember { mutableStateOf(false) }
@@ -847,6 +850,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         ThemeStore.init(context)
         ThemeStore.syncFromBackend(force = true)
         delayTimeout = ThemeStore.delayTimeoutMs()
+        try {
+            delayProbeUrl = Api.request("GET", "/api/delay-probe").optString("url", "")
+        } catch (e: Exception) {
+            // 读不到按自动显示，保存时后端会校验
+        }
         loadKernelSettings()
     }
 
@@ -1025,6 +1033,14 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         ValueRow(p, "日志等级", ps.logLevel, busy == null) { showLogLevel = true }
                         ValueRow(p, "延迟测试超时", "$delayTimeout ms", busy == null) {
                             showDelayDialog = true
+                        }
+                        ValueRow(
+                            p, "延迟测试地址",
+                            delayProbeUrl.ifBlank { "自动" },
+                            busy == null,
+                            desc = if (delayProbeUrl.isBlank()) "国内百度 / 国外 gstatic" else null,
+                        ) {
+                            showDelayUrlDialog = true
                         }
                     }
                 }
@@ -1230,6 +1246,33 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                 ThemeStore.setDelayTimeoutMs(v)
                 delayTimeout = v
                 toast(context, "延迟测试超时已设为 $v ms")
+            }
+        }
+    }
+    if (showDelayUrlDialog) {
+        InputDialog(
+            p,
+            title = "延迟测试地址",
+            label = "留空自动选择（国内百度 / 国外 gstatic）",
+            initial = delayProbeUrl,
+            onDismiss = { showDelayUrlDialog = false },
+        ) { input ->
+            showDelayUrlDialog = false
+            val v = input.trim()
+            scope.launch {
+                try {
+                    val out = Api.request(
+                        "PUT", "/api/delay-probe", JSONObject().put("url", v),
+                    )
+                    delayProbeUrl = out.optString("url", v)
+                    toast(
+                        context,
+                        if (delayProbeUrl.isBlank()) "已恢复自动选择测速地址"
+                        else "测速地址已设为 $delayProbeUrl",
+                    )
+                } catch (e: Exception) {
+                    toast(context, friendlyError(e), long = true)
+                }
             }
         }
     }

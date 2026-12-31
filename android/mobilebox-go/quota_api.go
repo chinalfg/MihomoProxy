@@ -234,8 +234,15 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	prefix := "/api/mihomo/"
 	suffix := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	target := fmt.Sprintf("http://%s:%d/%s", ctlHost, ctlPort, suffix)
-	if r.URL.RawQuery != "" {
-		target += "?" + r.URL.RawQuery
+	rawQuery := r.URL.RawQuery
+	// 测速地址改写（Web 壳同款）：国内免流直连节点连不到 gstatic，
+	// 转发 /proxies/<name>/delay 时按节点改用百度，自定义地址优先。
+	// delay_probe.go 写好后一直没接进转发层，测速全超时就是这个。
+	if r.Method == http.MethodGet {
+		rawQuery = s.rewriteDelayProbe(suffix, rawQuery)
+	}
+	if rawQuery != "" {
+		target += "?" + rawQuery
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
 	if len(body) > 8<<20 {
