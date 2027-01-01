@@ -169,54 +169,6 @@ private fun ResItemRow(title: String, sub: String, onClick: () -> Unit) {
     }
 }
 
-/**
- * QX 规则行：内容左（粗）、类型紫徽章、策略橙徽章（FINAL 绿）、链图标，
- * 下方小字保留前置/后置与 no-resolve，行间发丝分隔线。只改样式，
- * 点击仍走原编辑弹窗，数据/保存逻辑不动。
- */
-@Composable
-private fun ResRuleRow(
-    rule: JSONObject,
-    meta: String,
-    showDivider: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val type = rule.optString("type")
-    val value = rule.optString("value")
-    Column(modifier) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .clickable { onClick() }.padding(horizontal = 4.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    value.ifBlank { type }, fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold, color = TextMain,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (meta.isNotBlank()) {
-                    Text(
-                        meta, fontSize = 11.5.sp, color = TextSub, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 1.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            QxBadge(type, QxBadgeType)
-            Spacer(Modifier.width(6.dp))
-            QxBadge(rule.optString("target"), qxPolicyColor(type))
-            Spacer(Modifier.width(8.dp))
-            LineIcon(LineIconKind.CHAIN, color = TextSub, modifier = Modifier.size(16.dp))
-        }
-        if (showDivider) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
-        }
-    }
-}
-
 @Composable
 private fun ResSectionTitle(text: String) {
     Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
@@ -337,15 +289,9 @@ private fun ResChoiceRow(label: String, value: String, options: List<String>, on
 /**
  * @param profile 作用配置名，空串=当前启用配置（后端回填实际名）
  * @param extend true=扩展页（脚本选择+附加规则+全局规则控制），false=配置资源菜单
- * @param initialSection 首页大卡直达子页（如 rules=附加规则），返回先回菜单根页
  */
 @Composable
-fun ResourcesPage(
-    profile: String,
-    extend: Boolean,
-    onBack: () -> Unit,
-    initialSection: String? = null,
-) {
+fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var resProfile by remember { mutableStateOf(profile) }
@@ -355,15 +301,7 @@ fun ResourcesPage(
     var loadError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     // 子页栈：menu/extend 为根，其余 rules/scripts/proxies/providers/filters/icons/globalrules
-    var stack by remember {
-        mutableStateOf(
-            when {
-                extend -> listOf("extend")
-                initialSection == "rules" -> listOf("menu", "rules")
-                else -> listOf("menu")
-            }
-        )
-    }
+    var stack by remember { mutableStateOf(listOf(if (extend) "extend" else "menu")) }
     val section = stack.last()
     fun push(s: String) { stack = stack + s }
     fun pop() { if (stack.size > 1) stack = stack.dropLast(1) else onBack() }
@@ -658,11 +596,11 @@ fun ResourcesPage(
                         } else {
                             WhiteCard {
                                 rules.forEachIndexed { i, r ->
-                                    ResRuleRow(
-                                        rule = r,
-                                        meta = (if (r.optString("position") == "append") "后置" else "前置") +
-                                            if (r.optBoolean("no_resolve")) " · no-resolve" else "",
-                                        showDivider = i < rules.lastIndex,
+                                    ResItemRow(
+                                        "${r.optString("type")}  ${r.optString("value")}",
+                                        "→ ${r.optString("target")}" +
+                                            (if (r.optBoolean("no_resolve")) " · no-resolve" else "") +
+                                            " · " + if (r.optString("position") == "append") "后置" else "前置",
                                     ) { editKind = "rule"; editIndex = i }
                                 }
                             }
@@ -694,11 +632,11 @@ fun ResourcesPage(
                         } else {
                             WhiteCard {
                                 rules.forEachIndexed { i, r ->
-                                    ResRuleRow(
-                                        rule = r,
-                                        meta = (if (r.optString("position") == "append") "后置" else "前置") +
-                                            if (r.optBoolean("no_resolve")) " · no-resolve" else "",
-                                        showDivider = i < rules.lastIndex,
+                                    ResItemRow(
+                                        "${r.optString("type")}  ${r.optString("value")}",
+                                        "→ ${r.optString("target")}" +
+                                            (if (r.optBoolean("no_resolve")) " · no-resolve" else "") +
+                                            " · " + if (r.optString("position") == "append") "后置" else "前置",
                                     ) { editKind = "rule"; editIndex = i }
                                 }
                             }
@@ -751,16 +689,22 @@ fun ResourcesPage(
                                                 }
                                             },
                                         )
-                                        ResRuleRow(
-                                            rule = r,
-                                            meta = if (r.optBoolean("no_resolve")) {
-                                                "no-resolve"
-                                            } else {
-                                                ""
-                                            },
-                                            showDivider = false,
-                                            modifier = Modifier.weight(1f),
-                                        ) { editKind = "grule"; editIndex = i }
+                                        Column(
+                                            Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                                .clickable { editKind = "grule"; editIndex = i }
+                                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                                        ) {
+                                            Text(
+                                                "${r.optString("type")}  ${r.optString("value")}",
+                                                fontSize = 14.sp, color = TextMain,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "→ ${r.optString("target")}" +
+                                                    if (r.optBoolean("no_resolve")) " · no-resolve" else "",
+                                                fontSize = 12.sp, color = TextSub,
+                                            )
+                                        }
                                         TextButton(
                                             enabled = !busy,
                                             onClick = {
