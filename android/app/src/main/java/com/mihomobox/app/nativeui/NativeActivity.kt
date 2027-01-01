@@ -124,7 +124,7 @@ val TileColor: Color
 /** 旧版界面 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
  *  路径照抄 旧版界面 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
  *  不再用文字符号/实心 material 图标。 */
-enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES }
+enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES, CHIP }
 
 @Composable
 fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
@@ -192,6 +192,14 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
                 line(4f, 6f, 20f, 6f)
                 line(4f, 12f, 20f, 12f)
                 line(4f, 18f, 13f, 18f)
+            }
+            LineIconKind.CHIP -> {
+                path {
+                    move(9f, 7f); to(15f, 7f); to(17f, 9f); to(17f, 15f)
+                    to(15f, 17f); to(9f, 17f); to(7f, 15f); to(7f, 9f); close()
+                }
+                listOf(10f, 14f).forEach { x -> line(x, 3f, x, 7f); line(x, 17f, x, 21f) }
+                listOf(10f, 14f).forEach { y -> line(3f, y, 7f, y); line(17f, y, 21f, y) }
             }
         }
     }
@@ -664,6 +672,7 @@ fun AppShell(openPage: String? = null) {
                 val back = { subPage = null }
                 when {
                     sub == "traffic" -> TrafficPage(state, back)
+                    sub == "cores" -> CoreManagerPage(state, back)
                     sub == "resources" -> ResourcesPage(resProfile, resExtend, back)
                     else -> { subPage = null }
                 }
@@ -677,6 +686,7 @@ fun AppShell(openPage: String? = null) {
                     onOpenTool = { label ->
                         when (label) {
                             "流量监控" -> subPage = "traffic"
+                            "内核管理" -> subPage = "cores"
                             "自定义 Host" -> sheetPage = "host"
                             "活跃连接" -> sheetPage = "conns"
                             else -> sheetPage = "logs"
@@ -1584,6 +1594,10 @@ private fun HomePage(
                 Triple(
                     "日志", LineIconKind.RULES,
                     if (dark) Color(0xFFB6A4FF) else Color(0xFF6D4EE8),
+                ),
+                Triple(
+                    "内核管理", LineIconKind.CHIP,
+                    if (dark) Color(0xFF7FD1C0) else Color(0xFF12836F),
                 ),
             ).forEach { (label, kind, iconColor) ->
                 Column(

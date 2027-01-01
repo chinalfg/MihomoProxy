@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
@@ -2622,8 +2623,9 @@ private data class CoreEntry(
 )
 
 @Composable
-fun SettingsPage(
+fun CoreManagerPage(
     state: AppState,
+    onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2633,8 +2635,6 @@ fun SettingsPage(
     var importedCore by remember { mutableStateOf<CoreEntry?>(null) }
     var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
     var coreDeleteBusy by remember { mutableStateOf(false) }
-    // 手风琴单开（同 旧版界面 toolsTab）：点行展开、再点收起、开新行关旧行。
-    var openSection by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadCores() {
         try {
@@ -2819,6 +2819,143 @@ fun SettingsPage(
         )
     }
 
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape)
+                        .background(SoftColor.copy(alpha = 0.55f))
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) { Text("‹", fontSize = 20.sp, color = TextMain, maxLines = 1) }
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("内核管理", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                    Text("Dance RS / 导入 / 切换内核", fontSize = 12.sp, color = TextSub)
+                }
+            }
+        }
+        item {
+            WhiteCard(contentPadding = 14.dp) {
+    Column(Modifier.padding(horizontal = 6.dp)) {
+        when {
+            cores == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = Teal, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("正在读取…", color = TextSub)
+            }
+            cores!!.isEmpty() -> Text("没有可用内核", color = TextSub)
+            else -> Column {
+                cores!!.forEach { c ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (c.id == currentCore) SoftColor
+                                else Color.Transparent
+                            )
+                            .clickable(enabled = c.id != currentCore) {
+                                scope.launch {
+                                    try {
+                                        val res = Api.request(
+                                            "PUT", "/api/cores/current",
+                                            JSONObject().put("id", c.id),
+                                        )
+                                        currentCore = c.id
+                                        Toast.makeText(
+                                            context,
+                                            if (res.optBoolean("restarting")) {
+                                                "已切换内核，正在重启…"
+                                            } else {
+                                                "已切换内核"
+                                            },
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        loadCores()
+                                    } catch (e: Exception) {
+                                        showErrorToast(context, e)
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, color = TextMain, fontWeight = FontWeight.SemiBold)
+                            val meta = listOf(
+                                c.version.ifBlank { "版本未知" },
+                                c.arch,
+                                if (c.size > 0) fmtBytes(c.size) else "",
+                                if (c.preset) "预置" else "",
+                            ).filter { it.isNotBlank() }.joinToString(" · ")
+                            Text(meta, fontSize = 12.sp, color = TextSub)
+                        }
+                        if (c.id == currentCore) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "当前内核",
+                                tint = Teal,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        if (!c.preset) {
+                            IconButton(
+                                enabled = !coreDeleteBusy,
+                                onClick = { deletingCore = c },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "删除内核 ${c.name}",
+                                    tint = Color(0xFFC62828),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 导入入口常显：旧版只在列表非空时显示，列表读取失败/为空
+        // 时整个入口消失，看着像导入功能没了。
+        Spacer(Modifier.height(10.dp))
+        Button(
+            enabled = !importingCore,
+            onClick = {
+                try {
+                    corePicker.launch(arrayOf("*/*"))
+                } catch (e: Exception) {
+                    showErrorToast(context, e)
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Teal),
+        ) {
+            Text(if (importingCore) "导入中…" else "导入内核文件")
+        }
+        Text(
+            "支持裸内核、.gz、.tar.gz、.zip（arm64）",
+            fontSize = 12.sp,
+            color = TextSub,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+fun SettingsPage(
+    state: AppState,
+) {
+    // 手风琴单开（同 旧版界面 toolsTab）：点行展开、再点收起、开新行关旧行。
+    var openSection by remember { mutableStateOf<String?>(null) }
+
     // 手风琴行/展开区：网络/常规两组都在组卡内直接展开，不跳子页、
     // 不再生成新框（无固定高窗格、无内层卡、无内层滚动）；展开内容按
     // 自然高度铺在组卡里，跟着设置页整页一起滚动。运行参数/DNS/嗅探
@@ -2912,113 +3049,6 @@ fun SettingsPage(
                 accRow("options", "config", "选项", "跳过证书验证、阻止 QUIC、HTTP/2")
                 accBody("options") {
                     Box(Modifier.padding(horizontal = 6.dp)) { OptionsBody(state) }
-                }
-                accDivider()
-                accRow("cores", "chip", "内核管理", "Dance RS / 导入 / 切换内核")
-                accBody("cores") {
-                    Column(Modifier.padding(horizontal = 6.dp)) {
-                        when {
-                            cores == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(color = Teal, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Text("正在读取…", color = TextSub)
-                            }
-                            cores!!.isEmpty() -> Text("没有可用内核", color = TextSub)
-                            else -> Column {
-                                cores!!.forEach { c ->
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                if (c.id == currentCore) SoftColor
-                                                else Color.Transparent
-                                            )
-                                            .clickable(enabled = c.id != currentCore) {
-                                                scope.launch {
-                                                    try {
-                                                        val res = Api.request(
-                                                            "PUT", "/api/cores/current",
-                                                            JSONObject().put("id", c.id),
-                                                        )
-                                                        currentCore = c.id
-                                                        Toast.makeText(
-                                                            context,
-                                                            if (res.optBoolean("restarting")) {
-                                                                "已切换内核，正在重启…"
-                                                            } else {
-                                                                "已切换内核"
-                                                            },
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
-                                                        loadCores()
-                                                    } catch (e: Exception) {
-                                                        showErrorToast(context, e)
-                                                    }
-                                                }
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(c.name, color = TextMain, fontWeight = FontWeight.SemiBold)
-                                            val meta = listOf(
-                                                c.version.ifBlank { "版本未知" },
-                                                c.arch,
-                                                if (c.size > 0) fmtBytes(c.size) else "",
-                                                if (c.preset) "预置" else "",
-                                            ).filter { it.isNotBlank() }.joinToString(" · ")
-                                            Text(meta, fontSize = 12.sp, color = TextSub)
-                                        }
-                                        if (c.id == currentCore) {
-                                            Icon(
-                                                Icons.Filled.Check,
-                                                contentDescription = "当前内核",
-                                                tint = Teal,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        if (!c.preset) {
-                                            IconButton(
-                                                enabled = !coreDeleteBusy,
-                                                onClick = { deletingCore = c },
-                                                modifier = Modifier.size(36.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Delete,
-                                                    contentDescription = "删除内核 ${c.name}",
-                                                    tint = Color(0xFFC62828),
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        // 导入入口常显：旧版只在列表非空时显示，列表读取失败/为空
-                        // 时整个入口消失，看着像导入功能没了。
-                        Spacer(Modifier.height(10.dp))
-                        Button(
-                            enabled = !importingCore,
-                            onClick = {
-                                try {
-                                    corePicker.launch(arrayOf("*/*"))
-                                } catch (e: Exception) {
-                                    showErrorToast(context, e)
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Teal),
-                        ) {
-                            Text(if (importingCore) "导入中…" else "导入内核文件")
-                        }
-                        Text(
-                            "支持裸内核、.gz、.tar.gz、.zip（arm64）",
-                            fontSize = 12.sp,
-                            color = TextSub,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
                 }
             }
         }
