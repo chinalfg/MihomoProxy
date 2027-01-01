@@ -193,7 +193,7 @@ func defaultKernelSettings() map[string]any {
 		"respect_rules":      false,
 		"nameserver_policy":  map[string]any{},
 		"sniffer_enable":     false,
-		"sniffer_override":   false,
+		"sniffer_override":   true,
 		"sniff_http":         true,
 		"sniff_tls":          true,
 		"sniff_quic":         false,

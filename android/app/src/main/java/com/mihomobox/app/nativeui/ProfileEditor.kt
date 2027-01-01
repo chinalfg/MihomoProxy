@@ -994,6 +994,10 @@ internal fun ProfileEditPage(
     onOpenYaml: (Profile) -> Unit,
     onOpenResources: (String, Boolean) -> Unit,
     onOpenHost: () -> Unit,
+    // YAML 弹窗保存成功后父级递增：本页只刷新 structure 与链接框，
+    // 不整页重建，基本信息未保存输入不丢；分区草稿以新基准重建，
+    // 防旧草稿保存时覆盖刚粘贴的内容。
+    yamlSavedEpoch: Int = 0,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1065,6 +1069,16 @@ internal fun ProfileEditPage(
     }
 
     LaunchedEffect(Unit) { loadStructure() }
+
+    LaunchedEffect(yamlSavedEpoch) {
+        if (yamlSavedEpoch > 0) {
+            reloadEpoch++
+            loadStructure()
+            // 粘贴可能反向同步了链接：链接框跟随实际值（正在编辑
+            // 未保存链接时 refreshBasicSourceUrl 不覆盖输入）。
+            refreshBasicSourceUrl()
+        }
+    }
 
     LaunchedEffect(catalogEpoch) {
         if (FieldCatalogCache.loaded) {
@@ -1152,6 +1166,12 @@ internal fun ProfileEditPage(
             Toast.makeText(context, "配置名称不能为空", Toast.LENGTH_SHORT).show()
             return
         }
+        if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) {
+            Toast.makeText(
+                context, "订阅链接仅支持 http/https 完整链接，请检查链接", Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         val interval = if (intervalRaw.isEmpty()) 0 else intervalRaw.toIntOrNull()
         if (interval == null || interval < 0) {
             Toast.makeText(context, "自动更新间隔填分钟数，0 或留空表示关闭", Toast.LENGTH_SHORT).show()
@@ -1172,6 +1192,7 @@ internal fun ProfileEditPage(
             Toast.makeText(context, "基本信息没有改动", Toast.LENGTH_SHORT).show()
             return
         }
+        val savedUrlBeforeSave = savedUrl
         basicBusy = true
         scope.launch {
             try {
@@ -1197,11 +1218,24 @@ internal fun ProfileEditPage(
                     if (out.bool("restarted")) "已保存并重启内核" else "基本信息已保存",
                     Toast.LENGTH_SHORT,
                 ).show()
-                // 同步结果 notes（已建/已更新/已移除）逐条展示，不含真实链接
+                // 同步结果 notes（已建/已更新/已移除）逐条展示，不含真实链接。
+                // 改了链接却没回 notes 时不静默：明确提示去代理集合确认，
+                // 免得链接存了、条目没接上还以为同步好了。
                 val syncNotes = parseSyncNotes(out)
                 if (syncNotes.isNotEmpty()) {
                     resultTitle = "订阅链接同步"
                     resultWarnings = syncNotes
+                } else if (url != savedUrlBeforeSave) {
+                    resultTitle = "订阅链接同步"
+                    resultWarnings = listOf(
+                        if (url.isEmpty()) {
+                            "链接已清空，但后端未返回同步说明，请到代理集合确认" +
+                                "「$SYNCED_PROVIDER_NAME」条目已移除"
+                        } else {
+                            "链接已保存，但后端未返回同步说明，请到代理集合确认" +
+                                "「$SYNCED_PROVIDER_NAME」条目与代理组 use 是否已接上"
+                        }
+                    )
                 }
                 // 链接保存会同步代理集合「订阅链接」条目，刷新表单结构
                 // 让计数/条目立即出现，不用重进页面
@@ -1302,6 +1336,19 @@ internal fun ProfileEditPage(
         uaText.trim() != savedUa ||
         (intervalText.trim().toIntOrNull() ?: if (intervalText.trim().isEmpty()) 0 else -1) != savedInterval
 
+    // 编辑 YAML 按已保存配置打开：基本信息有未保存改动时先明示，
+    // 免得以为刚填未存的链接会参与粘贴同步。
+    fun openYamlFromEditor() {
+        if (basicDirty) {
+            Toast.makeText(
+                context,
+                "基本信息有未保存改动，编辑 YAML 按已保存配置打开（未保存的链接不会带入同步）",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        onOpenYaml(profile.copy(name = currentName, sourceUrl = savedUrl))
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
         EditorTopBar(
             title = "编辑订阅",
@@ -1401,6 +1448,29 @@ internal fun ProfileEditPage(
                         if (basicBusy) "保存中…" else "保存基本信息",
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
                     )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { openYamlFromEditor() }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LineIcon("code", TealDark, 19.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "编辑 YAML", fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold, color = TextMain,
+                        )
+                        Text(
+                            "粘贴整份配置：已保存链接自动补代理集合条目+组 use；" +
+                                "粘贴自带条目自动回填链接",
+                            fontSize = 12.sp, color = TextSub,
+                        )
+                    }
+                    LineIcon("chev", TextSub, 16.dp)
                 }
             }
 
@@ -1575,7 +1645,7 @@ internal fun ProfileEditPage(
                     }
                 }
                 jumpRow("code", "编辑 YAML", "作用域：本订阅原文全文") {
-                    onOpenYaml(profile.copy(name = currentName, sourceUrl = savedUrl))
+                    openYamlFromEditor()
                 }
                 Box(
                     Modifier.fillMaxWidth().height(1.dp)

@@ -577,24 +577,23 @@ func applyKernelDNS(doc map[string]any, ks map[string]any) {
 	if v, ok := ks["fake_ip_range6"].(string); ok && strings.TrimSpace(v) != "" {
 		dns["fake-ip-range6"] = strings.TrimSpace(v)
 	}
-	if v, ok := ks["nameserver"]; ok {
+	// 空值不清配置：存档里 nameserver/fallback/filter 为空表、policy
+	// 为空 map 多半是界面默认值回填，不是用户要删配置的国外分流。
+	// 有配置必须走配置，空存档不覆盖（2027-01-01 国外无网修复）。
+	if v, ok := ks["nameserver"].([]any); ok && len(v) > 0 {
 		dns["nameserver"] = v
 	}
-	if v, ok := ks["fallback"]; ok {
+	if v, ok := ks["fallback"].([]any); ok && len(v) > 0 {
 		dns["fallback"] = v
 	}
-	if v, ok := ks["fake_ip_filter"]; ok {
+	if v, ok := ks["fake_ip_filter"].([]any); ok && len(v) > 0 {
 		dns["fake-ip-filter"] = stripFakeIPFilterPrefixes(v)
 	}
-	if v, ok := ks["respect_rules"].(bool); ok {
-		dns["respect-rules"] = v
+	if v, ok := ks["respect_rules"].(bool); ok && v {
+		dns["respect-rules"] = true
 	}
-	if policy, ok := ks["nameserver_policy"].(map[string]any); ok {
-		if len(policy) == 0 {
-			delete(dns, "nameserver-policy")
-		} else {
-			dns["nameserver-policy"] = policy
-		}
+	if policy, ok := ks["nameserver_policy"].(map[string]any); ok && len(policy) > 0 {
+		dns["nameserver-policy"] = policy
 	}
 	doc["dns"] = dns
 }
@@ -1153,6 +1152,49 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		}
 	}
 	applyKernelSettings(doc, opts.kernel)
+	// DNS 缺省补齐（有配置走配置、没写才补）：配置只写 enable+单个
+	// nameserver 时，内核默认 redir-host 真实解析，国外域名被国内
+	// DNS 污染、国内正常（2027-01-01 真机国外无网）。缺 enhanced-mode
+	// 补 fake-ip（配置显式 redir-host/fake-ip:false 尊重不补），缺
+	// nameserver 补国内双上游，缺 fallback 补国外双上游。存档
+	// dns_enable:false 也不能关掉 TUN 必需的 DNS，最后强制开。
+	dns, _ = doc["dns"].(map[string]any)
+	if dns == nil {
+		dns = map[string]any{}
+	}
+	dns["enable"] = true
+	if _, ok := dns["listen"]; !ok {
+		dns["listen"] = "127.0.0.1:1053"
+	}
+	if mode, _ := dns["enhanced-mode"].(string); strings.TrimSpace(mode) == "" {
+		if fakeIP, ok := dns["fake-ip"].(bool); !ok || fakeIP {
+			dns["enhanced-mode"] = "fake-ip"
+		}
+	}
+	if mode, _ := dns["enhanced-mode"].(string); strings.EqualFold(strings.TrimSpace(mode), "fake-ip") {
+		if _, ok := dns["fake-ip-range"]; !ok {
+			dns["fake-ip-range"] = "198.18.0.1/16"
+		}
+		if _, ok := dns["fake-ip-range6"]; !ok {
+			dns["fake-ip-range6"] = "fc00::1/18"
+		}
+	}
+	if ns, ok := dns["nameserver"].([]any); !ok || len(ns) == 0 {
+		dns["nameserver"] = []any{"223.5.5.5", "119.29.29.29"}
+	}
+	if fb, ok := dns["fallback"].([]any); !ok || len(fb) == 0 {
+		dns["fallback"] = []any{"8.8.8.8", "1.1.1.1"}
+	}
+	doc["dns"] = dns
+	// 嗅探开启但没写 override-destination 时补 true：只匹配规则不
+	// 覆盖目标，连接仍用污染 IP，国外照样死。配置显式 false 尊重。
+	if sniff, ok := doc["sniffer"].(map[string]any); ok {
+		if on, _ := sniff["enable"].(bool); on {
+			if _, ok := sniff["override-destination"]; !ok {
+				sniff["override-destination"] = true
+			}
+		}
+	}
 	if on, _ := doc["allow-lan"].(bool); on {
 		// allow-lan 开且配置没写 bind-address 才补 *；配置写了就走配置。
 		if _, ok := doc["bind-address"]; !ok {

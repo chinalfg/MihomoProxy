@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1040,6 +1041,14 @@ fun ProfilesPage(
     var editYamlProfile by remember { mutableStateOf<Profile?>(null) }
     var yamlText by remember { mutableStateOf("") }
     var yamlBusy by remember { mutableStateOf(false) }
+    // YAML 弹窗：打开时原文作 dirty 基准；校验失败 errors 逐条留在
+    // 弹窗里、草稿保留；取消有改动先确认；保存成功 notes/warnings
+    // 逐条展示，并递增 epoch 通知编辑页刷新 structure。
+    var yamlOriginalText by remember { mutableStateOf("") }
+    var yamlErrors by remember { mutableStateOf<List<String>>(emptyList()) }
+    var yamlResultLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var confirmDiscardYaml by remember { mutableStateOf(false) }
+    var yamlSavedEpoch by remember { mutableIntStateOf(0) }
     // 编辑整页（基本信息 + 十区表单），非空时整页替换订阅列表
     var editingProfile by remember { mutableStateOf<Profile?>(null) }
     var refreshAllBusy by remember { mutableStateOf(false) }
@@ -1181,11 +1190,15 @@ fun ProfilesPage(
     fun openEditYaml(profile: Profile) {
         editYamlProfile = profile
         yamlText = ""
+        yamlOriginalText = ""
+        yamlErrors = emptyList()
+        confirmDiscardYaml = false
         yamlBusy = true
         scope.launch {
             try {
                 val data = Api.request("GET", "/api/profiles/" + Api.enc(profile.name) + "/raw")
                 yamlText = data.optString("content", "")
+                yamlOriginalText = yamlText
             } catch (e: Exception) {
                 showErrorToast(context, e)
                 editYamlProfile = null
@@ -1670,8 +1683,18 @@ fun ProfilesPage(
     editYamlProfile?.let { p ->
         val hh = hostOverride
         val hostVal = hh?.optString("host", "") ?: ""
+        val yamlDirty = yamlText != yamlOriginalText
+        fun closeYaml() {
+            editYamlProfile = null
+            yamlErrors = emptyList()
+            confirmDiscardYaml = false
+        }
+        fun requestCloseYaml() {
+            if (yamlBusy) return
+            if (yamlDirty) confirmDiscardYaml = true else closeYaml()
+        }
         AlertDialog(
-            onDismissRequest = { if (!yamlBusy) editYamlProfile = null },
+            onDismissRequest = { requestCloseYaml() },
             title = { Text("编辑配置 · ${p.name}") },
             text = {
                 Column {
@@ -1690,6 +1713,33 @@ fun ProfilesPage(
                                 },
                                 fontSize = 13.sp, color = TextMain,
                             )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    Text(
+                        "粘贴整份配置保存：基本信息已填链接时自动补代理集合" +
+                            "「订阅链接」条目+组 use；没填但粘贴自带该条目时" +
+                            "自动回填链接。粘贴内容进本地修改层，更新订阅不冲掉。",
+                        fontSize = 12.sp, color = TextSub,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (yamlErrors.isNotEmpty()) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SoftColor)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "保存失败，未写入（草稿已保留，修正后重新保存）：",
+                                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFC62828),
+                                )
+                                yamlErrors.forEach { err ->
+                                    Text("· $err", fontSize = 13.sp, color = TextMain)
+                                }
+                            }
                         }
                         Spacer(Modifier.height(12.dp))
                     }
@@ -1716,6 +1766,7 @@ fun ProfilesPage(
                     enabled = !yamlBusy,
                     onClick = {
                         yamlBusy = true
+                        yamlErrors = emptyList()
                         scope.launch {
                             try {
                                 val out = Api.request(
@@ -1723,7 +1774,24 @@ fun ProfilesPage(
                                     "/api/profiles/" + Api.enc(p.name) + "/raw",
                                     JSONObject().put("content", yamlText),
                                 )
-                                editYamlProfile = null
+                                // 同步 notes + 语义/compose warnings 逐条展示，
+                                // 疑似链接替换掉、不进提示。
+                                val lines = mutableListOf<String>()
+                                for (key in listOf("notes", "warnings")) {
+                                    val arr = out.optJSONArray(key)
+                                    if (arr != null) {
+                                        for (i in 0 until arr.length()) {
+                                            val line = arr.optString(i).trim()
+                                            if (line.isNotBlank()) lines.add(line)
+                                        }
+                                    }
+                                }
+                                yamlResultLines = lines
+                                    .map { it.replace(Regex("""https?://\S+"""), "「订阅链接」") }
+                                    .distinct()
+                                closeYaml()
+                                // 通知编辑页刷新 structure（不整页重建）
+                                yamlSavedEpoch++
                                 Toast.makeText(
                                     context,
                                     if (out.optBoolean("restarted")) "已保存并重启内核" else "已保存",
@@ -1731,7 +1799,11 @@ fun ProfilesPage(
                                 ).show()
                                 load()
                             } catch (e: Exception) {
-                                showErrorToast(context, e)
+                                // 校验失败逐条留在弹窗，草稿保留不关窗
+                                val errs = (e as? Api.ApiException)?.errors ?: emptyList()
+                                yamlErrors = errs.ifEmpty {
+                                    listOf(friendlyError(e).ifBlank { "保存失败，请稍后重试" })
+                                }
                             } finally {
                                 yamlBusy = false
                             }
@@ -1740,8 +1812,47 @@ fun ProfilesPage(
                 ) { Text(if (yamlBusy) "保存中…" else "保存并应用", color = TealDark) }
             },
             dismissButton = {
-                TextButton(enabled = !yamlBusy, onClick = { editYamlProfile = null }) {
+                TextButton(enabled = !yamlBusy, onClick = { requestCloseYaml() }) {
                     Text("取消", color = TextSub)
+                }
+            },
+        )
+        if (confirmDiscardYaml) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscardYaml = false },
+                title = { Text("放弃 YAML 改动？") },
+                text = { Text("草稿还没保存，放弃后本次粘贴/编辑内容会丢失。") },
+                confirmButton = {
+                    TextButton(onClick = { closeYaml() }) {
+                        Text("放弃改动", color = Color(0xFFC62828))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDiscardYaml = false }) {
+                        Text("继续编辑", color = TealDark)
+                    }
+                },
+            )
+        }
+    }
+
+    if (yamlResultLines.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { yamlResultLines = emptyList() },
+            title = { Text("YAML 已保存") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    yamlResultLines.forEach { line ->
+                        Text("· $line", fontSize = 13.sp, color = TextMain)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { yamlResultLines = emptyList() }) {
+                    Text("知道了", color = TealDark)
                 }
             },
         )
@@ -1989,6 +2100,7 @@ fun ProfilesPage(
             onOpenYaml = { openEditYaml(it) },
             onOpenResources = onOpenResources,
             onOpenHost = onOpenHost,
+            yamlSavedEpoch = yamlSavedEpoch,
         )
         return
     }

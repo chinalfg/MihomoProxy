@@ -56,9 +56,20 @@ func (s *appState) profileUA(name string) string {
 	return defaultSubUA
 }
 
+// validateSubscriptionURL rejects anything that is not a complete
+// http/https link, so a typo'd scheme or bare host is refused at save
+// time instead of silently syncing an unusable provider entry.
+func validateSubscriptionURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("订阅链接仅支持 http/https 完整链接，请检查链接")
+	}
+	return nil
+}
+
 func (s *appState) fetchWithInfo(rawURL, ua string) (string, *userInfo, error) {
-	if u, err := url.Parse(rawURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", nil, errors.New("订阅链接仅支持 http/https")
+	if err := validateSubscriptionURL(rawURL); err != nil {
+		return "", nil, err
 	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -292,6 +303,15 @@ func (s *appState) updateProfile(rawName string, patch profilePatch) (map[string
 	if patch.UserAgent != nil {
 		if err := validateUserAgent(strings.TrimSpace(*patch.UserAgent)); err != nil {
 			return nil, err
+		}
+	}
+	// 链接先校验再动任何状态（改名/meta/同步条目）：非 http/https
+	// 直接报错，不存一个刷新和 provider 都用不了的链接。
+	if patch.SourceURL != nil {
+		if u := strings.TrimSpace(*patch.SourceURL); u != "" {
+			if err := validateSubscriptionURL(u); err != nil {
+				return nil, err
+			}
 		}
 	}
 	s.profileMu.Lock()
@@ -679,6 +699,11 @@ func (s *appState) maybeAutoRefreshProfiles(now time.Time) {
 // 自动包含，否则加进第一个 select 组的 use（无 select 组用第一个
 // 组，无组新建 select 组「订阅」）。
 
+func isNullNode(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.ScalarNode &&
+		(n.Tag == "!!null" || n.Value == "~" || n.Value == "null" || n.Value == "")
+}
+
 const syncedProviderName = "订阅链接"
 const syncedProviderPath = "./providers/订阅链接.yaml"
 const syncedGroupName = "订阅"
@@ -785,10 +810,19 @@ func ensureSyncedProviderUsable(root *yaml.Node) []string {
 // syncSubscriptionProvider folds the subscription URL into the document:
 // non-empty creates/updates the synced entry and makes it selectable,
 // empty removes the entry and its use references. Notes describe only
-// actual changes.
-func syncSubscriptionProvider(root *yaml.Node, url string) []string {
+// actual changes. A proxy-providers section (or synced entry) that is
+// present but not a mapping is an error, not a note: the caller must
+// refuse the save instead of storing a link that never took effect.
+func syncSubscriptionProvider(root *yaml.Node, url string) ([]string, error) {
 	var notes []string
 	providers := derefMapping(mapGet(root, "proxy-providers"))
+	if providers == nil {
+		// 空值（proxy-providers:）按缺失处理可安全补建；标量/列表
+		// 等非映射形态报错，免得链接存了却没同步（白填）。
+		if existing := mapGet(root, "proxy-providers"); existing != nil && !isNullNode(existing) {
+			return nil, errors.New("「proxy-providers」格式异常（不是键值映射），未能同步订阅链接到代理集合，请先在 YAML 里修正该分区")
+		}
+	}
 	if url == "" {
 		removed := false
 		if providers != nil {
@@ -826,18 +860,20 @@ func syncSubscriptionProvider(root *yaml.Node, url string) []string {
 		if removed || cleaned > 0 {
 			notes = append(notes, fmt.Sprintf("已删除同步的代理集合「%s」并清除 %d 处组 use 引用", syncedProviderName, cleaned))
 		}
-		return notes
+		return notes, nil
 	}
 	if providers == nil {
-		if existing := mapGet(root, "proxy-providers"); existing != nil {
-			return []string{"「proxy-providers」格式异常，未能同步订阅链接到代理集合，请在配置表单里检查该分区"}
-		}
 		providers = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		mapSet(root, "proxy-providers", providers)
 	} else {
 		mapSet(root, "proxy-providers", providers)
 	}
 	entry := derefMapping(mapGet(providers, syncedProviderName))
+	if entry == nil {
+		if existing := mapGet(providers, syncedProviderName); existing != nil && !isNullNode(existing) {
+			return nil, errors.New("代理集合「" + syncedProviderName + "」条目格式异常（不是键值映射），未能同步订阅链接，请先在 YAML 里修正该条目")
+		}
+	}
 	if entry == nil {
 		mapSet(providers, syncedProviderName, mergeNode(nil, syncedProviderDefault(url)))
 		notes = append(notes, "已把订阅链接同步为代理集合「"+syncedProviderName+"」")
@@ -849,12 +885,13 @@ func syncSubscriptionProvider(root *yaml.Node, url string) []string {
 		}
 	}
 	notes = append(notes, ensureSyncedProviderUsable(root)...)
-	return notes
+	return notes, nil
 }
 
 // syncSyncedProviderContent applies syncSubscriptionProvider to raw
 // profile content. Unchanged content comes back verbatim (no re-encode
-// churn); a sync that would introduce a semantic problem is refused.
+// churn) but notes are still returned (e.g. group-use could not be
+// wired); a sync that would introduce a semantic problem is refused.
 // Old/new sections are returned for local-layer recording.
 func syncSyncedProviderContent(content, url string) (string, []string, *orderedMap, *orderedMap, error) {
 	doc, root, err := parseProfileDoc([]byte(content))
@@ -863,10 +900,13 @@ func syncSyncedProviderContent(content, url string) (string, []string, *orderedM
 	}
 	oldSections := extractAllSections(root)
 	before := validateStructure(root)
-	notes := syncSubscriptionProvider(root, url)
+	notes, err := syncSubscriptionProvider(root, url)
+	if err != nil {
+		return content, nil, nil, nil, err
+	}
 	newSections := extractAllSections(root)
 	if deepEqualAny(oldSections, newSections) {
-		return content, nil, oldSections, newSections, nil
+		return content, notes, oldSections, newSections, nil
 	}
 	if introduced, _ := introducedProblems(before, validateStructure(root)); len(introduced) > 0 {
 		return content, nil, nil, nil, errors.New(strings.Join(introduced, "；"))
@@ -919,6 +959,18 @@ func (s *appState) handleRawGet(w http.ResponseWriter, rawName string) {
 	writeJSON(w, 200, map[string]any{"name": name, "content": string(raw)})
 }
 
+// handleRawPut saves a whole pasted/edited YAML document. The paste is
+// a local edit of the whole profile, so it goes through the same sync
+// rules as every other save path, in either order the user worked:
+//   - basic-info link already filled: the synced provider entry is
+//     (re)created / its url re-synced (hand edits kept) and a group use
+//     wired, before anything is written; sync failure refuses the save.
+//   - no link yet but the paste carries a 「订阅链接」 entry: its url
+//     is reverse-synced back to basic info.
+//
+// Semantic problems in the paste do not block the save; they come back
+// as warnings. The paste is folded into the local edit layer (all
+// sections) so a subscription refresh merges instead of overwriting it.
 func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName string) {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
@@ -930,39 +982,138 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 	var body struct {
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&body); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
-	if _, err := os.Stat(path); err != nil {
+	oldRaw, err := os.ReadFile(path)
+	if err != nil {
 		writeErr(w, 404, "配置不存在")
 		return
 	}
 	if err := validateYAML(body.Content); err != nil {
-		writeErr(w, 400, err.Error())
+		writeJSON(w, 400, map[string]any{
+			"detail": err.Error(), "errors": []string{err.Error()},
+		})
 		return
 	}
 	// 编辑保存同样把自定义 Host 套回原文（备份保留最初原值）。
 	incoming := s.prepareHostIncoming(name, body.Content, true)
-	body.Content = incoming.content
-	if err := os.WriteFile(path, []byte(body.Content), 0o600); err != nil {
-		writeErr(w, 500, err.Error())
+	content := incoming.content
+
+	s.mu.Lock()
+	metaURL := ""
+	if entry := s.meta[name]; entry != nil {
+		metaURL = strings.TrimSpace(strOr(entry["source_url"], ""))
+	}
+	s.mu.Unlock()
+
+	notes := []string{}
+	warnings := []string{}
+	// 同步目标链接：基本信息已填用它（先填后粘贴）；没填但粘贴自带
+	// 同名条目且链接合法，用条目链接同步组 use 并在落盘后反向回填
+	// 基本信息（先粘贴后填）。条目链接非 http/https 不回填，明示。
+	syncURL := metaURL
+	reverseSync := false
+	if metaURL == "" {
+		_, pasteRoot, pasteErr := parseProfileDoc([]byte(content))
+		if pasteErr != nil {
+			writeJSON(w, 400, map[string]any{
+				"detail": pasteErr.Error(), "errors": []string{pasteErr.Error()},
+			})
+			return
+		}
+		if entryURL, present := syncedProviderURL(extractAllSections(pasteRoot)); present && entryURL != "" {
+			if validateSubscriptionURL(entryURL) != nil {
+				warnings = append(warnings, "代理集合「"+syncedProviderName+"」的链接不是 http/https，未同步回基本信息订阅链接")
+			} else {
+				syncURL = entryURL
+				reverseSync = true
+			}
+		}
+	}
+	var syncOldSections, syncNewSections *orderedMap
+	if syncURL != "" {
+		// 粘贴内容先同步再落盘：没有 provider 也补回条目+组 use；
+		// 已有同名条目只同步 url、保手改字段。
+		synced, syncNotes, oldSections, newSections, syncErr := syncSyncedProviderContent(content, syncURL)
+		if syncErr != nil {
+			msg := "订阅链接同步到代理集合失败，未保存：" + syncErr.Error()
+			writeJSON(w, 400, map[string]any{
+				"detail": msg, "errors": []string{msg},
+			})
+			return
+		}
+		content = synced
+		notes = append(notes, syncNotes...)
+		syncOldSections, syncNewSections = oldSections, newSections
+	}
+
+	_, root, err := parseProfileDoc([]byte(content))
+	if err != nil {
+		writeJSON(w, 400, map[string]any{
+			"detail": err.Error(), "errors": []string{err.Error()},
+		})
+		return
+	}
+	newSections := extractAllSections(root)
+	// 语义校验只提示不拦截：粘贴的整份配置可能带原文已有问题，
+	// 拦下会让用户连保存修正的机会都没有；问题逐条回传界面。
+	for _, p := range validateStructure(root) {
+		warnings = append(warnings, "语义校验（已保存，请检查）："+p)
+	}
+
+	oldSections := newOrderedMap()
+	if _, oldRoot, oldErr := parseProfileDoc(oldRaw); oldErr != nil {
+		for _, section := range structureSections {
+			oldSections.set(section, nil)
+		}
+		warnings = append(warnings, "原配置解析失败，本地修改层以空基线记录，下次更新订阅时请留意合并结果")
+	} else {
+		oldSections = extractAllSections(oldRoot)
+	}
+
+	// 先备份再原子写：写坏/粘错可用 structure undo 一步恢复。
+	if err := writeFileAtomicErr(s.structureBakPath(name), oldRaw); err != nil {
+		writeErr(w, 500, "备份原文失败，未保存: "+err.Error())
+		return
+	}
+	if err := writeFileAtomicErr(path, []byte(content)); err != nil {
+		writeErr(w, 500, "写入配置失败: "+err.Error())
 		return
 	}
 	if incoming.store {
 		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
 	}
-	// 已跟踪分区的原文手改同步进本地修改层，免得下次更新重放时被回滚。
-	s.syncLayerDesiredFromContent(name, body.Content)
-	restarted := false
-	if s.activeName() == name {
-		merged, warnings := composeConfig(name, []byte(body.Content))
-		for _, wmsg := range warnings {
-			s.appendLog("warning", wmsg)
-		}
-		if err := os.WriteFile(s.activePath, merged, 0o600); err == nil {
-			restarted = s.triggerRestart()
+
+	if reverseSync {
+		// 先粘贴后填链接的另一半：条目链接反向同步回基本信息，
+		// 之后更新订阅/基本信息保存都有据可依。
+		notes = append(notes, s.reverseSyncSyncedProvider(name, oldSections, newSections, nil)...)
+	}
+	// 同步补回的条目/use 先按同步前后入层（基线是粘贴版），再整份
+	// 粘贴全分区入层（基线保持/保存前原文），refresh 三方合并
+	// 不冲粘贴内容。记录失败明示，不静默。
+	if syncOldSections != nil {
+		if err := s.recordLayerAfterSave(name, syncOldSections, syncNewSections); err != nil {
+			warnings = append(warnings, "本地修改层记录失败，下次更新订阅可能覆盖同步条目: "+err.Error())
 		}
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
+	if err := s.recordRawPasteLayer(name, oldSections, newSections); err != nil {
+		warnings = append(warnings, "本地修改层记录失败，下次更新订阅可能覆盖本次粘贴内容: "+err.Error())
+	}
+
+	restarted, composeWarnings := s.recomposeIfActive(name, []byte(content))
+	warnings = append(warnings, composeWarnings...)
+
+	s.mu.Lock()
+	sourceURL := ""
+	if entry := s.meta[name]; entry != nil {
+		sourceURL = strOr(entry["source_url"], "")
+	}
+	s.mu.Unlock()
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "restarted": restarted,
+		"notes": notes, "warnings": warnings, "source_url": sourceURL,
+	})
 }

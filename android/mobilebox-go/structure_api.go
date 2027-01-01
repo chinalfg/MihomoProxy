@@ -1332,6 +1332,20 @@ func validateStructure(root *yaml.Node) []string {
 	knownTarget := func(name string) bool {
 		return builtinTargets[name] || proxyNames[name] || groupNames[name]
 	}
+	ruleTargets := map[string]bool{}
+	if rules, ok := sections.vals["rules"].([]any); ok {
+		for _, r := range rules {
+			if s, ok := r.(string); ok {
+				parts := strings.Split(s, ",")
+				if len(parts) >= 2 {
+					ruleTargets[strings.TrimSpace(parts[len(parts)-1])] = true
+					if len(parts) >= 3 {
+						ruleTargets[strings.TrimSpace(parts[len(parts)-2])] = true
+					}
+				}
+			}
+		}
+	}
 	for _, item := range groups {
 		m, isMap := toOrdered(item)
 		if !isMap {
@@ -1351,6 +1365,17 @@ func validateStructure(root *yaml.Node) []string {
 					add("代理组「%s」use 了不存在的 proxy-provider：「%s」", name, refName)
 				}
 			}
+		}
+		// 空组被规则引用时明确报错不假装：没 proxies、没 use、没
+		// include-all 的组选不到节点，规则打过去就是断网（国外组
+		// 为空典型）。没被规则引用的空组不拦（删 provider 的中间态）。
+		proxies, _ := m.vals["proxies"].([]any)
+		use, _ := m.vals["use"].([]any)
+		includeAll := boolValue(m.vals["include-all"]) ||
+			boolValue(m.vals["include-all-proxies"]) ||
+			boolValue(m.vals["include-all-providers"])
+		if name != "" && len(proxies) == 0 && len(use) == 0 && !includeAll && ruleTargets[name] {
+			add("代理组「%s」没有成员（proxies/use/include-all 全空），规则打到它会断网", name)
 		}
 	}
 	for _, section := range []string{"proxies", "proxy-groups"} {
@@ -1572,30 +1597,53 @@ func (s *appState) recordLayerAfterSave(name string, oldSections, newSections *o
 	return s.saveStructureLayer(name, layer)
 }
 
-// syncLayerDesiredFromContent folds a raw-YAML edit into the layer:
-// sections already tracked take the edited content as their new desired,
-// so hand edits are not rolled back by the next replay. Sections never
-// edited via the form stay untracked (raw edits there still follow the
-// subscription on refresh, as before). Caller holds profileMu.
-func (s *appState) syncLayerDesiredFromContent(name, content string) {
+// recordRawPasteLayer folds a whole raw-YAML paste into the local edit
+// layer: the paste counts as a local edit of every section, so desired
+// becomes the pasted section everywhere. The base stays the original
+// subscription base for already-tracked sections and the pre-paste
+// on-disk section for untracked ones, so a later refresh three-way
+// merges instead of overwriting the paste: what the paste changed or
+// added wins, what it left untouched follows the new subscription,
+// what it deleted stays deleted. Sections identical to their base
+// drop out of the layer. Caller holds profileMu.
+func (s *appState) recordRawPasteLayer(name string, oldSections, newSections *orderedMap) error {
 	layer := s.loadStructureLayer(name)
-	if len(layer.Sections) == 0 {
-		return
-	}
-	_, root, err := parseProfileDoc([]byte(content))
-	if err != nil {
-		return
-	}
-	sections := extractAllSections(root)
-	for section, entry := range layer.Sections {
-		current, _ := sections.get(section)
-		if deepEqualAny(entry.baseValue(), current) {
-			delete(layer.Sections, section)
+	changed := false
+	for _, section := range structureSections {
+		newVal, _ := newSections.get(section)
+		entry := layer.Sections[section]
+		var base any
+		if entry != nil {
+			base = entry.baseValue()
 		} else {
-			entry.Desired = rawMessageOf(current)
+			base, _ = oldSections.get(section)
 		}
+		if deepEqualAny(base, newVal) {
+			if entry != nil {
+				delete(layer.Sections, section)
+				changed = true
+			}
+			continue
+		}
+		if entry != nil && deepEqualAny(entry.desiredValue(), newVal) {
+			continue
+		}
+		layer.Sections[section] = &layerSection{
+			Base: rawMessageOf(base), Desired: rawMessageOf(newVal),
+		}
+		changed = true
 	}
-	_ = s.saveStructureLayer(name, layer)
+	if layer.Warning != "" {
+		// 用户刚保存过整份 YAML，旧的重放失败提示不再成立。
+		layer.Warning = ""
+		layer.WarningAt = ""
+		changed = true
+		s.setStructureWarning(name, "")
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveStructureLayer(name, layer)
 }
 
 func (s *appState) setStructureWarning(name, warning string) {
