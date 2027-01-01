@@ -2,6 +2,7 @@ package mobilebox
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 )
+
+var errQuotaStub = errors.New("订阅响应中没有 subscription-userinfo 流量信息")
 
 const structureSample = `# 订阅原文注释
 mixed-port: 7890
@@ -101,6 +104,11 @@ func structureTestState(t *testing.T, content string) (*appState, string) {
 		indexPath:    filepath.Join(profilesDir, "index.json"),
 		meta:         map[string]map[string]any{"sub": {"source_url": "", "updated_at": "2027-01-01 00:00"}},
 		profileState: map[string]any{"active": "sub"},
+		// 保存 provider 会抓配额：默认 stub 掉，免得 example.com
+		// 用例打外网；真抓的用例把 quotaFetch 置 nil 走 httptest。
+		quotaFetch: func(rawURL, ua string) (*userInfo, error) {
+			return nil, errQuotaStub
+		},
 	}
 	return s, profilePath
 }
@@ -424,11 +432,11 @@ func TestStructureReplayFailureKeepsFreshAndWarns(t *testing.T) {
 		t.Fatalf("refresh: %v", err)
 	}
 	raw := readProfile(t, path)
-	// 重放失败保留订阅新原文（本地规则不进），但同步条目按 meta
-	// 链接重新同步：新原文的节点在、本地规则不在、订阅链接集合在。
+	// 重放失败保留订阅新原文（本地规则不进）；refresh 不再按 meta
+	// 链接补「订阅链接」条目：新原文的节点在、本地规则不在、无补条目。
 	if !strings.Contains(raw, "us-1") || strings.Contains(raw, "local.example.com") ||
-		!strings.Contains(raw, "订阅链接:") {
-		t.Fatalf("fresh subscription not kept (plus synced provider):\n%s", raw)
+		strings.Contains(raw, "订阅链接:") {
+		t.Fatalf("fresh subscription not kept (no auto-added provider):\n%s", raw)
 	}
 	if len(warnings) == 0 || !strings.Contains(warnings[0], "重放失败") {
 		t.Fatalf("warnings = %v", warnings)

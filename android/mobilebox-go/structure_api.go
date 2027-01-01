@@ -1159,7 +1159,7 @@ func applyStructureDraft(root *yaml.Node, sections *orderedMap, explicitRenames 
 	for old, renamed := range ren.providers {
 		notes = append(notes, fmt.Sprintf("proxy-provider「%s」已改名为「%s」", old, renamed))
 		if old == syncedProviderName {
-			notes = append(notes, "「"+syncedProviderName+"」改名后脱离订阅链接同步（基本信息链接保留）；下次在基本信息保存订阅链接时会重新创建「"+syncedProviderName+"」条目")
+			notes = append(notes, "「"+syncedProviderName+"」改名后不再是优先主订阅条目；订阅链接与配额改按主条目规则跟随（优先「"+syncedProviderName+"」，否则第一个 http 条目）")
 		}
 	}
 	for old, renamed := range ren.ruleProviders {
@@ -2186,9 +2186,12 @@ func (s *appState) effectivePayload(name string, raw []byte, rawSections *ordere
 			enableForced = true
 		}
 	}
-	// 同步条目标注：present=原文有「订阅链接」条目，synced=其 url 与
-	// 基本信息订阅链接一致（前端显示「同步自订阅链接」徽标看 synced）。
+	// 同步条目标注（兼容旧前端徽标）：present=原文有「订阅链接」条目，
+	// synced=其 url 与 profile 订阅链接一致。main_provider 是现行主
+	// 订阅条目（优先「订阅链接」http 条目，否则第一个 http 条目），
+	// 订阅链接/配额跟随它，前端标主条目看这个。
 	syncedURL, syncedPresent := syncedProviderURL(rawSections)
+	main, mainPresent := mainHTTPProvider(rawSections)
 	s.mu.Lock()
 	metaURL := ""
 	if entry := s.meta[name]; entry != nil {
@@ -2199,6 +2202,9 @@ func (s *appState) effectivePayload(name string, raw []byte, rawSections *ordere
 		"synced_provider": map[string]any{
 			"name": syncedProviderName, "present": syncedPresent,
 			"synced": syncedPresent && metaURL != "" && syncedURL == metaURL,
+		},
+		"main_provider": map[string]any{
+			"name": main.Name, "present": mainPresent,
 		},
 		"dns": map[string]any{
 			"source": dnsSource, "override_dns": overrideDNS,
@@ -2261,90 +2267,6 @@ func syncedProviderURL(sections *orderedMap) (string, bool) {
 		return "", true
 	}
 	return strValue(entryMap.vals["url"]), true
-}
-
-// reverseSyncSyncedProvider mirrors form edits of the synced entry back
-// to the profile meta, so basic-info and the provider never disagree:
-// editing its url updates meta source_url, deleting it clears meta
-// (otherwise the next basic-info save would resurrect the entry), and
-// renaming it detaches it (meta kept; the detached note itself comes
-// from applyStructureDraft). Only runs when the proxy-providers section
-// was submitted. Caller holds profileMu.
-func (s *appState) reverseSyncSyncedProvider(name string, oldSections, newSections *orderedMap, explicitRenames map[string]string) []string {
-	oldURL, oldPresent := syncedProviderURL(oldSections)
-	newURL, newPresent := syncedProviderURL(newSections)
-	if !oldPresent && !newPresent {
-		return nil
-	}
-	s.mu.Lock()
-	metaURL := ""
-	if entry := s.meta[name]; entry != nil {
-		metaURL = strOr(entry["source_url"], "")
-	}
-	s.mu.Unlock()
-	setMetaURL := func(url string) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		entry := s.meta[name]
-		if entry == nil {
-			entry = map[string]any{}
-			s.meta[name] = entry
-		}
-		if strOr(entry["source_url"], "") != url {
-			entry["source_url"] = url
-			delete(entry, "subscription")
-			s.saveMeta()
-		}
-	}
-	if newPresent {
-		if newURL == metaURL {
-			return nil
-		}
-		setMetaURL(newURL)
-		if newURL == "" {
-			return []string{"「" + syncedProviderName + "」的链接已清空，基本信息订阅链接已同步清空"}
-		}
-		return []string{"「" + syncedProviderName + "」的链接已同步回基本信息订阅链接"}
-	}
-	// 条目没了：改名（显式 renames 或同 url 新键）视为脱离同步，
-	// meta 保留；真删除才清 meta。删除的条目 url 与 meta 不一致
-	// 说明它早已脱离，meta 是另一条链接，不动。
-	renamedTo := ""
-	if target := explicitRenames[syncedProviderName]; target != "" {
-		if providers, ok := toOrdered(newSections.vals["proxy-providers"]); ok {
-			if _, present := providers.get(target); present {
-				renamedTo = target
-			}
-		}
-	}
-	if renamedTo == "" && oldURL != "" {
-		oldProviders, _ := toOrdered(oldSections.vals["proxy-providers"])
-		if newProviders, ok := toOrdered(newSections.vals["proxy-providers"]); ok {
-			for _, k := range newProviders.keys {
-				if oldProviders != nil {
-					if _, existed := oldProviders.get(k); existed {
-						continue
-					}
-				}
-				if entryMap, ok := toOrdered(newProviders.vals[k]); ok &&
-					strValue(entryMap.vals["url"]) == oldURL {
-					renamedTo = k
-					break
-				}
-			}
-		}
-	}
-	if renamedTo != "" {
-		return nil // 脱离提示已由 applyStructureDraft 的改名 note 说明
-	}
-	if metaURL == "" {
-		return nil
-	}
-	if oldURL != metaURL {
-		return []string{"删除的「" + syncedProviderName + "」与基本信息订阅链接不一致，基本信息链接保留，下次保存基本信息时会重新同步该条目"}
-	}
-	setMetaURL("")
-	return []string{"已删除同步条目「" + syncedProviderName + "」，基本信息订阅链接已清空，避免下次保存复活"}
 }
 
 func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, rawName string) {
@@ -2449,8 +2371,37 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		return
 	}
 	newSections := extractAllSections(root)
-	if _, submitted := sections.get("proxy-providers"); submitted {
-		notes = append(notes, s.reverseSyncSyncedProvider(name, oldSections, newSections, renames)...)
+	// 保存了代理集合区（或只改 provider 名）：订阅链接/配额跟随主
+	// 条目，抓配额失败只进 notes，不拦截已落盘的保存。
+	_, providersSubmitted := sections.get("proxy-providers")
+	providerRenamed := false
+	if oldProviders, ok := toOrdered(oldSections.vals["proxy-providers"]); ok {
+		for old := range renames {
+			if _, present := oldProviders.get(old); present {
+				providerRenamed = true
+				break
+			}
+		}
+	}
+	follow := providerFollowResult{}
+	if providersSubmitted || providerRenamed {
+		follow = s.followMainProvider(name, oldSections, newSections, providersSubmitted)
+		notes = append(notes, follow.Notes...)
+	} else {
+		// 没碰代理集合：has_quota/source_url/quota_provider 按现状回，
+		// 前端不用分情况读字段。
+		if main, ok := mainHTTPProvider(newSections); ok {
+			follow.ProviderName = main.Name
+		}
+		s.mu.Lock()
+		if entry := s.meta[name]; entry != nil {
+			follow.SourceURL = strOr(entry["source_url"], "")
+			if sub, _ := entry["subscription"].(map[string]any); sub != nil &&
+				(int64Or(sub["total"], 0) > 0 || int64Or(sub["expire"], 0) > 0) {
+				follow.HasQuota = true
+			}
+		}
+		s.mu.Unlock()
 	}
 	if notes == nil {
 		notes = []string{}
@@ -2505,6 +2456,11 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		"local_edits":           s.localEditsPayload(name),
 		"dns_follow_config":     dnsFollow,
 		"sniffer_follow_config": snifferFollow,
+		// 主订阅条目跟随结果：前端保存代理集合后据此刷新订阅卡片，
+		// 配额抓取成败看 has_quota + notes。
+		"has_quota":      follow.HasQuota,
+		"source_url":     follow.SourceURL,
+		"quota_provider": follow.ProviderName,
 	})
 }
 

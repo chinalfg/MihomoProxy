@@ -462,6 +462,11 @@ fun AppShell(openPage: String? = null) {
     // 子页返回键回上一级（资源页内部栈由其 BackHandler 先处理），不再直接退后台；
     // 抽屉打开时返回先关抽屉（ToolSheet 内部 BackHandler 处理）
     BackHandler(enabled = subPage != null && sheetPage == null) { subPage = null }
+    // 非首页 tab 滑动返回先回首页，不直接退到手机主页；首页才退出。
+    // 子页/抽屉/编辑页内部 BackHandler 注册更晚、优先处理本层。
+    BackHandler(enabled = tab != Tab.HOME && subPage == null && sheetPage == null) {
+        tab = Tab.HOME
+    }
     // 通知点击深链（onNewIntent 投递）：流量页整页打开，抽屉页进抽屉
     val openRequest = OpenPageBus.request
     LaunchedEffect(openRequest) {

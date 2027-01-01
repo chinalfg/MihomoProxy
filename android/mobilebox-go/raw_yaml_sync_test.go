@@ -40,15 +40,18 @@ func outStringList(out map[string]any, key string) []string {
 	return nil
 }
 
-// 先填链接后粘贴：粘贴里没有 provider，保存时补回条目+组 use，
-// 粘贴自带改动保留，原文备份可撤销。
-func TestRawPutAfterLinkPasteWithoutProviderRestores(t *testing.T) {
+// 粘贴里没有 provider：不再自动补「订阅链接」条目/组 use，粘贴
+// 自带改动保留，订阅链接与配额随主条目消失而清空，备份可撤销。
+func TestRawPutPasteWithoutProviderDoesNotAddEntry(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	url := "https://example.com/sub-a?token=fake-a"
 	if _, err := s.updateProfile("sub", profilePatch{SourceURL: &url}); err != nil {
 		t.Fatal(err)
 	}
 	before := readProfile(t, path)
+	if !strings.Contains(before, "订阅链接:") {
+		t.Fatalf("synced entry not created by legacy PATCH:\n%s", before)
+	}
 	paste := `mixed-port: 7890
 mode: rule
 dns:
@@ -73,27 +76,25 @@ rules:
 		t.Fatalf("raw PUT -> %d %v", code, out)
 	}
 	notes := outStringList(out, "notes")
-	if !notesContain(notes, "同步为代理集合") || !notesContain(notes, "加入代理组「PROXY」") {
+	if notesContain(notes, "同步为代理集合") || notesContain(notes, "加入代理组") {
+		t.Fatalf("paste auto-added synced entry: notes = %v", notes)
+	}
+	if !notesContain(notes, "没有 http 订阅条目") {
 		t.Fatalf("notes = %v", notes)
 	}
-	if out["source_url"] != url {
-		t.Fatalf("source_url = %v", out["source_url"])
+	if out["source_url"] != "" || out["has_quota"] != false {
+		t.Fatalf("source_url/has_quota = %v/%v", out["source_url"], out["has_quota"])
 	}
 	raw := readProfile(t, path)
-	for _, want := range []string{"订阅链接:", url, "1.1.1.1"} {
-		if !strings.Contains(raw, want) {
-			t.Fatalf("saved profile missing %q:\n%s", want, raw)
-		}
+	if strings.Contains(raw, "订阅链接") {
+		t.Fatalf("synced entry or use auto-added:\n%s", raw)
 	}
-	doc := parseDocMap(t, []byte(raw))
-	groups, _ := doc["proxy-groups"].([]any)
-	use, _ := groups[0].(map[string]any)["use"].([]any)
-	if len(use) != 1 || use[0] != "订阅链接" {
-		t.Fatalf("PROXY use = %v\n%s", use, raw)
+	if !strings.Contains(raw, "1.1.1.1") {
+		t.Fatalf("pasted change lost:\n%s", raw)
 	}
-	// 补回的条目/use 与粘贴改动都进修改层
+	// 粘贴改动进修改层（proxy-providers 回到基线空值，该区退出修改层）
 	layer := s.loadStructureLayer("sub")
-	for _, section := range []string{"proxy-providers", "proxy-groups", "dns"} {
+	for _, section := range []string{"dns", "proxy-groups"} {
 		if layer.Sections[section] == nil {
 			t.Fatalf("layer missing %q: %v", section, layer.sectionNames())
 		}
@@ -108,8 +109,9 @@ rules:
 	}
 }
 
-// 先填链接后粘贴同名异 url 条目：只同步 url，手改字段保留。
-func TestRawPutSameNameDifferentURLSyncsOnlyURL(t *testing.T) {
+// 粘贴自带「订阅链接」异 url 条目：条目原样保留不被 profile 链接
+// 覆盖，手改字段保留，meta 跟随条目 url。
+func TestRawPutSameNameDifferentURLKeepsEntryAndFollows(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	url := "https://example.com/sub-a?token=fake-a"
 	if _, err := s.updateProfile("sub", profilePatch{SourceURL: &url}); err != nil {
@@ -143,26 +145,29 @@ rules:
 	if code != 200 {
 		t.Fatalf("raw PUT -> %d %v", code, out)
 	}
-	if !notesContain(outStringList(out, "notes"), "其余字段保留") {
+	if !notesContain(outStringList(out, "notes"), "跟随代理集合「订阅链接」") {
 		t.Fatalf("notes = %v", out["notes"])
 	}
 	raw := readProfile(t, path)
-	for _, want := range []string{url, "path: ./providers/custom.yaml", "interval: 7200", "HK|JP"} {
+	for _, want := range []string{"sub-b?token=fake-b", "path: ./providers/custom.yaml", "interval: 7200", "HK|JP"} {
 		if !strings.Contains(raw, want) {
-			t.Fatalf("saved profile missing %q:\n%s", want, raw)
+			t.Fatalf("pasted entry field lost %q:\n%s", want, raw)
 		}
 	}
-	if strings.Contains(raw, "token=fake-b") {
-		t.Fatalf("pasted url not synced over:\n%s", raw)
+	if strings.Contains(raw, "token=fake-a") {
+		t.Fatalf("profile link overwrote pasted entry:\n%s", raw)
 	}
-	if got := s.meta["sub"]["source_url"]; got != url {
+	if got := s.meta["sub"]["source_url"]; got != "https://example.com/sub-b?token=fake-b" {
 		t.Fatalf("meta source_url = %v", got)
+	}
+	if out["source_url"] != "https://example.com/sub-b?token=fake-b" {
+		t.Fatalf("response source_url = %v", out["source_url"])
 	}
 }
 
-// 先粘贴后填链接：粘贴自带同名条目时反向同步基本信息并接组 use；
-// 之后再保存基本信息同链接不重复建条目。
-func TestRawPutPasteFirstReverseSyncsMeta(t *testing.T) {
+// 粘贴自带同名条目：条目保留、meta 跟随其 url，不自动接组 use；
+// 之后旧 PATCH 保存同链接不重复建条目。
+func TestRawPutPasteWithEntryFollowsMeta(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	url := "https://example.com/sub-c?token=fake-c"
 	paste := `mixed-port: 7890
@@ -193,21 +198,20 @@ rules:
 	if got := s.meta["sub"]["source_url"]; got != url {
 		t.Fatalf("meta source_url = %v", got)
 	}
-	if out["source_url"] != url {
-		t.Fatalf("response source_url = %v", out["source_url"])
+	if out["source_url"] != url || out["quota_provider"] != "订阅链接" {
+		t.Fatalf("response source_url/quota_provider = %v/%v", out["source_url"], out["quota_provider"])
 	}
 	notes := outStringList(out, "notes")
-	if !notesContain(notes, "同步回基本信息") || !notesContain(notes, "加入代理组「PROXY」") {
+	if !notesContain(notes, "跟随代理集合「订阅链接」") || notesContain(notes, "加入代理组") {
 		t.Fatalf("notes = %v", notes)
 	}
 	raw := readProfile(t, path)
 	doc := parseDocMap(t, []byte(raw))
 	groups, _ := doc["proxy-groups"].([]any)
-	use, _ := groups[0].(map[string]any)["use"].([]any)
-	if len(use) != 1 || use[0] != "订阅链接" {
-		t.Fatalf("PROXY use = %v\n%s", use, raw)
+	if _, hasUse := groups[0].(map[string]any)["use"]; hasUse {
+		t.Fatalf("group use auto-wired by paste: %v\n%s", groups[0], raw)
 	}
-	// 再填同链接保存基本信息：不报错、不重复条目
+	// 再填同链接走旧 PATCH：不报错、不重复条目
 	if _, err := s.updateProfile("sub", profilePatch{SourceURL: &url}); err != nil {
 		t.Fatal(err)
 	}
@@ -248,25 +252,25 @@ func TestRawPutInvalidYAMLDoesNotWrite(t *testing.T) {
 	}
 }
 
-// proxy-providers 非 mapping 时同步报错不白填：raw 粘贴与 PATCH
-// 填链接都拒绝且不动 meta/原文；PATCH 非 http/https 链接同样拒绝。
+// proxy-providers 非 mapping：raw 粘贴按原文保存（不再同步拦截），
+// 主条目不存在则订阅链接清空；旧 PATCH 填链接仍拒绝且不动 meta；
+// PATCH 非 http/https 链接同样拒绝。
 func TestSyncedProviderNonMappingAndBadURLRefused(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	url := "https://example.com/sub-a?token=fake-a"
 	if _, err := s.updateProfile("sub", profilePatch{SourceURL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	before := readProfile(t, path)
 	paste := strings.Replace(syncedSample, "rules:", "proxy-providers: oops\nrules:", 1)
 	code, out := rawPut(t, s, paste)
-	if code != 400 {
+	if code != 200 {
 		t.Fatalf("non-mapping providers raw PUT -> %d %v", code, out)
 	}
-	if !notesContain(outStringList(out, "errors"), "proxy-providers") {
-		t.Fatalf("errors = %v", out["errors"])
+	if raw := readProfile(t, path); !strings.Contains(raw, "proxy-providers: oops") {
+		t.Fatalf("paste not saved as-is:\n%s", raw)
 	}
-	if raw := readProfile(t, path); raw != before {
-		t.Fatalf("profile overwritten by refused paste:\n%s", raw)
+	if out["source_url"] != "" || !notesContain(outStringList(out, "notes"), "没有 http 订阅条目") {
+		t.Fatalf("out = %v", out)
 	}
 
 	s2, _ := structureTestState(t, paste)
@@ -289,7 +293,8 @@ func TestSyncedProviderNonMappingAndBadURLRefused(t *testing.T) {
 }
 
 // 粘贴整份入修改层：refresh 拉新原文三方合并，粘贴改动不被冲掉，
-// 未碰分区跟随新订阅，同步条目仍在。
+// 未碰分区跟随新订阅，粘贴自带的订阅条目靠修改层保留（refresh
+// 不再按 meta 链接补条目）。
 func TestRawPutPasteSurvivesRefresh(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	srv := subServer(t, structureSampleV2, nil, nil)
@@ -308,6 +313,11 @@ proxies:
     port: 8388
     cipher: aes-128-gcm
     password: secret1
+proxy-providers:
+  订阅链接:
+    type: http
+    url: ` + srv.URL + `
+    interval: 3600
 proxy-groups:
   - name: AUTO
     type: url-test
@@ -317,6 +327,7 @@ proxy-groups:
   - name: PROXY
     type: select
     proxies: [hk-1, DIRECT]
+    use: [订阅链接]
 rules:
   - DOMAIN-SUFFIX,example.com,DIRECT
   - MATCH,PROXY
@@ -333,7 +344,7 @@ rules:
 		"DOMAIN-SUFFIX,other.com,PROXY",    // 新订阅规则进来
 		"1.1.1.1",                          // 粘贴 DNS 保留
 		"us-1",                             // 未碰的 proxies 跟随新订阅
-		"订阅链接:", srv.URL,                   // 同步条目仍在
+		"订阅链接:", srv.URL,                   // 粘贴条目仍在
 	} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("after refresh missing %q:\n%s", want, raw)

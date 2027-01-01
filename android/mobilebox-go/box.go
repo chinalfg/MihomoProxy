@@ -76,19 +76,22 @@ type appState struct {
 	// busy 防重入，attempt 记录上次尝试时间做失败退避，仅调度 goroutine 访问。
 	autoRefreshBusy    atomic.Bool
 	autoRefreshAttempt map[string]time.Time
-	initialized        bool
-	dataDir            string
-	configDir          string
-	profilesDir        string
-	activePath         string
-	statePath          string
-	indexPath          string
-	coresDir           string
-	coreIndex          string
-	cores              []coreEntry
-	presetMu           sync.Mutex
-	unicomMu           sync.Mutex
-	overlayMu          sync.Mutex
+	// quotaFetch 抓 subscription-userinfo 的接缝：nil 走真实 HTTP，
+	// 测试注入假响应，避免保存 provider 的用例打外网。
+	quotaFetch  func(rawURL, ua string) (*userInfo, error)
+	initialized bool
+	dataDir     string
+	configDir   string
+	profilesDir string
+	activePath  string
+	statePath   string
+	indexPath   string
+	coresDir    string
+	coreIndex   string
+	cores       []coreEntry
+	presetMu    sync.Mutex
+	unicomMu    sync.Mutex
+	overlayMu   sync.Mutex
 	// 流量通知原版更新状态（overlayMu 保护）：安卓每 15 秒刷新
 	// 通知文字，后端按 interval_min（默认 5 分钟）决定是否重查
 	// 运营商；失败后最快 60 秒重试，重启流量通知强制查一次。
@@ -110,6 +113,7 @@ type appState struct {
 	restartPending atomic.Bool
 	pendingMu      sync.Mutex
 	pendingAction  string // 忙时排队的 start/stop/restart，当前动作后补跑
+	lastCoreErr    string // 最近一次 core action 失败原因（pendingMu 保护）
 	startedAt      time.Time
 	lastFD         int
 	cpuPID         int // CPU 采样对应的内核 pid，换进程必须重建基线
@@ -1499,7 +1503,7 @@ func (s *appState) listProfiles() map[string]any {
 				item["quota_expire"] = int64Or(manual["expire"], 0)
 				item["quota_from"] = "manual"
 			} else if sub, _ := info["subscription"].(map[string]any); sub != nil &&
-				int64Or(sub["total"], 0) > 0 {
+				(int64Or(sub["total"], 0) > 0 || int64Or(sub["expire"], 0) > 0) {
 				item["quota_used"] = int64Or(sub["upload"], 0) + int64Or(sub["download"], 0)
 				item["quota_total"] = int64Or(sub["total"], 0)
 				item["quota_expire"] = int64Or(sub["expire"], 0)
@@ -1544,7 +1548,9 @@ func parseUserInfo(header string) *userInfo {
 			data.Expire = int64(val)
 		}
 	}
-	if data.Total <= 0 {
+	// total=0 可能是无限流量套餐：只要有到期/已用也保留，
+	// 卡片至少能显示到期时间，不整条丢弃。
+	if data.Total <= 0 && data.Expire <= 0 && data.Upload+data.Download <= 0 {
 		return nil
 	}
 	return &data

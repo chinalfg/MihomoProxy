@@ -255,11 +255,28 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, out)
 	case action == "activate" && r.Method == http.MethodPost:
-		if err := s.activateProfile(name); err != nil {
-			writeErr(w, 404, err.Error())
+		restarted, warnings, err := s.activateProfile(name)
+		if err != nil {
+			writeErr(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "active": s.activeName()})
+		if warnings == nil {
+			warnings = []string{}
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "active": s.activeName(),
+			"restarted": restarted, "warnings": warnings,
+		})
+	case action == "quota/refresh" && r.Method == http.MethodPost:
+		info, err := s.refreshQuota(name)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "quota_used": info.Upload + info.Download,
+			"quota_total": info.Total, "quota_expire": info.Expire,
+		})
 	case action == "refresh" && r.Method == http.MethodPost:
 		restarted, warnings, err := s.refreshProfileInternal(name)
 		if err != nil {
@@ -435,6 +452,18 @@ func (s *appState) updateProfile(rawName string, patch profilePatch) (map[string
 		s.saveMeta()
 		s.mu.Unlock()
 	}
+	// 表单订阅区保存/改链接后自动抓配额：以前只删旧配额不抓新的，
+	// 卡片永远「未获取到配额」。抓不到把原因写进 notes 明示。
+	hasQuota := false
+	if urlPtr != nil && strings.TrimSpace(*urlPtr) != "" {
+		if info, qerr := s.refreshQuota(finalName); qerr != nil {
+			notes = append(notes, "配额获取失败："+qerr.Error())
+		} else {
+			hasQuota = true
+			notes = append(notes, "配额已更新，订阅卡片可显示已用/总量/到期")
+			_ = info
+		}
+	}
 	active := s.activeName() == finalName
 	restarted := syncRestarted
 	if active && renamed {
@@ -453,7 +482,7 @@ func (s *appState) updateProfile(rawName string, patch profilePatch) (map[string
 	return map[string]any{
 		"ok": true, "name": finalName, "active": active, "restarted": restarted,
 		"user_agent": ua, "update_interval_min": interval,
-		"source_url": sourceURL, "notes": notes,
+		"source_url": sourceURL, "notes": notes, "has_quota": hasQuota,
 	}, nil
 }
 
@@ -490,23 +519,23 @@ func (s *appState) removeProfile(rawName string) error {
 	return nil
 }
 
-func (s *appState) activateProfile(rawName string) error {
+func (s *appState) activateProfile(rawName string) (bool, []string, error) {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return errors.New("配置不存在")
+		return false, nil, errors.New("配置不存在")
 	}
 	if err := validateYAML(string(raw)); err != nil {
-		return err
+		return false, nil, err
 	}
 	merged, warnings := composeConfig(name, raw)
 	if err := os.WriteFile(s.activePath, merged, 0o600); err != nil {
-		return err
+		return false, nil, err
 	}
 	s.mu.Lock()
 	s.profileState["active"] = name
@@ -515,8 +544,12 @@ func (s *appState) activateProfile(rawName string) error {
 	for _, wmsg := range warnings {
 		s.appendLog("warning", wmsg)
 	}
-	s.triggerRestart()
-	return nil
+	// 内核运行中：等重启完成才回报，失败明示不假装切好。
+	restarted, rerr := s.triggerRestartAndWait(45 * time.Second)
+	if rerr != nil {
+		return restarted, warnings, rerr
+	}
+	return restarted, warnings, nil
 }
 
 func (s *appState) refreshProfile(rawName string) error {
@@ -543,9 +576,14 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	}
 	s.mu.Unlock()
 	if url == "" {
-		return false, nil, errors.New("该配置没有订阅链接")
+		return false, nil, errors.New("该配置没有订阅链接（在代理集合里加 http 条目并保存后自动跟随）")
 	}
-	content, info, err := s.fetchWithInfo(url, s.profileUA(name))
+	// UA 以主订阅条目的 header User-Agent 为准，没填才用 profile 的。
+	ua := s.profileUA(name)
+	if main, ok := s.mainProviderForProfile(name); ok && main.UserAgent != "" {
+		ua = main.UserAgent
+	}
+	content, info, err := s.fetchWithInfo(url, ua)
 	if err != nil {
 		return false, nil, err
 	}
@@ -558,15 +596,9 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	// Host 重套之后重放，失败则保留新原文并记录 warning。
 	incoming := s.prepareHostIncoming(name, content, false)
 	content = incoming.content
+	// 代理集合条目以用户保存的为准，靠修改层重放保留；更新订阅不再
+	// 按 meta 链接补/复活「订阅链接」条目（订阅区已删，条目权威）。
 	content, warnings := s.replayStructureLayer(name, content)
-	// 同步条目走修改层重放保留；重放失败保留新原文时也要按 meta
-	// 链接重新同步，不然刷新一次代理集合里的订阅节点就没了。
-	if synced, syncNotes, _, _, syncErr := syncSyncedProviderContent(content, url); syncErr != nil {
-		warnings = append(warnings, "订阅链接同步到代理集合失败："+syncErr.Error())
-	} else {
-		content = synced
-		warnings = append(warnings, syncNotes...)
-	}
 	if err := writeFileAtomicErr(path, []byte(content)); err != nil {
 		return false, warnings, err
 	}
@@ -580,6 +612,8 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	s.meta[name]["updated_at"] = time.Now().Format(timeFmt)
 	if info != nil {
 		s.meta[name]["subscription"] = userInfoMap(info)
+	} else {
+		warnings = append(warnings, "配额未获取：订阅响应没有 subscription-userinfo 流量信息，卡片无法显示已用/到期")
 	}
 	s.saveMeta()
 	s.mu.Unlock()
@@ -691,13 +725,15 @@ func (s *appState) maybeAutoRefreshProfiles(now time.Time) {
 
 // ---------------------------------------------------------------- synced subscription provider
 //
-// 基本信息里填的订阅链接同步成 proxy-providers 里的固定条目
-// 「订阅链接」，不然链接只是个更新地址、代理集合里选不到。同步只
-// 认这个固定名：条目不存在就按默认字段创建，已存在只改 url（用户
-// 手改的 filter/header/override 等一律保留）；清空链接则删条目并
-// 清组 use 引用。组侧保证能选到：已有 include-all(-providers) 组
-// 自动包含，否则加进第一个 select 组的 use（无 select 组用第一个
-// 组，无组新建 select 组「订阅」）。
+// 旧同步机制，仅剩导入带链接与 PATCH source_url 两条兼容路径在用：
+// 链接同步成 proxy-providers 里的固定条目「订阅链接」。配置表单的
+// 订阅区已删，日常订阅直接在代理集合加条目、profile 链接跟随主
+// 条目（见 quota_api.go followMainProvider），structure 保存与粘贴
+// YAML 都不再走这里补条目。同步只认这个固定名：条目不存在就按默认
+// 字段创建，已存在只改 url（用户手改的 filter/header/override 等
+// 一律保留）；清空链接则删条目并清组 use 引用。组侧保证能选到：
+// 已有 include-all(-providers) 组自动包含，否则加进第一个 select
+// 组的 use（无 select 组用第一个组，无组新建 select 组「订阅」）。
 
 func isNullNode(n *yaml.Node) bool {
 	return n != nil && n.Kind == yaml.ScalarNode &&
@@ -959,14 +995,12 @@ func (s *appState) handleRawGet(w http.ResponseWriter, rawName string) {
 	writeJSON(w, 200, map[string]any{"name": name, "content": string(raw)})
 }
 
-// handleRawPut saves a whole pasted/edited YAML document. The paste is
-// a local edit of the whole profile, so it goes through the same sync
-// rules as every other save path, in either order the user worked:
-//   - basic-info link already filled: the synced provider entry is
-//     (re)created / its url re-synced (hand edits kept) and a group use
-//     wired, before anything is written; sync failure refuses the save.
-//   - no link yet but the paste carries a 「订阅链接」 entry: its url
-//     is reverse-synced back to basic info.
+// handleRawPut saves a whole pasted/edited YAML document as-is: the
+// paste is authoritative, so no 「订阅链接」 entry is auto-added and
+// an existing entry in the paste is kept verbatim (never overwritten
+// by the profile link). After the save the profile link/quota follow
+// the paste's main provider entry, same as a structure save of the
+// proxy-providers section; a paste with no http provider clears them.
 //
 // Semantic problems in the paste do not block the save; they come back
 // as warnings. The paste is folded into the local edit layer (all
@@ -1001,53 +1035,8 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 	incoming := s.prepareHostIncoming(name, body.Content, true)
 	content := incoming.content
 
-	s.mu.Lock()
-	metaURL := ""
-	if entry := s.meta[name]; entry != nil {
-		metaURL = strings.TrimSpace(strOr(entry["source_url"], ""))
-	}
-	s.mu.Unlock()
-
 	notes := []string{}
 	warnings := []string{}
-	// 同步目标链接：基本信息已填用它（先填后粘贴）；没填但粘贴自带
-	// 同名条目且链接合法，用条目链接同步组 use 并在落盘后反向回填
-	// 基本信息（先粘贴后填）。条目链接非 http/https 不回填，明示。
-	syncURL := metaURL
-	reverseSync := false
-	if metaURL == "" {
-		_, pasteRoot, pasteErr := parseProfileDoc([]byte(content))
-		if pasteErr != nil {
-			writeJSON(w, 400, map[string]any{
-				"detail": pasteErr.Error(), "errors": []string{pasteErr.Error()},
-			})
-			return
-		}
-		if entryURL, present := syncedProviderURL(extractAllSections(pasteRoot)); present && entryURL != "" {
-			if validateSubscriptionURL(entryURL) != nil {
-				warnings = append(warnings, "代理集合「"+syncedProviderName+"」的链接不是 http/https，未同步回基本信息订阅链接")
-			} else {
-				syncURL = entryURL
-				reverseSync = true
-			}
-		}
-	}
-	var syncOldSections, syncNewSections *orderedMap
-	if syncURL != "" {
-		// 粘贴内容先同步再落盘：没有 provider 也补回条目+组 use；
-		// 已有同名条目只同步 url、保手改字段。
-		synced, syncNotes, oldSections, newSections, syncErr := syncSyncedProviderContent(content, syncURL)
-		if syncErr != nil {
-			msg := "订阅链接同步到代理集合失败，未保存：" + syncErr.Error()
-			writeJSON(w, 400, map[string]any{
-				"detail": msg, "errors": []string{msg},
-			})
-			return
-		}
-		content = synced
-		notes = append(notes, syncNotes...)
-		syncOldSections, syncNewSections = oldSections, newSections
-	}
 
 	_, root, err := parseProfileDoc([]byte(content))
 	if err != nil {
@@ -1086,19 +1075,8 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
 	}
 
-	if reverseSync {
-		// 先粘贴后填链接的另一半：条目链接反向同步回基本信息，
-		// 之后更新订阅/基本信息保存都有据可依。
-		notes = append(notes, s.reverseSyncSyncedProvider(name, oldSections, newSections, nil)...)
-	}
-	// 同步补回的条目/use 先按同步前后入层（基线是粘贴版），再整份
-	// 粘贴全分区入层（基线保持/保存前原文），refresh 三方合并
-	// 不冲粘贴内容。记录失败明示，不静默。
-	if syncOldSections != nil {
-		if err := s.recordLayerAfterSave(name, syncOldSections, syncNewSections); err != nil {
-			warnings = append(warnings, "本地修改层记录失败，下次更新订阅可能覆盖同步条目: "+err.Error())
-		}
-	}
+	// 整份粘贴全分区入层，refresh 三方合并 不冲粘贴内容。
+	// 记录失败明示，不静默。
 	if err := s.recordRawPasteLayer(name, oldSections, newSections); err != nil {
 		warnings = append(warnings, "本地修改层记录失败，下次更新订阅可能覆盖本次粘贴内容: "+err.Error())
 	}
@@ -1106,14 +1084,12 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 	restarted, composeWarnings := s.recomposeIfActive(name, []byte(content))
 	warnings = append(warnings, composeWarnings...)
 
-	s.mu.Lock()
-	sourceURL := ""
-	if entry := s.meta[name]; entry != nil {
-		sourceURL = strOr(entry["source_url"], "")
-	}
-	s.mu.Unlock()
+	// 订阅链接/配额跟随粘贴里的主条目（抓不到只进 notes）。
+	follow := s.followMainProvider(name, oldSections, newSections, true)
+	notes = append(notes, follow.Notes...)
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "restarted": restarted,
-		"notes": notes, "warnings": warnings, "source_url": sourceURL,
+		"notes": notes, "warnings": warnings, "source_url": follow.SourceURL,
+		"has_quota": follow.HasQuota, "quota_provider": follow.ProviderName,
 	})
 }

@@ -991,7 +991,7 @@ internal data class Profile(
     val active: Boolean,
     val sourceUrl: String,
     val updatedAt: String,
-    // 基本信息表单字段与本地修改状态（GET /api/profiles 下发）
+    // 列表展示字段与本地修改状态（GET /api/profiles 下发）
     val userAgent: String = "",
     val updateIntervalMin: Int = 0,
     val hasLocalEdits: Boolean = false,
@@ -1049,7 +1049,7 @@ fun ProfilesPage(
     var yamlResultLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirmDiscardYaml by remember { mutableStateOf(false) }
     var yamlSavedEpoch by remember { mutableIntStateOf(0) }
-    // 编辑整页（基本信息 + 十区表单），非空时整页替换订阅列表
+    // 编辑整页（配置表单十区，订阅链接在代理集合条目 url），非空时整页替换订阅列表
     var editingProfile by remember { mutableStateOf<Profile?>(null) }
     var refreshAllBusy by remember { mutableStateOf(false) }
     var refreshAllSummary by remember { mutableStateOf<String?>(null) }
@@ -1717,9 +1717,9 @@ fun ProfilesPage(
                         Spacer(Modifier.height(12.dp))
                     }
                     Text(
-                        "粘贴整份配置保存：基本信息已填链接时自动补代理集合" +
-                            "「订阅链接」条目+组 use；没填但粘贴自带该条目时" +
-                            "自动回填链接。粘贴内容进本地修改层，更新订阅不冲掉。",
+                        "粘贴整份配置保存。订阅链接填在代理集合条目的 url 里" +
+                            "（编辑 → 配置表单 → 代理集合 → 新增条目）。" +
+                            "粘贴内容进本地修改层，更新订阅不冲掉。",
                         fontSize = 12.sp, color = TextSub,
                     )
                     Spacer(Modifier.height(10.dp))
@@ -1774,7 +1774,7 @@ fun ProfilesPage(
                                     "/api/profiles/" + Api.enc(p.name) + "/raw",
                                     JSONObject().put("content", yamlText),
                                 )
-                                // 同步 notes + 语义/compose warnings 逐条展示，
+                                // notes（配额等提示）+ warnings 逐条展示，
                                 // 疑似链接替换掉、不进提示。
                                 val lines = mutableListOf<String>()
                                 for (key in listOf("notes", "warnings")) {
@@ -1978,12 +1978,18 @@ fun ProfilesPage(
                             busyName = p.name
                             scope.launch {
                                 try {
-                                    Api.request(
+                                    val out = Api.request(
                                         "POST",
                                         "/api/profiles/" + Api.enc(p.name) + "/activate",
-                                        JSONObject(),
+                                        JSONObject(), 60_000,
                                     )
-                                    Toast.makeText(context, "已启用 ${p.name}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        if (out.optBoolean("restarted"))
+                                            "已启用 ${p.name}，内核已重启"
+                                        else "已启用 ${p.name}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                     load()
                                 } catch (e: Exception) {
                                     showErrorToast(context, e)
@@ -1997,13 +2003,13 @@ fun ProfilesPage(
                         menuProfile = null; menuMore = false
                         openEditYaml(p)
                     }
-                    if (p.active) {
+                    if (p.sourceUrl.isNotBlank()) {
                         menuRow("refresh", "刷新配额") {
                             menuProfile = null; menuMore = false
                             quotaBusy = true
                             scope.launch {
                                 try {
-                                    Api.request("POST", "/api/quota/refresh", JSONObject(), 30_000)
+                                    Api.request("POST", "/api/profiles/" + Api.enc(p.name) + "/quota/refresh", JSONObject(), 30_000)
                                     Toast.makeText(context, "配额已刷新", Toast.LENGTH_SHORT).show()
                                 } catch (e: Exception) {
                                     showErrorToast(context, e)
@@ -2013,6 +2019,8 @@ fun ProfilesPage(
                                 }
                             }
                         }
+                    }
+                    if (p.active) {
                         menuRow("edit", "手动设置配额") {
                             menuProfile = null; menuMore = false
                             val gb = 1024.0 * 1024.0 * 1024.0
@@ -2106,7 +2114,7 @@ fun ProfilesPage(
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
-        // 页头：标题 + 右上 覆写 / 配置节点诊断 / 全部更新 / 导入订阅 圆按钮
+        // 页头：标题 + 右上只留 诊断 / 导入+（覆写、全部更新已迁配置表单）
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("订阅", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
@@ -2122,26 +2130,7 @@ fun ProfilesPage(
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            headRound("resource", "覆写") {
-                // 同 旧版界面：进当前配置的配置资源页（按配置作用域）
-                onOpenResources(profiles?.firstOrNull { it.active }?.name ?: "", false)
-            }
             headRound("diag", "配置节点诊断") { openDiagnose() }
-            // 全部更新（refresh-all）：busy 时转圈并禁用，与单条操作互斥
-            Box(
-                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(SoftColor.copy(alpha = 0.55f))
-                    .alpha(if (refreshAllBusy) 0.5f else 1f)
-                    .clickable(enabled = !refreshAllBusy) { refreshAll() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (refreshAllBusy) {
-                    CircularProgressIndicator(color = Teal, modifier = Modifier.size(17.dp))
-                } else {
-                    LineIcon("refresh", TextMain, 18.dp)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
                     .background(SoftColor.copy(alpha = 0.55f))
@@ -2163,58 +2152,9 @@ fun ProfilesPage(
                     color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 )
             }
-            Spacer(Modifier.weight(1f))
-            TextButton(
-                onClick = { configPicker() },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
-            ) {
-                LineIcon("upload", TealDark, 15.dp)
-                Spacer(Modifier.width(4.dp))
-                Text("上传配置", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
+            // 上传配置入口已删，文件导入保留在右上角导入+菜单里
         }
-        // 自定义覆写生效提示 + 关闭覆写（同 旧版界面）
-        val ovLite = overrideLite?.optJSONObject("override")
-        if (ovLite != null && ovLite.optBoolean("enabled") &&
-            (ovLite.optBoolean("has_content") || ovLite.optString("content").isNotBlank())
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "自定义覆写「" + ovLite.optString("name") + "」生效中，当前配置原文被盖住",
-                    fontSize = 12.sp, color = TextSub, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                val res = Api.request(
-                                    "PUT", "/api/override",
-                                    JSONObject().put("override", JSONObject.NULL),
-                                )
-                                val warnings = res.optJSONArray("warnings")
-                                val warn = if (warnings != null && warnings.length() > 0) {
-                                    warnings.optString(0)
-                                } else ""
-                                Toast.makeText(
-                                    context,
-                                    "已关闭覆写，当前配置原文生效" +
-                                        if (warn.isNotBlank()) "（$warn）" else "",
-                                    if (warn.isNotBlank()) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
-                                ).show()
-                                load()
-                            } catch (e: Exception) {
-                                showErrorToast(context, e)
-                            }
-                        }
-                    },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
-                ) { Text("关闭覆写", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-            }
-        }
+        // 覆写横幅/关闭覆写已迁配置表单顶部，列表页不显示
         // 自定义 Host 行（保存后订阅页能看到，同 旧版界面）
         val hh = hostOverride
         val hostVal = hh?.optString("host", "") ?: ""
@@ -2301,13 +2241,16 @@ fun ProfilesPage(
                                         busyName = p.name
                                         scope.launch {
                                             try {
-                                                Api.request(
+                                                val out = Api.request(
                                                     "POST",
                                                     "/api/profiles/" + Api.enc(p.name) + "/activate",
-                                                    JSONObject(),
+                                                    JSONObject(), 60_000,
                                                 )
                                                 Toast.makeText(
-                                                    context, "已启用 ${p.name}",
+                                                    context,
+                                                    if (out.optBoolean("restarted"))
+                                                        "已启用 ${p.name}，内核已重启"
+                                                    else "已启用 ${p.name}",
                                                     Toast.LENGTH_SHORT,
                                                 ).show()
                                                 load()
@@ -2334,13 +2277,7 @@ fun ProfilesPage(
                                     p.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
-                                if (p.sourceUrl.isNotBlank()) {
-                                    Text(
-                                        p.sourceUrl, fontSize = 12.sp, color = TextSub, maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
+                                // 订阅链接不在卡片显示，在代理集合条目 url 里看
                             }
                             @Composable
                             fun cardBadge(text: String, warn: Boolean = false) {
@@ -2447,6 +2384,12 @@ fun ProfilesPage(
                                 qParts.joinToString(" · "),
                                 fontSize = 12.sp, color = TextSub,
                             )
+                        } else if (qExpire > 0) {
+                            Text(
+                                "到期 " + SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                    .format(Date(qExpire * 1000)),
+                                fontSize = 12.sp, color = TextSub,
+                            )
                         } else if (p.sourceUrl.isNotBlank() || p.active) {
                             Text(
                                 if (p.active) "未获取到配额，可刷新或手动设置"
@@ -2516,13 +2459,20 @@ fun ProfilesPage(
                                 busyName = p.name
                                 scope.launch {
                                     try {
-                                        Api.request(
+                                        val out = Api.request(
                                             "POST",
                                             "/api/profiles/" + Api.enc(p.name) + "/refresh",
                                             JSONObject(), 60_000,
                                         )
+                                        val warns = out.optJSONArray("warnings")
+                                        val firstWarn = if (warns != null && warns.length() > 0)
+                                            warns.optString(0) else ""
                                         Toast.makeText(
-                                            context, "订阅已更新", Toast.LENGTH_SHORT,
+                                            context,
+                                            if (firstWarn.isNotBlank()) "订阅已更新，$firstWarn"
+                                            else "订阅已更新",
+                                            if (firstWarn.isNotBlank()) Toast.LENGTH_LONG
+                                            else Toast.LENGTH_SHORT,
                                         ).show()
                                         load()
                                     } catch (e: Exception) {

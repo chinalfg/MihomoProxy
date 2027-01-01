@@ -534,6 +534,7 @@ private fun EditorTopBar(
     title: String,
     subtitle: String = "",
     onBack: () -> Unit,
+    onTitleClick: (() -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     Row(
@@ -547,7 +548,17 @@ private fun EditorTopBar(
             contentAlignment = Alignment.Center,
         ) { LineIcon("back", TextMain, 18.dp) }
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier.weight(1f).then(
+                if (onTitleClick != null) {
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .clickable { onTitleClick() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                } else {
+                    Modifier
+                }
+            )
+        ) {
             Text(
                 title, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextMain,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -585,24 +596,12 @@ private fun NoticeBox(lines: List<String>, danger: Boolean) {
     }
 }
 
-/**
- * 基本信息订阅链接同步到代理集合的固定条目名（后端写进原文
- * proxy-providers）。判定同步条目时后端标记优先（见
- * [EffectiveData.syncedProviderNames]），后端没给标记才按
- * 「条目名 == 此名 且基本信息链接非空」兜底。
- */
-private const val SYNCED_PROVIDER_NAME = "订阅链接"
-
 /** 覆写注入条目（只读展示，不进草稿）。members 后端可能给计数或名字列表，两种都收。 */
 private class InjectedItem(
     val name: String,
     val type: String,
     val memberCount: Int = -1,
     val includeAll: Boolean = false,
-    /** 后端来源标注：该条目是否同步自订阅链接（字段名未定，多种都认）。 */
-    val synced: Boolean = false,
-    /** 后端是否给了来源标注字段（给了就以标注为准，不走名字兜底）。 */
-    val syncedMarkerPresent: Boolean = false,
 )
 
 private class RuntimeGroup(val name: String, val type: String, val memberCount: Int = -1)
@@ -630,10 +629,6 @@ private class EffectiveData(
     val dnsSource: String = "config",
     val dnsEnableForced: Boolean = false,
     val snifferSource: String = "config",
-    /** 后端标注的同步自订阅链接的代理集合条目名（字段名未定，多种都认）。 */
-    val syncedProviderNames: Set<String> = emptySet(),
-    /** 后端是否给了同步标注（给了就以标注为准，哪怕集合为空）。 */
-    val syncedInfoPresent: Boolean = false,
 ) {
     /** 某区覆写注入数；rules 没有条目清单，用生效-原文差。 */
     fun injectedCount(key: String): Int =
@@ -661,8 +656,6 @@ private class StructureData(
     val localEditsWarning: String,
     val undoAvailable: Boolean,
     val effective: EffectiveData,
-    /** 后端若在 structure 里回了当前订阅链接则在此（null = 没给，不猜）。 */
-    val sourceUrl: String? = null,
 )
 
 private fun parseStructure(root: JObj): StructureData {
@@ -686,147 +679,15 @@ private fun parseStructure(root: JObj): StructureData {
         localEditsWarning = le?.str("warning") ?: "",
         undoAvailable = le?.bool("undo_available") ?: false,
         effective = parseEffective(root, counts),
-        sourceUrl = parseSourceUrl(root),
     )
 }
 
 /**
- * 后端若在 structure 响应里回当前订阅链接（顶层 / effective /
- * profile 对象里的 source_url 等），取出来供基本信息框跟随
- * 反向同步；没给返回 null，前端不猜、更不把链接写进任何提示。
+ * 保存响应里的提示 notes（如代理集合条目保存后的配额/拉取结果）：
+ * 字符串 / 字符串列表 / 映射值都收，后端没回 notes 就返回空、
+ * 界面不额外提示。展示前把疑似链接替换掉，真实链接不进提示。
  */
-private fun parseSourceUrl(root: JObj): String? {
-    val holders = listOfNotNull(
-        root,
-        root.get("effective") as? JObj,
-        root.get("profile") as? JObj,
-    )
-    for (holder in holders) {
-        for (key in listOf("source_url", "subscription_url", "profile_source_url")) {
-            (holder.get(key) as? JStr)?.let { return it.value }
-        }
-    }
-    return null
-}
-
-/** 同步标注里表示「来自订阅链接」的来源值。 */
-private val SYNCED_SOURCE_VALUES = setOf(
-    "subscription", "subscription-url", "subscription_url", "source-url",
-    "source_url", "profile", "synced", "sync",
-)
-
-/** 单个条目对象上的同步标注：(是否同步, 是否给了标注字段)。 */
-private fun syncedMarkerOf(o: JObj): Pair<Boolean, Boolean> {
-    var present = false
-    var synced = false
-    for (key in listOf("synced", "is_synced", "is-synced", "sync")) {
-        (o.get(key) as? JBool)?.let {
-            present = true
-            if (it.value) synced = true
-        }
-    }
-    for (key in listOf("source", "origin", "from")) {
-        (o.get(key) as? JStr)?.let {
-            present = true
-            if (it.value.lowercase() in SYNCED_SOURCE_VALUES) synced = true
-        }
-    }
-    return synced to present
-}
-
-/**
- * 从 structure 响应收集后端标注的同步条目名。后端字段名未定，
- * 顶层与 effective 里的 synced / synced_providers /
- * subscription_provider 等多种形态都认（布尔、名字、名字列表、
- * 条目对象列表、名字到布尔的映射）；注入清单里带标注的
- * proxy-providers 条目也算。返回 (条目名集合, 是否给了标注)。
- */
-private fun parseSyncedProviders(root: JObj, eff: JObj?): Pair<Set<String>, Boolean> {
-    val names = mutableSetOf<String>()
-    var present = false
-    fun collect(v: JVal?) {
-        when (v) {
-            is JBool -> if (v.value) names.add(SYNCED_PROVIDER_NAME)
-            is JStr -> if (v.value.isNotBlank()) names.add(v.value)
-            is JArr -> v.items.forEach { item ->
-                when (item) {
-                    is JStr -> if (item.value.isNotBlank()) names.add(item.value)
-                    is JObj -> {
-                        val (synced, marker) = syncedMarkerOf(item)
-                        val name = item.str("name")
-                        if (name.isNotBlank() && (!marker || synced)) names.add(name)
-                    }
-                    else -> Unit
-                }
-            }
-            is JObj -> {
-                // {name/provider: 条目名, synced: ...} 形态
-                val name = listOf("name", "provider", "provider_name", "provider-name")
-                    .firstNotNullOfOrNull { v.str(it).takeIf { s -> s.isNotBlank() } }
-                if (name != null) {
-                    val (synced, marker) = syncedMarkerOf(v)
-                    if (!marker || synced) names.add(name)
-                } else {
-                    // {条目名: true / {synced:..} / "subscription"} 映射形态
-                    v.entries.forEach { (k, value) ->
-                        val on = when (value) {
-                            is JBool -> value.value
-                            is JObj -> syncedMarkerOf(value).let { !it.second || it.first }
-                            is JStr -> value.value.lowercase() in SYNCED_SOURCE_VALUES
-                            else -> false
-                        }
-                        if (on) names.add(k)
-                    }
-                }
-            }
-            else -> Unit
-        }
-    }
-    val keys = listOf(
-        "synced_providers", "synced-providers", "synced_provider",
-        "synced-provider", "subscription_provider", "subscription-provider",
-        "sync_provider", "provider_sync", "synced",
-    )
-    for (holder in listOfNotNull(root, eff)) {
-        for (key in keys) {
-            if (holder.has(key)) {
-                present = true
-                collect(holder.get(key))
-            }
-        }
-    }
-    return names to present
-}
-
-/**
- * 判定代理集合条目是否同步自订阅链接：后端给了标注就以标注为准
- * （集合为空也算数，不走兜底）；没给标注才按固定名 + 基本信息
- * 链接非空兜底。
- */
-private fun isSyncedProviderEntry(
-    name: String,
-    effective: EffectiveData,
-    savedSourceUrl: String,
-    entry: JObj? = null,
-): Boolean {
-    // 条目对象自身带标注时以它为准
-    if (entry != null) {
-        val (synced, markerPresent) = syncedMarkerOf(entry)
-        if (markerPresent) return synced
-    }
-    return if (effective.syncedInfoPresent) {
-        name in effective.syncedProviderNames
-    } else {
-        name == SYNCED_PROVIDER_NAME && savedSourceUrl.isNotBlank()
-    }
-}
-
-/**
- * 保存响应里的同步说明 notes：字符串 / 字符串列表 / 映射值都收。
- * 展示前把疑似链接替换掉——同步说明只说已建/已更新/已移除，
- * 真实链接不进提示、不进日志。
- */
-private fun parseSyncNotes(out: JObj): List<String> {
+private fun parseSaveNotes(out: JObj): List<String> {
     val lines = mutableListOf<String>()
     fun collect(v: JVal?) {
         when (v) {
@@ -860,14 +721,11 @@ private fun memberCountOf(v: JVal?): Int = when (v) {
 private fun parseInjectedItems(v: JVal?): List<InjectedItem> =
     ((v as? JArr)?.items ?: emptyList()).mapNotNull { item ->
         val o = item as? JObj ?: return@mapNotNull null
-        val (synced, markerPresent) = syncedMarkerOf(o)
         InjectedItem(
             name = o.str("name"),
             type = o.str("type"),
             memberCount = memberCountOf(o.get("members")),
             includeAll = o.bool("include_all") || o.bool("include-all"),
-            synced = synced,
-            syncedMarkerPresent = markerPresent,
         )
     }
 
@@ -875,14 +733,10 @@ private fun parseInjectedItems(v: JVal?): List<InjectedItem> =
 private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveData {
     val rawRules = rawCounts["rules"] ?: 0
     val eff = root.get("effective") as? JObj
-    // 同步标注可能只在顶层（无 effective 时也要认）
-    val (syncedNames, syncedPresent) = parseSyncedProviders(root, eff)
     if (eff == null) {
         return EffectiveData(
             injectedRulesRaw = rawRules,
             injectedRulesEffective = rawRules,
-            syncedProviderNames = syncedNames,
-            syncedInfoPresent = syncedPresent,
         )
     }
     val countsObj = eff.get("counts") as? JObj
@@ -899,12 +753,6 @@ private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveDa
     val injectedMap = listOf(
         "proxies", "proxy-providers", "proxy-groups", "rule-providers", "listeners",
     ).associateWith { parseInjectedItems(inj?.get(it)) }
-    // 注入清单里带来源标注的代理集合条目并入同步标注
-    val injectedProviders = injectedMap["proxy-providers"] ?: emptyList()
-    val allSyncedNames = syncedNames +
-        injectedProviders.filter { it.synced }.map { it.name }
-    val allSyncedPresent = syncedPresent ||
-        injectedProviders.any { it.syncedMarkerPresent }
     return EffectiveData(
         counts = counts,
         overridePresent = ov?.bool("present") ?: false,
@@ -928,8 +776,6 @@ private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveDa
         dnsSource = dnsInfo?.str("source")?.ifBlank { "config" } ?: "config",
         dnsEnableForced = dnsInfo?.bool("enable_forced") ?: false,
         snifferSource = snInfo?.str("source")?.ifBlank { "config" } ?: "config",
-        syncedProviderNames = allSyncedNames,
-        syncedInfoPresent = allSyncedPresent,
     )
 }
 
@@ -983,8 +829,9 @@ private fun sectionSummary(meta: SectionMeta, value: JVal?, count: Int): String 
 // ---------------------------------------------------------------- 编辑整页
 
 /**
- * 订阅编辑整页：基本信息（PATCH 真保存）+ 配置表单十区列表 +
- * 编辑 YAML / 覆写 / Host 跳转行（标注作用域，不做假开关）。
+ * 订阅编辑整页：标题处点配置名改名（PATCH），表单顶部按钮行
+ * （编辑 YAML / 覆写 / 全部更新），下方十区列表。订阅链接不在
+ * 这里填——去代理集合区新增条目、url 填订阅链接即可。
  * 分区点进去是草稿编辑页，保存才 PUT 整区。
  */
 @Composable
@@ -994,8 +841,8 @@ internal fun ProfileEditPage(
     onOpenYaml: (Profile) -> Unit,
     onOpenResources: (String, Boolean) -> Unit,
     onOpenHost: () -> Unit,
-    // YAML 弹窗保存成功后父级递增：本页只刷新 structure 与链接框，
-    // 不整页重建，基本信息未保存输入不丢；分区草稿以新基准重建，
+    // YAML 弹窗保存成功后父级递增：本页只刷新 structure，
+    // 不整页重建；分区草稿以新基准重建，
     // 防旧草稿保存时覆盖刚粘贴的内容。
     yamlSavedEpoch: Int = 0,
 ) {
@@ -1003,18 +850,12 @@ internal fun ProfileEditPage(
     val scope = rememberCoroutineScope()
 
     var currentName by remember { mutableStateOf(profile.name) }
-    var nameText by remember { mutableStateOf(profile.name) }
-    var urlText by remember { mutableStateOf(profile.sourceUrl) }
-    var uaText by remember { mutableStateOf(profile.userAgent) }
-    var intervalText by remember {
-        mutableStateOf(if (profile.updateIntervalMin > 0) profile.updateIntervalMin.toString() else "")
-    }
-    // 基本信息已保存基准（dirty 判断与 PATCH 只提交变化字段）
-    var savedName by remember { mutableStateOf(profile.name) }
-    var savedUrl by remember { mutableStateOf(profile.sourceUrl) }
-    var savedUa by remember { mutableStateOf(profile.userAgent) }
-    var savedInterval by remember { mutableIntStateOf(profile.updateIntervalMin) }
-    var basicBusy by remember { mutableStateOf(false) }
+    // 改名弹窗（点标题打开，PATCH 只提交 name）
+    var showRename by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf(profile.name) }
+    var renameBusy by remember { mutableStateOf(false) }
+    var refreshAllBusy by remember { mutableStateOf(false) }
+    var overrideBusy by remember { mutableStateOf(false) }
 
     var structure by remember { mutableStateOf<StructureData?>(null) }
     var structureError by remember { mutableStateOf<String?>(null) }
@@ -1047,36 +888,12 @@ internal fun ProfileEditPage(
         }
     }
 
-    /**
-     * 代理集合里改同步条目 url / 删条目保存后，基本信息链接已被
-     * 后端反向同步；拉一次 profiles 列表把链接框刷成实际值，
-     * 避免旧值留在框里、下次保存基本信息又覆盖回去。拉不到就
-     * 保持原样（notes 已提示同步结果），不弹错。
-     */
-    suspend fun refreshBasicSourceUrl() {
-        try {
-            val text = Api.requestText("GET", "/api/profiles", timeoutMs = 15_000)
-            val root = parseJVal(text) as? JObj ?: return
-            val items = (root.get("profiles") as? JArr)?.items ?: return
-            val mine = items.mapNotNull { it as? JObj }
-                .firstOrNull { it.str("name") == currentName } ?: return
-            val src = (mine.get("source_url") as? JStr)?.value ?: return
-            if (urlText.trim() == savedUrl) urlText = src
-            savedUrl = src
-        } catch (e: Exception) {
-            // 静默：结构已刷新，链接框下次进页面也会是实际值
-        }
-    }
-
     LaunchedEffect(Unit) { loadStructure() }
 
     LaunchedEffect(yamlSavedEpoch) {
         if (yamlSavedEpoch > 0) {
             reloadEpoch++
             loadStructure()
-            // 粘贴可能反向同步了链接：链接框跟随实际值（正在编辑
-            // 未保存链接时 refreshBasicSourceUrl 不覆盖输入）。
-            refreshBasicSourceUrl()
         }
     }
 
@@ -1113,18 +930,6 @@ internal fun ProfileEditPage(
         }
     }
 
-    // 后端若在 structure 里回了当前订阅链接（代理集合里改 url
-    // 反向同步后），基本信息框跟随更新；用户正在编辑未保存的
-    // 链接时不覆盖。
-    val structureSourceUrl = structure?.sourceUrl
-    LaunchedEffect(structureSourceUrl) {
-        val src = structureSourceUrl ?: return@LaunchedEffect
-        if (src != savedUrl && urlText.trim() == savedUrl) {
-            savedUrl = src
-            urlText = src
-        }
-    }
-
     fun doUndo() {
         if (undoBusy) return
         undoBusy = true
@@ -1157,43 +962,19 @@ internal fun ProfileEditPage(
         }
     }
 
-    fun saveBasic() {
-        val name = nameText.trim()
-        val url = urlText.trim()
-        val ua = uaText.trim()
-        val intervalRaw = intervalText.trim()
+    fun renameProfile() {
+        val name = renameText.trim()
         if (name.isEmpty()) {
             Toast.makeText(context, "配置名称不能为空", Toast.LENGTH_SHORT).show()
             return
         }
-        if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) {
-            Toast.makeText(
-                context, "订阅链接仅支持 http/https 完整链接，请检查链接", Toast.LENGTH_SHORT,
-            ).show()
-            return
-        }
-        val interval = if (intervalRaw.isEmpty()) 0 else intervalRaw.toIntOrNull()
-        if (interval == null || interval < 0) {
-            Toast.makeText(context, "自动更新间隔填分钟数，0 或留空表示关闭", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (interval in 1..14) {
-            Toast.makeText(
-                context, "自动更新间隔最小 15 分钟，填 0 关闭或填 15 以上", Toast.LENGTH_SHORT,
-            ).show()
+        if (name == currentName) {
+            showRename = false
             return
         }
         val payload = JObj()
-        if (name != savedName) payload.set("name", JStr(name))
-        if (url != savedUrl) payload.set("source_url", JStr(url))
-        if (ua != savedUa) payload.set("user_agent", JStr(ua))
-        if (interval != savedInterval) payload.set("update_interval_min", JNum(interval.toString()))
-        if (payload.entries.isEmpty()) {
-            Toast.makeText(context, "基本信息没有改动", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val savedUrlBeforeSave = savedUrl
-        basicBusy = true
+        payload.set("name", JStr(name))
+        renameBusy = true
         scope.launch {
             try {
                 val text = Api.requestText(
@@ -1201,58 +982,63 @@ internal fun ProfileEditPage(
                     payload.toJson(), 30_000,
                 )
                 val out = parseJVal(text) as JObj
-                val finalName = out.str("name").ifBlank { name }
-                currentName = finalName
-                savedName = finalName
-                nameText = finalName
-                // 后端回了 source_url 以它为准（同步后的实际值），没回用提交值
-                savedUrl = (out.get("source_url") as? JStr)?.value ?: url
-                urlText = savedUrl
-                savedUa = out.str("user_agent")
-                uaText = savedUa
-                savedInterval = (out.get("update_interval_min") as? JNum)
-                    ?.toLongOrNull()?.toInt() ?: interval
-                intervalText = if (savedInterval > 0) savedInterval.toString() else ""
+                currentName = out.str("name").ifBlank { name }
+                showRename = false
                 Toast.makeText(
                     context,
-                    if (out.bool("restarted")) "已保存并重启内核" else "基本信息已保存",
+                    if (out.bool("restarted")) "已改名并重启内核" else "已改名",
                     Toast.LENGTH_SHORT,
                 ).show()
-                // 同步结果 notes（已建/已更新/已移除）逐条展示，不含真实链接。
-                // 改了链接却没回 notes 时不静默：明确提示去代理集合确认，
-                // 免得链接存了、条目没接上还以为同步好了。
-                val syncNotes = parseSyncNotes(out)
-                if (syncNotes.isNotEmpty()) {
-                    resultTitle = "订阅链接同步"
-                    resultWarnings = syncNotes
-                } else if (url != savedUrlBeforeSave) {
-                    resultTitle = "订阅链接同步"
-                    resultWarnings = listOf(
-                        if (url.isEmpty()) {
-                            "链接已清空，但后端未返回同步说明，请到代理集合确认" +
-                                "「$SYNCED_PROVIDER_NAME」条目已移除"
-                        } else {
-                            "链接已保存，但后端未返回同步说明，请到代理集合确认" +
-                                "「$SYNCED_PROVIDER_NAME」条目与代理组 use 是否已接上"
-                        }
-                    )
+                val notes = parseSaveNotes(out)
+                if (notes.isNotEmpty()) {
+                    resultTitle = "改名提示"
+                    resultWarnings = notes
                 }
-                // 链接保存会同步代理集合「订阅链接」条目，刷新表单结构
-                // 让计数/条目立即出现，不用重进页面
                 reloadEpoch++
                 loadStructure()
             } catch (e: Exception) {
                 val errs = (e as? Api.ApiException)?.errors ?: emptyList()
                 if (errs.isNotEmpty()) {
-                    resultTitle = "保存失败"
+                    resultTitle = "改名失败"
                     resultWarnings = errs
                 } else {
                     showErrorToast(context, e)
                 }
             } finally {
-                basicBusy = false
+                renameBusy = false
             }
         }
+    }
+
+    if (showRename) {
+        AlertDialog(
+            onDismissRequest = { if (!renameBusy) showRename = false },
+            title = { Text("修改配置名称") },
+            text = {
+                OutlinedTextField(
+                    value = renameText, onValueChange = { renameText = it },
+                    label = { Text("名称 name") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !renameBusy,
+                    onClick = { renameProfile() },
+                ) {
+                    Text(
+                        if (renameBusy) "保存中…" else "保存",
+                        color = TealDark, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !renameBusy,
+                    onClick = { showRename = false },
+                ) { Text("取消", color = TextSub) }
+            },
+        )
     }
 
     if (resultWarnings.isNotEmpty()) {
@@ -1300,29 +1086,23 @@ internal fun ProfileEditPage(
                         catalogError = null
                         catalogEpoch++
                     },
-                    profileSourceUrl = savedUrl,
                     onUndo = { doUndo() },
                     onBack = { openSection = null },
-                    onSaved = { warnings, restarted, syncNotes ->
+                    onSaved = { warnings, restarted, saveNotes ->
                         Toast.makeText(
                             context,
                             if (restarted) "已保存并重启内核" else "已保存",
                             Toast.LENGTH_SHORT,
                         ).show()
-                        val lines = syncNotes + warnings
+                        // 后端回的 notes（如条目配额/拉取结果）逐条展示，
+                        // 没回 notes 就只有 warnings 时才弹。
+                        val lines = saveNotes + warnings
                         if (lines.isNotEmpty()) {
-                            resultTitle = if (warnings.isEmpty()) {
-                                "订阅链接同步"
-                            } else {
-                                "保存成功，有提示"
-                            }
+                            resultTitle = "保存成功，有提示"
                             resultWarnings = lines
                         }
                         reloadEpoch++
-                        scope.launch {
-                            loadStructure()
-                            if (syncNotes.isNotEmpty()) refreshBasicSourceUrl()
-                        }
+                        scope.launch { loadStructure() }
                     },
                 )
             }
@@ -1332,28 +1112,72 @@ internal fun ProfileEditPage(
 
     BackHandler { onBack() }
 
-    val basicDirty = nameText.trim() != savedName || urlText.trim() != savedUrl ||
-        uaText.trim() != savedUa ||
-        (intervalText.trim().toIntOrNull() ?: if (intervalText.trim().isEmpty()) 0 else -1) != savedInterval
-
-    // 编辑 YAML 按已保存配置打开：基本信息有未保存改动时先明示，
-    // 免得以为刚填未存的链接会参与粘贴同步。
     fun openYamlFromEditor() {
-        if (basicDirty) {
-            Toast.makeText(
-                context,
-                "基本信息有未保存改动，编辑 YAML 按已保存配置打开（未保存的链接不会带入同步）",
-                Toast.LENGTH_LONG,
-            ).show()
+        onOpenYaml(profile.copy(name = currentName))
+    }
+
+    fun refreshAll() {
+        if (refreshAllBusy) return
+        refreshAllBusy = true
+        scope.launch {
+            try {
+                val text = Api.requestText(
+                    "POST", "/api/profiles/refresh-all",
+                    "{}", 180_000,
+                )
+                val out = parseJVal(text) as? JObj
+                val total = (out?.get("total") as? JNum)?.toLongOrNull() ?: 0
+                val success = (out?.get("success") as? JNum)?.toLongOrNull() ?: 0
+                val failed = (out?.get("failed") as? JNum)?.toLongOrNull() ?: 0
+                val skipped = (out?.get("skipped") as? JNum)?.toLongOrNull() ?: 0
+                resultTitle = "全部更新完成"
+                resultWarnings = listOf(
+                    "共 $total 条：成功 $success，失败 $failed，跳过 $skipped"
+                ) + (out?.let { parseSaveNotes(it) } ?: emptyList())
+                reloadEpoch++
+                loadStructure()
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            } finally {
+                refreshAllBusy = false
+            }
         }
-        onOpenYaml(profile.copy(name = currentName, sourceUrl = savedUrl))
+    }
+
+    fun closeOverride() {
+        if (overrideBusy) return
+        overrideBusy = true
+        scope.launch {
+            try {
+                Api.requestText(
+                    "PUT", "/api/override",
+                    "{\"override\":null}", 30_000,
+                )
+                Toast.makeText(
+                    context, "已关闭覆写，当前配置原文生效",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                reloadEpoch++
+                loadStructure()
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            } finally {
+                overrideBusy = false
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
         EditorTopBar(
-            title = "编辑订阅",
-            subtitle = currentName + if (structure?.active == true) " · 使用中" else "",
+            title = currentName,
+            subtitle = "编辑订阅" +
+                (if (structure?.active == true) " · 使用中" else "") +
+                " · 点标题改名",
             onBack = onBack,
+            onTitleClick = {
+                renameText = currentName
+                showRename = true
+            },
         ) {
             Box(
                 Modifier.size(38.dp).clip(RoundedCornerShape(50))
@@ -1395,82 +1219,6 @@ internal fun ProfileEditPage(
                     if (data.localEditsWarning.isNotBlank()) {
                         NoticeBox(listOf(data.localEditsWarning), danger = true)
                     }
-                }
-            }
-
-            WhiteCard {
-                Text("基本信息", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = nameText, onValueChange = { nameText = it },
-                    label = { Text("配置名称") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = urlText, onValueChange = { urlText = it },
-                    label = { Text("订阅链接（URL，留空表示手动配置）") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    "保存后自动同步到代理集合「$SYNCED_PROVIDER_NAME」，" +
-                        "代理组可直接选；清空链接保存后该条目会移除。",
-                    fontSize = 12.sp, color = TextSub,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = uaText, onValueChange = { uaText = it },
-                    label = { Text("User-Agent（留空用默认）") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = intervalText,
-                    onValueChange = { v -> intervalText = v.filter { it.isDigit() } },
-                    label = { Text("自动更新间隔（分钟，0/留空关闭，最小 15）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
-                        .background(
-                            if (basicDirty && !basicBusy) Teal
-                            else Teal.copy(alpha = 0.35f)
-                        )
-                        .clickable(enabled = basicDirty && !basicBusy) { saveBasic() }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        if (basicBusy) "保存中…" else "保存基本信息",
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { openYamlFromEditor() }
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LineIcon("code", TealDark, 19.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "编辑 YAML", fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold, color = TextMain,
-                        )
-                        Text(
-                            "粘贴整份配置：已保存链接自动补代理集合条目+组 use；" +
-                                "粘贴自带条目自动回填链接",
-                            fontSize = 12.sp, color = TextSub,
-                        )
-                    }
-                    LineIcon("chev", TextSub, 16.dp)
                 }
             }
 
@@ -1543,6 +1291,81 @@ internal fun ProfileEditPage(
                         modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                     )
                 }
+                // 表单顶部按钮行：编辑 YAML / 覆写 / 全部更新。
+                // 订阅链接不在表单里填，去代理集合区新增条目填 url。
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    @Composable
+                    fun topBtn(
+                        icon: String,
+                        label: String,
+                        busy: Boolean = false,
+                        act: () -> Unit,
+                    ) {
+                        Row(
+                            Modifier.weight(1f).clip(RoundedCornerShape(50))
+                                .background(SoftColor.copy(alpha = 0.55f))
+                                .alpha(if (busy) 0.5f else 1f)
+                                .clickable(enabled = !busy) { act() }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (busy) {
+                                CircularProgressIndicator(
+                                    color = Teal, modifier = Modifier.size(16.dp),
+                                )
+                            } else {
+                                LineIcon(icon, TealDark, 16.dp)
+                            }
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                label, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold, color = TealDark,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    topBtn("code", "编辑 YAML") { openYamlFromEditor() }
+                    topBtn(
+                        "resource",
+                        if (structure?.effective?.overrideEnabled == true) {
+                            "覆写·开"
+                        } else {
+                            "覆写"
+                        },
+                    ) { onOpenResources(currentName, true) }
+                    topBtn(
+                        "refresh",
+                        if (refreshAllBusy) "更新中…" else "全部更新",
+                        busy = refreshAllBusy,
+                    ) { refreshAll() }
+                }
+                Text(
+                    "订阅链接去「代理集合」区新增条目、url 填订阅链接即可；" +
+                        "覆写作用域为本配置的配置资源，全部更新逐条刷新含配额。",
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                if (structure?.effective?.overrideEnabled == true) {
+                    TextButton(
+                        enabled = !overrideBusy,
+                        onClick = { closeOverride() },
+                    ) {
+                        Text(
+                            if (overrideBusy) "关闭中…" else "关闭覆写（当前原文被盖住）",
+                            color = TealDark, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier.fillMaxWidth().height(1.dp)
+                        .background(BorderColor.copy(alpha = 0.5f))
+                )
                 when {
                     structure == null && structureError != null -> Column {
                         Text(
@@ -1644,20 +1467,6 @@ internal fun ProfileEditPage(
                         LineIcon("chev", TextSub, 16.dp)
                     }
                 }
-                jumpRow("code", "编辑 YAML", "作用域：本订阅原文全文") {
-                    openYamlFromEditor()
-                }
-                Box(
-                    Modifier.fillMaxWidth().height(1.dp)
-                        .background(BorderColor.copy(alpha = 0.5f))
-                )
-                jumpRow("resource", "覆写与扩展", "作用域：本配置的配置资源") {
-                    onOpenResources(currentName, true)
-                }
-                Box(
-                    Modifier.fillMaxWidth().height(1.dp)
-                        .background(BorderColor.copy(alpha = 0.5f))
-                )
                 jumpRow("globe", "自定义 Host", "作用域：全局，写入所有订阅原文") {
                     onOpenHost()
                 }
@@ -1683,15 +1492,13 @@ private fun SectionEditPage(
     note: String,
     undoAvailable: Boolean,
     undoBusy: Boolean,
-    // 基本信息已保存的订阅链接，仅用于同步条目判定兜底，不展示不记录
-    profileSourceUrl: String = "",
     // 字段目录（null = 未拉到/拉取失败，回退通用表单并明示）
     catalog: FieldCatalog? = null,
     catalogError: String? = null,
     onRetryCatalog: () -> Unit = {},
     onUndo: () -> Unit,
     onBack: () -> Unit,
-    onSaved: (warnings: List<String>, restarted: Boolean, syncNotes: List<String>) -> Unit,
+    onSaved: (warnings: List<String>, restarted: Boolean, saveNotes: List<String>) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1841,7 +1648,7 @@ private fun SectionEditPage(
                 val out = parseJVal(text) as JObj
                 val warnings = ((out.get("warnings") as? JArr)?.items
                     ?.mapNotNull { (it as? JStr)?.value } ?: emptyList())
-                onSaved(warnings, out.bool("restarted"), parseSyncNotes(out))
+                onSaved(warnings, out.bool("restarted"), parseSaveNotes(out))
             } catch (e: Exception) {
                 val errs = (e as? Api.ApiException)?.errors ?: emptyList()
                 saveErrors = if (errs.isNotEmpty()) errs
@@ -1971,21 +1778,13 @@ private fun SectionEditPage(
                     NoticeBox(saveErrors, danger = true)
                     Spacer(Modifier.height(10.dp))
                 }
-                // 同步条目编辑提示：改 url / 删条目都会反向同步基本信息
-                if (meta.key == "proxy-providers" && entryKey != null &&
-                    isSyncedProviderEntry(
-                        entryKey, effective, profileSourceUrl, entryObj,
+                if (meta.key == "proxy-providers") {
+                    Text(
+                        "订阅条目：type 选 http、url 填订阅链接即可，" +
+                            "保存后按提示看配额/拉取结果；代理组 use 选本条目名即可用。",
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     )
-                ) {
-                    NoticeBox(
-                        listOf(
-                            "该条目同步自基本信息订阅链接：在此改 url 保存后" +
-                                "会反向同步基本信息链接；删除该条目保存后" +
-                                "会清空基本信息订阅链接。",
-                        ),
-                        danger = false,
-                    )
-                    Spacer(Modifier.height(10.dp))
                 }
                 if (catalogNotice != null) {
                     CatalogNoticeBox()
@@ -2230,17 +2029,6 @@ private fun SectionEditPage(
                     onOpenEntry = { openEntryKey = it },
                     footer = readOnlyFooter,
                     modifier = Modifier.weight(1f),
-                    // 同步自订阅链接的条目（仅代理集合区）：徽标 + 摘要不露链接
-                    syncedKeys = if (meta.key == "proxy-providers") {
-                        d.keys().filter {
-                            isSyncedProviderEntry(
-                                it, effective, profileSourceUrl,
-                                d.get(it) as? JObj,
-                            )
-                        }.toSet()
-                    } else {
-                        emptySet()
-                    },
                     typeOptions = catalogTypeOptions(catalog, meta),
                     ruleSection = ruleSection,
                 )
@@ -4253,11 +4041,8 @@ private fun CatFramePage(
 
 // ---------------------------------------------------------------- 条目列表
 
-/**
- * 条目一行摘要。[synced] 为同步自订阅链接的代理集合条目时
- * 不把 url 拼进摘要——真实链接不出现在列表里。
- */
-private fun entrySummary(meta: SectionMeta, obj: JObj, synced: Boolean = false): String {
+/** 条目一行摘要（普通条目，url 照常显示）。 */
+private fun entrySummary(meta: SectionMeta, obj: JObj): String {
     val type = obj.str("type")
     val parts = mutableListOf<String>()
     if (type.isNotBlank()) parts.add(type)
@@ -4285,7 +4070,7 @@ private fun entrySummary(meta: SectionMeta, obj: JObj, synced: Boolean = false):
         }
         "proxy-providers", "rule-providers" -> {
             val url = obj.str("url")
-            if (url.isNotBlank() && !synced) parts.add(url)
+            if (url.isNotBlank()) parts.add(url)
             val behavior = obj.str("behavior")
             if (behavior.isNotBlank()) parts.add(behavior)
         }
@@ -4762,8 +4547,6 @@ private fun MapEntryListEditor(
     onOpenEntry: (String) -> Unit,
     footer: (@Composable (String) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    /** 同步自订阅链接的条目键名：加徽标、摘要不显示链接、删除多警告。 */
-    syncedKeys: Set<String> = emptySet(),
     /** 目录给的类型选项：非空时新增条目 type 改中文选择。 */
     typeOptions: List<CatOption>? = null,
     /** 规则目录（sub-rules 条目编辑用）。 */
@@ -4775,6 +4558,7 @@ private fun MapEntryListEditor(
     var showAdd by remember { mutableStateOf(false) }
     var addName by remember { mutableStateOf("") }
     var addType by remember { mutableStateOf("") }
+    var addUrl by remember { mutableStateOf("") }
     var deletingKey by remember { mutableStateOf<String?>(null) }
     var showTypePicker by remember { mutableStateOf(false) }
     // sub-rules 条目内嵌规则编辑（不进字段页）
@@ -4840,10 +4624,25 @@ private fun MapEntryListEditor(
                             )
                         }
                     }
-                    Text(
-                        "添加后点进条目补齐字段，保存才写回。",
-                        fontSize = 12.sp, color = TextSub,
-                    )
+                    if (meta.key == "proxy-providers") {
+                        OutlinedTextField(
+                            value = addUrl, onValueChange = { addUrl = it },
+                            label = { Text("订阅链接 url（填订阅链接即可）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "订阅直接在这里加：名称随便起，type 选 http，" +
+                                "url 填订阅链接即可。添加后进条目页点保存写回，" +
+                                "保存后按提示看配额/拉取结果。",
+                            fontSize = 12.sp, color = TextSub,
+                        )
+                    } else {
+                        Text(
+                            "添加后点进条目补齐字段，保存才写回。",
+                            fontSize = 12.sp, color = TextSub,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -4865,13 +4664,28 @@ private fun MapEntryListEditor(
                             Toast.makeText(context, "类型 type 要填", Toast.LENGTH_SHORT).show()
                             return@TextButton
                         }
+                        val url = addUrl.trim()
+                        if (meta.key == "proxy-providers" && url.isNotEmpty() &&
+                            !url.startsWith("http://") && !url.startsWith("https://")
+                        ) {
+                            Toast.makeText(
+                                context,
+                                "订阅链接仅支持 http/https 完整链接，请检查链接",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
                         val entry = JObj()
                         entry.set("type", JStr(type))
+                        if (meta.key == "proxy-providers" && url.isNotEmpty()) {
+                            entry.set("url", JStr(url))
+                        }
                         obj.set(name, entry)
                     }
                     showAdd = false
                     addName = ""
                     addType = ""
+                    addUrl = ""
                     bump()
                     if (meta.kind == SectionKind.MAP_RULES) openSubRulesKey = name
                     else onOpenEntry(name)
@@ -4905,13 +4719,7 @@ private fun MapEntryListEditor(
             text = {
                 Text(
                     "确定从草稿删除「$k」吗？保存后生效，" +
-                        "引用它的代理组/规则会在保存校验时提示。" +
-                        if (k in syncedKeys) {
-                            "该条目同步自基本信息订阅链接，删除保存后" +
-                                "会清空基本信息订阅链接。"
-                        } else {
-                            ""
-                        },
+                        "引用它的代理组/规则会在保存校验时提示。",
                     color = TextSub,
                 )
             },
@@ -4961,6 +4769,14 @@ private fun MapEntryListEditor(
     }
 
     Column(modifier) {
+        if (meta.key == "proxy-providers") {
+            Text(
+                "订阅直接在这里加：点「+ 新增」起个名称，url 填订阅链接即可，" +
+                    "保存后按提示看配额/拉取结果。",
+                fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
@@ -4971,7 +4787,12 @@ private fun MapEntryListEditor(
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.clip(RoundedCornerShape(50)).background(Teal)
-                    .clickable { showAdd = true }
+                    .clickable {
+                        if (meta.key == "proxy-providers" && addType.isBlank()) {
+                            addType = "http"
+                        }
+                        showAdd = true
+                    }
                     .padding(horizontal = 16.dp, vertical = 11.dp)
             ) {
                 Text(
@@ -4995,8 +4816,13 @@ private fun MapEntryListEditor(
             ) {
                 WhiteCard {
                     Text(
-                        if (keys.isEmpty()) "暂无条目，点「+ 新增」添加。"
-                        else "没有匹配「${query.trim()}」的条目。",
+                        when {
+                            keys.isNotEmpty() ->
+                                "没有匹配「${query.trim()}」的条目。"
+                            meta.key == "proxy-providers" ->
+                                "暂无条目。订阅直接点「+ 新增」，url 填订阅链接即可。"
+                            else -> "暂无条目，点「+ 新增」添加。"
+                        },
                         color = TextSub, fontSize = 13.sp,
                     )
                 }
@@ -5027,28 +4853,12 @@ private fun MapEntryListEditor(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    if (k in syncedKeys) {
-                                        Spacer(Modifier.width(7.dp))
-                                        Box(
-                                            Modifier.clip(RoundedCornerShape(50))
-                                                .background(SoftColor)
-                                                .padding(
-                                                    horizontal = 8.dp, vertical = 2.dp,
-                                                )
-                                        ) {
-                                            Text(
-                                                "同步自订阅链接", fontSize = 11.sp,
-                                                color = TealDark,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                    }
                                 }
                                 val summary = when {
                                     meta.kind == SectionKind.MAP_RULES ->
                                         "${(value as? JArr)?.items?.size ?: 0} 条规则"
                                     value is JObj ->
-                                        entrySummary(meta, value, synced = k in syncedKeys)
+                                        entrySummary(meta, value)
                                     else -> ""
                                 }
                                 if (summary.isNotBlank()) {

@@ -7,9 +7,239 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
+
+// ---------------------------------------------------------------- 主订阅条目
+//
+// 配置表单删了订阅区：订阅直接在代理集合（proxy-providers）里加条目，
+// 条目就是权威来源。主订阅条目规则：优先名为「订阅链接」的 http
+// provider，否则第一个 http provider（按条目顺序）。保存该区后
+// profile 的 source_url 跟随主条目 url（更新订阅/配额/自动更新都用
+// 它），并抓 subscription-userinfo 存配额供订阅卡片显示；抓不到
+// notes 明示，不拦截保存。provider 的 header User-Agent 随抓取带上，
+// interval 由内核按条目自动更新，后端不另设。
+
+type mainProvider struct {
+	Name      string
+	URL       string
+	UserAgent string
+}
+
+// providerUserAgent reads header.User-Agent from a provider entry.
+// Mihomo writes header values as lists, but a plain string is accepted
+// too; the header key match is case-insensitive.
+func providerUserAgent(entry *orderedMap) string {
+	header, ok := toOrdered(entry.vals["header"])
+	if !ok {
+		return ""
+	}
+	for _, k := range header.keys {
+		if !strings.EqualFold(k, "User-Agent") {
+			continue
+		}
+		switch v := header.vals[k].(type) {
+		case string:
+			return strings.TrimSpace(v)
+		case []any:
+			for _, item := range v {
+				if s := strings.TrimSpace(strValue(item)); s != "" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+// mainHTTPProvider picks the main subscription entry from a sections
+// view: the http provider named 「订阅链接」 if it qualifies, else the
+// first http provider with a non-empty url, in entry order.
+func mainHTTPProvider(sections *orderedMap) (mainProvider, bool) {
+	providers, ok := toOrdered(sections.vals["proxy-providers"])
+	if !ok {
+		return mainProvider{}, false
+	}
+	var first mainProvider
+	foundFirst := false
+	for _, name := range providers.keys {
+		entry, ok := toOrdered(providers.vals[name])
+		if !ok {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(strValue(entry.vals["type"])), "http") {
+			continue
+		}
+		rawURL := strings.TrimSpace(strValue(entry.vals["url"]))
+		if rawURL == "" {
+			continue
+		}
+		candidate := mainProvider{Name: name, URL: rawURL, UserAgent: providerUserAgent(entry)}
+		if name == syncedProviderName {
+			return candidate, true
+		}
+		if !foundFirst {
+			first, foundFirst = candidate, true
+		}
+	}
+	return first, foundFirst
+}
+
+// mainProviderForProfile reads the profile file and picks its main
+// subscription entry. Used for the provider UA on quota/subscription
+// fetches; a missing/unparseable file simply yields no provider.
+func (s *appState) mainProviderForProfile(name string) (mainProvider, bool) {
+	_, path, err := s.profilePath(name)
+	if err != nil {
+		return mainProvider{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return mainProvider{}, false
+	}
+	_, root, err := parseProfileDoc(raw)
+	if err != nil {
+		return mainProvider{}, false
+	}
+	return mainHTTPProvider(extractAllSections(root))
+}
+
+// fetchSubscriptionUserInfo GETs the subscription url and parses the
+// subscription-userinfo header. The body is discarded (only the header
+// matters); a missing header is an explicit error, not empty quota.
+func fetchSubscriptionUserInfo(rawURL, ua string) (*userInfo, error) {
+	if err := validateSubscriptionURL(rawURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
+	}
+	if strings.TrimSpace(ua) == "" {
+		ua = defaultSubUA
+	}
+	req.Header.Set("User-Agent", ua)
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("获取订阅信息失败: HTTP %d", resp.StatusCode)
+	}
+	info := parseUserInfo(resp.Header.Get("subscription-userinfo"))
+	if info == nil {
+		return nil, errors.New("订阅响应中没有 subscription-userinfo 流量信息")
+	}
+	return info, nil
+}
+
+func (s *appState) fetchQuota(rawURL, ua string) (*userInfo, error) {
+	if s.quotaFetch != nil {
+		return s.quotaFetch(rawURL, ua)
+	}
+	return fetchSubscriptionUserInfo(rawURL, ua)
+}
+
+// providerFollowResult is what a provider-section save reports back:
+// notes for the UI, whether quota is now stored, which entry is the
+// main subscription and the source_url the profile now follows.
+type providerFollowResult struct {
+	Notes        []string
+	HasQuota     bool
+	ProviderName string
+	SourceURL    string
+}
+
+// followMainProvider makes the profile meta follow the main provider
+// after a proxy-providers save (structure form or raw YAML paste):
+// source_url syncs to the main entry's url and quota is fetched when
+// the main entry is new/changed, when the profile adopts a different
+// url, or when no quota is stored yet — so re-saving the section
+// retries a previously failed fetch, while interval/filter-only saves
+// with quota already stored do not refetch. No http provider clears
+// source_url and stored quota. Fetch failure only adds a note; the
+// save itself has already landed. Caller holds profileMu.
+func (s *appState) followMainProvider(name string, oldSections, newSections *orderedMap, sectionSubmitted bool) providerFollowResult {
+	oldMain, oldOK := mainHTTPProvider(oldSections)
+	newMain, newOK := mainHTTPProvider(newSections)
+
+	s.mu.Lock()
+	metaURL, hasQuota := "", false
+	if entry := s.meta[name]; entry != nil {
+		metaURL = strOr(entry["source_url"], "")
+		if sub, _ := entry["subscription"].(map[string]any); sub != nil &&
+			(int64Or(sub["total"], 0) > 0 || int64Or(sub["expire"], 0) > 0) {
+			hasQuota = true
+		}
+	}
+	s.mu.Unlock()
+
+	if !newOK {
+		if metaURL == "" && !hasQuota {
+			return providerFollowResult{}
+		}
+		s.mu.Lock()
+		if s.meta[name] == nil {
+			s.meta[name] = map[string]any{}
+		}
+		s.meta[name]["source_url"] = ""
+		delete(s.meta[name], "subscription")
+		s.saveMeta()
+		s.mu.Unlock()
+		return providerFollowResult{Notes: []string{
+			"代理集合里没有 http 订阅条目，订阅链接与配额已清空（更新订阅/卡片配额不再可用）",
+		}}
+	}
+
+	result := providerFollowResult{ProviderName: newMain.Name, SourceURL: newMain.URL, HasQuota: hasQuota}
+	metaChanged := metaURL != newMain.URL
+	if metaChanged {
+		s.mu.Lock()
+		if s.meta[name] == nil {
+			s.meta[name] = map[string]any{}
+		}
+		s.meta[name]["source_url"] = newMain.URL
+		// 换了订阅来源，旧配额作废，等下面抓新的。
+		delete(s.meta[name], "subscription")
+		s.saveMeta()
+		s.mu.Unlock()
+		result.HasQuota = false
+		hasQuota = false
+		result.Notes = append(result.Notes,
+			"订阅链接已跟随代理集合「"+newMain.Name+"」，更新订阅与配额以该条目为准")
+	}
+
+	mainChanged := !oldOK || oldMain.URL != newMain.URL || oldMain.UserAgent != newMain.UserAgent
+	if !mainChanged && !metaChanged && !(sectionSubmitted && !hasQuota) {
+		return result
+	}
+	ua := newMain.UserAgent
+	if ua == "" {
+		ua = s.profileUA(name)
+	}
+	info, err := s.fetchQuota(newMain.URL, ua)
+	if err != nil {
+		result.Notes = append(result.Notes,
+			"配额获取失败："+err.Error()+"（条目已保存，订阅卡片暂无法显示已用/到期）")
+		return result
+	}
+	s.mu.Lock()
+	if s.meta[name] == nil {
+		s.meta[name] = map[string]any{}
+	}
+	s.meta[name]["subscription"] = userInfoMap(info)
+	s.saveMeta()
+	s.mu.Unlock()
+	result.HasQuota = true
+	result.Notes = append(result.Notes,
+		"配额已更新（代理集合「"+newMain.Name+"」），订阅卡片可显示已用/总量/到期")
+	return result
+}
 
 func (s *appState) providerQuota() map[string]int64 {
 	data := s.ctlGet("/providers/proxies")
@@ -24,7 +254,7 @@ func (s *appState) providerQuota() map[string]int64 {
 			continue
 		}
 		total := int64Or(si["Total"], 0)
-		if total <= 0 {
+		if total <= 0 && int64Or(si["Expire"], 0) <= 0 {
 			continue
 		}
 		return map[string]int64{
@@ -80,7 +310,7 @@ func (s *appState) quotaPayload() map[string]any {
 		base["expire"] = int64Or(manual["expire"], 0)
 		return base
 	}
-	if sub != nil && int64Or(sub["total"], 0) > 0 {
+	if sub != nil && (int64Or(sub["total"], 0) > 0 || int64Or(sub["expire"], 0) > 0) {
 		up := int64Or(sub["upload"], 0)
 		down := int64Or(sub["download"], 0)
 		total := int64Or(sub["total"], 0)
@@ -130,25 +360,16 @@ func (s *appState) refreshQuota(rawName string) (*userInfo, error) {
 	}
 	s.mu.Unlock()
 	if url == "" {
-		return nil, errors.New("该配置没有订阅链接")
+		return nil, errors.New("该配置没有订阅链接（在代理集合里加 http 条目并保存后自动跟随）")
 	}
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	// UA 以主订阅条目的 header User-Agent 为准，没填才用 profile 的。
+	ua := s.profileUA(name)
+	if main, ok := s.mainProviderForProfile(name); ok && main.UserAgent != "" {
+		ua = main.UserAgent
+	}
+	info, err := s.fetchQuota(url, ua)
 	if err != nil {
-		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
-	}
-	req.Header.Set("User-Agent", s.profileUA(name))
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("获取订阅信息失败: HTTP %d", resp.StatusCode)
-	}
-	info := parseUserInfo(resp.Header.Get("subscription-userinfo"))
-	if info == nil {
-		return nil, errors.New("订阅响应中没有 subscription-userinfo 流量信息")
+		return nil, err
 	}
 	s.mu.Lock()
 	if s.meta[name] == nil {
@@ -181,7 +402,7 @@ func (s *appState) handleQuotaRefresh(w http.ResponseWriter) {
 		writeJSON(w, 200, map[string]any{"ok": true, "from": "provider"})
 		return
 	}
-	writeErr(w, 400, "当前配置没有订阅链接，无法刷新配额")
+	writeErr(w, 400, "当前配置没有订阅链接，无法刷新配额（在代理集合里加 http 条目并保存后自动跟随）")
 }
 
 func (s *appState) handleQuotaManual(w http.ResponseWriter, r *http.Request) {

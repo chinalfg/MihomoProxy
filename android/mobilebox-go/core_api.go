@@ -45,6 +45,9 @@ func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 // a slow VPN bring-up are not lost and never race a second RestartVPN.
 func (s *appState) runCoreAction(action string) {
 	for {
+		s.pendingMu.Lock()
+		s.lastCoreErr = ""
+		s.pendingMu.Unlock()
 		var err error
 		if cb := s.callbacks(); cb != nil {
 			switch action {
@@ -73,6 +76,9 @@ func (s *appState) runCoreAction(action string) {
 		}
 		s.invalidateOvCache()
 		if err != nil {
+			s.pendingMu.Lock()
+			s.lastCoreErr = err.Error()
+			s.pendingMu.Unlock()
 			s.appendLog("error", "[app] core "+action+" failed: "+err.Error())
 		}
 		if s.restartPending.CompareAndSwap(true, false) && s.isRunning() {
@@ -839,4 +845,31 @@ func (s *appState) egress(refresh bool) map[string]any {
 		s.egressMu.Unlock()
 	}
 	return data
+}
+
+// triggerRestartAndWait 重启并等动作完成（切换配置用）：以前异步触发
+// 立即回报成功，重启失败只进日志，用户以为切了其实内核还是旧配置。
+// 内核未运行只切换不启动，返回 restarted=false 无错误。
+func (s *appState) triggerRestartAndWait(timeout time.Duration) (bool, error) {
+	if !s.isRunning() {
+		return false, nil
+	}
+	s.triggerRestart()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !s.coreActionBusy.Load() && !s.restartPending.Load() {
+			s.pendingMu.Lock()
+			lastErr := s.lastCoreErr
+			s.pendingMu.Unlock()
+			if lastErr != "" {
+				return true, errors.New("内核重启失败: " + lastErr)
+			}
+			if !s.isRunning() {
+				return true, errors.New("内核重启后未运行，请查看日志")
+			}
+			return true, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return true, errors.New("内核重启超时，请查看日志")
 }

@@ -250,8 +250,9 @@ rules:
 	}
 }
 
-// 反向：表单改条目 url 回 meta；表单删条目清 meta；改名脱离同步，
-// 下次基本信息保存重建条目。
+// 表单改条目 url 后 meta 跟随主条目；删光 http 条目清 meta；
+// 「订阅链接」改名后主条目按规则重选（改名条目仍是第一个 http，
+// meta 不变），旧 PATCH 兼容路径仍能重建「订阅链接」条目。
 func TestSyncedProviderReverseEditDeleteRename(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	url := "https://example.com/sub-a?token=fake-a"
@@ -270,7 +271,7 @@ func TestSyncedProviderReverseEditDeleteRename(t *testing.T) {
 	if got := s.meta["sub"]["source_url"]; got != "https://example.com/sub-b?token=fake-b" {
 		t.Fatalf("meta source_url = %v", got)
 	}
-	if !notesContain(outNotes(out), "同步回基本信息") {
+	if !notesContain(outNotes(out), "跟随代理集合「订阅链接」") {
 		t.Fatalf("notes = %v", out["notes"])
 	}
 
@@ -281,14 +282,15 @@ func TestSyncedProviderReverseEditDeleteRename(t *testing.T) {
 	if got := s.meta["sub"]["source_url"]; got != "" {
 		t.Fatalf("meta source_url after delete = %v", got)
 	}
-	if !notesContain(outNotes(out), "已删除同步条目") {
+	if !notesContain(outNotes(out), "没有 http 订阅条目") {
 		t.Fatalf("notes = %v", out["notes"])
 	}
 	if raw := readProfile(t, path); strings.Contains(raw, "订阅链接") {
 		t.Fatalf("entry or use ref remains:\n%s", raw)
 	}
 
-	// 改名脱离：meta 保留，use 跟着改名；再保存基本信息重建条目。
+	// 改名：use 跟着改名，meta 跟随重选的主条目（url 不变）；
+	// 旧 PATCH 保存链接仍重建「订阅链接」条目。
 	s2, path2 := structureTestState(t, syncedSample)
 	if _, err := s2.updateProfile("sub", profilePatch{SourceURL: &url}); err != nil {
 		t.Fatal(err)
@@ -301,7 +303,7 @@ func TestSyncedProviderReverseEditDeleteRename(t *testing.T) {
 	if got := s2.meta["sub"]["source_url"]; got != url {
 		t.Fatalf("meta source_url after rename = %v", got)
 	}
-	if !notesContain(outNotes(out), "脱离订阅链接同步") {
+	if !notesContain(outNotes(out), "不再是优先主订阅条目") {
 		t.Fatalf("notes = %v", out["notes"])
 	}
 	raw := readProfile(t, path2)
@@ -317,7 +319,7 @@ func TestSyncedProviderReverseEditDeleteRename(t *testing.T) {
 	}
 }
 
-// refresh 拉新原文后同步条目仍在（修改层重放 + 重新同步）。
+// refresh 拉新原文后条目仍在（修改层重放保留，refresh 不再补条目）。
 func TestSyncedProviderSurvivesRefresh(t *testing.T) {
 	s, path := structureTestState(t, syncedSample)
 	srv := subServer(t, structureSampleV2, nil, nil)
