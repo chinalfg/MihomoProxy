@@ -85,10 +85,10 @@ import kotlin.math.roundToInt
 
 // ================================================================ 主题状态
 //
-// 主题两壳共享存后端 /api/ui-prefs（theme_mode / accent / pure_black /
+// 主题存后端 /api/ui-prefs（theme_mode / accent / pure_black /
 // text_scale / bg_opacity / delay_timeout），后端为准；本地 SharedPreferences
-// 只作缓存（键名与 Web localStorage 一致），启动/进页时 syncFromBackend 拉取，
-// 修改时写本地缓存并 PUT 后端。背景图本体不共享（Web 存 dataURL、原生存文件）。
+// 只作缓存，启动/进页时 syncFromBackend 拉取，修改时写本地缓存并
+// PUT 后端。背景图本体不进后端（原生存文件）。
 //
 // 全局接线点（主代理在 NativeActivity 里接）：
 //   1. onCreate 里 setContent 之前调 ThemeStore.init(this)；
@@ -151,7 +151,7 @@ object ThemeStore {
         prefs?.edit()?.apply(block)?.apply()
     }
 
-    // ---- 两壳共享存储（/api/ui-prefs）：后端为准，本地仅缓存 ----
+    // ---- 主题存储（/api/ui-prefs）：后端为准，本地仅缓存 ----
     private var lastUiPrefsSyncMs = 0L
     private var bgOpacityPushJob: kotlinx.coroutines.Job? = null
 
@@ -337,7 +337,7 @@ object ThemeStore {
         }
         // 与旧版 applyAccent 一致：深色下主色向白色提亮 42% 保对比度。
         val primary = if (dark) lerp(accent, Color.White, 0.42f) else accent
-        // 与 Web 壳一致：无背景图卡片实色；有背景图时半透明毛玻璃，
+        // 与 旧版界面一致：无背景图卡片实色；有背景图时半透明毛玻璃，
         // alpha = opacity/100 * 0.55。
         val cardAlpha = if (p.bgPath != null) {
             (p.bgOpacity / 100f * 0.55f).coerceIn(0.15f, 0.55f)
@@ -377,7 +377,7 @@ object ThemeStore {
 fun rememberThemePalette(): ThemePalette {
     val context = LocalContext.current
     remember { ThemeStore.init(context) }
-    // 进页拉一次后端共享主题（5 秒节流在 ThemeStore 内），Web 壳改过的能跟上
+    // 进页拉一次后端主题（5 秒节流在 ThemeStore 内）
     LaunchedEffect(Unit) { ThemeStore.syncFromBackend() }
     val prefs by ThemeStore.state.collectAsState()
     val systemDark = isSystemInDarkTheme()
@@ -451,7 +451,7 @@ private fun S2Page(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 返回键与 Web .round-btn / 原生选项页一致：38dp 圆形
+                // 返回键与 旧版 .round-btn / 原生选项页一致：38dp 圆形
                 Box(
                     Modifier
                         .size(38.dp)
@@ -761,7 +761,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         if (params == null) params = parseParams(state.overview)
     }
     var delayTimeout by remember { mutableStateOf(5000) }
-    // 延迟测试地址（Web 壳 delay-probe.js 同款）：空=内置 http://1.1.1.1/generate_204
+    // 延迟测试地址（旧版界面 同款）：空=内置 http://1.1.1.1/generate_204
     var delayProbeUrl by remember { mutableStateOf("") }
     var showDelayUrlDialog by remember { mutableStateOf(false) }
     var portDialog by remember { mutableStateOf<Pair<String, String>?>(null) } // key to 标题
@@ -968,7 +968,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         busy = "ks-reset"
         scope.launch {
             try {
-                // 分组恢复（同 Web 壳）：只清当前页这一组，
+                // 分组恢复（同 旧版界面）：只清当前页这一组，
                 // 不再 reset:true 连带清掉嗅探/选项全部内核设置
                 val res = Api.request(
                     "PUT", "/api/kernel-settings",
@@ -1462,7 +1462,7 @@ fun ThemePage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
                 Text(currentName, fontSize = 13.sp, color = p.sub, maxLines = 1)
             }
             Spacer(Modifier.height(14.dp))
-            // 与 Web .swatch-grid 一致：5 列、色点 38dp、选中外圈、名 11sp
+            // 与 旧版 .swatch-grid 一致：5 列、色点 38dp、选中外圈、名 11sp
             ACCENTS.chunked(5).forEachIndexed { rowIndex, rowItems ->
                 if (rowIndex > 0) Spacer(Modifier.height(12.dp))
                 Row(
@@ -1690,7 +1690,7 @@ fun AboutPage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
                         bitmap = logo,
                         contentDescription = "Mihomo Proxy",
                         contentScale = ContentScale.Crop,
-                        // 与 Web .about-avatar 一致：104dp、圆角 28dp
+                        // 与 旧版 .about-avatar 一致：104dp、圆角 28dp
                         modifier = Modifier
                             .size(104.dp)
                             .clip(RoundedCornerShape(28.dp)),

@@ -85,7 +85,7 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * 流量监控（联通 / 电信），移植自旧版 web/app.js 的 renderUnicom / renderTelecom /
+ * 流量监控（联通 / 电信），移植自旧版界面 的 renderUnicom / renderTelecom /
  * overlayCardHtml。接口、请求字段、展示字段与旧版一一对应，不新增接口。
  * 凭据只经本机后端接口提交：密码输入框掩码、登录成功后清空密码 / 验证码
  * 输入框，不写日志。联通 AppID 与 token_online 登录成功后自动填写保存，
@@ -99,7 +99,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 运营商两壳共享：后端 overlay.carrier 为准（/api/unicom/overlay），
+    // 运营商选择：后端 overlay.carrier 为准（/api/unicom/overlay），
     // 本地 mihomo-carrier 仅作首帧缓存；进页 GET overlay 后覆盖，
     // 用户切换时同时写 overlay 与 ui-prefs.carrier。
     val prefs = remember {
@@ -246,7 +246,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     fun syncOverlayForm(r: JSONObject) {
         ovIntervalMin = ovOptNum(r, "interval_min", 5.0).roundToInt().coerceIn(1, 1440)
         ovIntervalText = ovIntervalMin.toString()
-        // 后端存的是真实换行，输入框里反转成字面 \n 显示（与 Web 壳一致）
+        // 后端存的是真实换行，输入框里反转成字面 \n 显示（与 旧版界面一致）
         ovTemplate = r.optString("template", "")
             .ifBlank { "时: t2\\n剩: g1\\n耗: c\\n免: f" }
             .replace("\n", "\\n")
@@ -355,7 +355,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         val body = JSONObject()
         body.put("carrier", carrier)
         body.put("interval_min", ovIntervalMin.coerceIn(1, 1440))
-        // 输入的字面换行标记转成真实换行再存（与 Web 壳一致）
+        // 输入的字面换行标记转成真实换行再存（与 旧版界面一致）
         if (ovTemplate.isNotEmpty()) {
             body.put("template", ovTemplate.replace("\\n", "\n"))
         }
@@ -435,7 +435,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     ) {
         // 顶部：返回 + 标题
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // 返回键与 Web .round-btn / 原生子页一致：38dp 圆形
+            // 返回键与 旧版 .round-btn / 原生子页一致：38dp 圆形
             Box(
                 Modifier
                     .size(38.dp)
@@ -873,7 +873,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
 
         Spacer(Modifier.height(16.dp))
     }
-    // 齿轮按键（与 Web 壳同款：58dp、圆角 18、主题色）：点按打开流量通知设置
+    // 齿轮按键（与 旧版界面同款：58dp、圆角 18、主题色）：点按打开流量通知设置
     Box(
         Modifier
             .align(Alignment.BottomEnd)
@@ -896,7 +896,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
     // + 通知模板 + 保存/启动停止。
     if (overlayOpen) {
         val carrierName = if (carrier == "telecom") "电信" else "联通"
-        // 与 Web 壳 .modal 对齐：底部抽屉而非居中弹窗——贴底全宽
+        // 与 旧版界面 .modal 对齐：底部抽屉而非居中弹窗——贴底全宽
         // （max 560）、上圆角 24 下直角、最高 84% 屏高、遮罩浅 38%/深 64%、
         // 26px 上滑 + 淡入 260ms，点遮罩关闭。
         var sheetVisible by remember { mutableStateOf(false) }
@@ -1047,7 +1047,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                             try {
                                                 bridge.stop()
                                             } catch (e: Exception) {
-                                                // 与 Web 壳一致：停止失败忽略，继续同步后端开关
+                                                // 与 旧版界面一致：停止失败忽略，继续同步后端开关
                                             }
                                             try {
                                                 Api.request(
@@ -1055,7 +1055,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                                     JSONObject().put("enabled", false),
                                                 )
                                             } catch (e: Exception) {
-                                                // 与 Web 壳一致：开关同步失败忽略
+                                                // 与 旧版界面一致：开关同步失败忽略
                                             }
                                             loadOverlay(syncForm = false)
                                             refreshBridge()
@@ -1068,7 +1068,7 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                                                     JSONObject().put("enabled", true),
                                                 )
                                             } catch (e: Exception) {
-                                                // 与 Web 壳一致：开关同步失败忽略
+                                                // 与 旧版界面一致：开关同步失败忽略
                                             }
                                             val ok = try {
                                                 bridge.start()
@@ -1290,7 +1290,7 @@ private fun TrafficField(
 
 // ---------------------------------------------------------------- 运营商汇总区
 
-/** 运营商下拉（与 Web 壳 carrierToggle 同款位置：汇总卡右上角）。 */
+/** 运营商下拉（与 旧版界面 carrierToggle 同款位置：汇总卡右上角）。 */
 @Composable
 private fun CarrierSelect(carrier: String, onCarrierChange: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -1507,8 +1507,8 @@ private fun DeltaBlock(title: String, cur: JSONObject?, base: JSONObject?) {
 // ---------------------------------------------------------------- 格式化工具
 
 /**
- * 流量格式两壳统一：B 不带小数，其余单位固定 2 位小数，单位到 TB
- * （与 Web fmtBytes 一致）。接口流量单位为 MB，先换算字节。
+ * 流量格式：B 不带小数，其余单位固定 2 位小数，单位到 TB
+ * （与 旧版 fmtBytes 一致）。接口流量单位为 MB，先换算字节。
  * 不复用 NativeActivity.fmtBytes（那处 >=100 时 1 位小数，待主代理统一）。
  */
 private fun ucFmt(mb: Double): String {

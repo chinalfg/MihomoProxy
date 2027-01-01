@@ -3,47 +3,30 @@ import os
 import shutil
 import sys
 import time
-import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 import uvicorn
-import yaml
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 import resources
 import store
-from core_ctl import ACTIVE, BASE, CFG, CTL, SECRET, STATE, core, meta, save_json, state
+from core_ctl import ACTIVE, BASE, CFG, CTL, SECRET, core, meta, state
 
 if getattr(sys, "frozen", False):
     BUNDLE = Path(getattr(sys, "_MEIPASS", str(BASE)))
-    WEB = BUNDLE / "web"
-    SEEDS = [BUNDLE / "seed" / "config.yaml"]
+    SEED = BUNDLE / "seed" / "config.yaml"
 else:
-    WEB = BASE / "web"
-    # README 让用户把示例配置复制到项目根目录，旧版代码却只找 config/config.yaml。
-    # 两处都认，找不到时再用 config.example.yaml 兜底，保证首次启动能生成 active.yaml。
-    SEEDS = [
-        BASE / "config" / "config.yaml",
-        BASE / "config.yaml",
-        BASE / "config.example.yaml",
-    ]
-if not ACTIVE.exists():
+    SEED = BASE / "config" / "config.yaml"
+if not ACTIVE.exists() and SEED.exists():
     CFG.mkdir(parents=True, exist_ok=True)
-    for seed in SEEDS:
-        if seed.exists():
-            shutil.copyfile(seed, ACTIVE)
-            break
-    else:
-        raise RuntimeError(
-            "未找到初始配置：请先执行 cp config.example.yaml config.yaml 再启动 server.py"
-        )
+    shutil.copyfile(SEED, ACTIVE)
 
 
 @asynccontextmanager
@@ -54,17 +37,21 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Mihomo Console", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 store.init_profiles()
 
 
-def ctl_get(path):
+# 共享 Session 复用连接：每请求新建连接长跑 TIME_WAIT 堆积
+CTL_SESSION = requests.Session()
+CTL_SESSION.headers.update({"Authorization": "Bearer " + SECRET})
+_adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
+CTL_SESSION.mount("http://", _adapter)
+_CTL_CACHE = {}
+_CTL_CACHE_LOCK = threading.Lock()
+
+
+def ctl_get(path, timeout=3):
     try:
-        resp = requests.get(
-            CTL + path,
-            headers={"Authorization": "Bearer " + SECRET},
-            timeout=3,
-        )
+        resp = CTL_SESSION.get(CTL + path, timeout=timeout)
         if resp.ok:
             return resp.json()
     except Exception:
@@ -72,16 +59,48 @@ def ctl_get(path):
     return None
 
 
+def ctl_get_cached(path, ttl=30):
+    """带 TTL + 失败负缓存：ctl 卡死时 overview 不再每轮串行等超时。"""
+    now = time.time()
+    with _CTL_CACHE_LOCK:
+        entry = _CTL_CACHE.get(path)
+        if entry and now - entry[0] < ttl:
+            return entry[1]
+        if entry and entry[1] is None and now - entry[0] < 10:
+            return None
+    fresh = ctl_get(path, timeout=2)
+    with _CTL_CACHE_LOCK:
+        if fresh is not None:
+            _CTL_CACHE[path] = (now, fresh)
+        elif path not in _CTL_CACHE or _CTL_CACHE[path][1] is None:
+            _CTL_CACHE[path] = (now, None)
+        else:
+            return _CTL_CACHE[path][1]
+    return fresh
+
+
+def ctl_summary():
+    data = ctl_get("/connections?summary=1", timeout=2) or {}
+    conns = data.get("connections")
+    count = conns if isinstance(conns, int) else len(conns or [])
+    return {
+        "downloadTotal": data.get("downloadTotal", 0),
+        "uploadTotal": data.get("uploadTotal", 0),
+        "connections": count,
+    }
+
+
 @app.get("/")
 def index():
-    return FileResponse(WEB / "index.html")
+    # 旧版界面已删除：界面在原生 App 内，此处仅提供 /api/* 接口。
+    return {"ok": True, "ui": "native", "api": "/api/*"}
 
 
 @app.get("/api/overview")
 def overview():
-    configs = ctl_get("/configs") or {}
-    conns = ctl_get("/connections") or {}
-    version = ctl_get("/version") or {}
+    configs = ctl_get_cached("/configs") or {}
+    conns = ctl_summary()
+    version = ctl_get_cached("/version") or {}
     running = core.running()
     cpu, mem_mib = core.stats() if running else (0.0, 0)
     return {
@@ -101,7 +120,27 @@ def overview():
         },
         "downloadTotal": conns.get("downloadTotal", 0),
         "uploadTotal": conns.get("uploadTotal", 0),
-        "connections": len(conns.get("connections") or []),
+        "connections": conns.get("connections", 0),
+    }
+
+
+@app.get("/api/traffic-summary")
+def traffic_summary():
+    return ctl_summary()
+
+
+@app.get("/api/connections")
+def connections():
+    data = ctl_get("/connections", timeout=3)
+    if data is None:
+        raise HTTPException(status_code=502, detail="内核控制接口无响应")
+    items = data.get("connections") or []
+    items.sort(key=lambda c: c.get("download") or 0, reverse=True)
+    return {
+        "connections": items[:200],
+        "total": len(items),
+        "downloadTotal": data.get("downloadTotal", 0),
+        "uploadTotal": data.get("uploadTotal", 0),
     }
 
 
@@ -143,106 +182,25 @@ def egress(refresh: int = 0):
         cached = EGRESS_CACHE["data"]
         if cached is not None and not refresh and now - EGRESS_CACHE["at"] < 300:
             return cached
-    configs = ctl_get("/configs") or {}
-    port = configs.get("mixed-port") or configs.get("port") or 7890
-    data = {
-        "direct": lookup_ip(),
-        "proxied": lookup_ip("http://127.0.0.1:%s" % port) if core.running() else None,
-    }
+    # 单飞：锁内查询，并发请求等同一份结果，不叠加外网查询
     with EGRESS_LOCK:
+        cached = EGRESS_CACHE["data"]
+        if cached is not None and not refresh and time.time() - EGRESS_CACHE["at"] < 300:
+            return cached
+        configs = ctl_get_cached("/configs") or {}
+        port = configs.get("mixed-port") or configs.get("port") or 7890
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            direct_f = pool.submit(lookup_ip)
+            proxied_f = pool.submit(
+                lookup_ip, "http://127.0.0.1:%s" % port
+            ) if core.running() else None
+            data = {
+                "direct": direct_f.result(),
+                "proxied": proxied_f.result() if proxied_f else None,
+            }
         EGRESS_CACHE["at"] = time.time()
         EGRESS_CACHE["data"] = data
-    return data
-
-
-@app.get("/api/traffic-summary")
-def traffic_summary():
-    if not core.running():
-        return {"downloadTotal": 0, "uploadTotal": 0, "connections": 0}
-    conns = ctl_get("/connections") or {}
-    return {
-        "downloadTotal": conns.get("downloadTotal", 0),
-        "uploadTotal": conns.get("uploadTotal", 0),
-        "connections": len(conns.get("connections") or []),
-    }
-
-
-@app.get("/api/connections")
-def connections():
-    if not core.running():
-        return {"connections": [], "total": 0, "running": False}
-    conns = ctl_get("/connections")
-    if conns is None:
-        raise HTTPException(status_code=502, detail="读取活跃连接失败")
-    items = list(conns.get("connections") or [])
-    items.sort(key=lambda item: item.get("download") or 0, reverse=True)
-    total = len(items)
-    return {
-        "connections": items[:200],
-        "total": total,
-        "running": True,
-        "downloadTotal": conns.get("downloadTotal", 0),
-        "uploadTotal": conns.get("uploadTotal", 0),
-    }
-
-
-DEFAULT_DELAY_PROBE_URL = "https://www.gstatic.com/generate_204"
-CN_DELAY_PROBE_URL = "https://www.baidu.com"
-CN_DELAY_KEYWORDS = (
-    "百度直连", "钉钉直连", "CNS订阅", "免流订阅", "免流节点",
-    "国内出口", "直连出口", "T5",
-)
-
-
-def custom_delay_probe_url():
-    return str(state.get("delay_probe_url") or "").strip()
-
-
-def rewrite_delay_probe(proxy_path, query):
-    clean = (proxy_path or "").lstrip("/")
-    if not clean.startswith("proxies/") or not clean.endswith("/delay"):
-        return query
-    raw_name = clean[len("proxies/"):-len("/delay")]
-    name = urllib.parse.unquote(raw_name)
-    target = custom_delay_probe_url()
-    params = urllib.parse.parse_qs(query, keep_blank_values=True)
-    original = (params.get("url") or [""])[0]
-    if not target:
-        lower = name.lower()
-        if not any(keyword.lower() in lower for keyword in CN_DELAY_KEYWORDS):
-            return query
-        target = CN_DELAY_PROBE_URL
-    if target != original:
-        params["url"] = [target]
-    return urllib.parse.urlencode(params, doseq=True)
-
-
-@app.get("/api/delay-probe")
-def get_delay_probe():
-    return {
-        "url": custom_delay_probe_url(),
-        "auto_cn": CN_DELAY_PROBE_URL,
-        "auto_default": DEFAULT_DELAY_PROBE_URL,
-    }
-
-
-class DelayProbeBody(BaseModel):
-    url: str = ""
-
-
-@app.put("/api/delay-probe")
-def put_delay_probe(body: DelayProbeBody):
-    value = (body.url or "").strip()
-    if value:
-        parsed = urllib.parse.urlparse(value)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise HTTPException(
-                status_code=400,
-                detail="测速地址需为 http:// 或 https:// 开头的完整 URL",
-            )
-    state["delay_probe_url"] = value
-    save_json(STATE, state)
-    return {"url": value}
+        return data
 
 
 @app.post("/api/core/{action}")
@@ -444,66 +402,6 @@ def put_global_rules(body: GlobalRulesBody):
     }
 
 
-class OverrideBody(BaseModel):
-    override: dict | None = None
-
-
-@app.get("/api/override")
-def get_override():
-    return {
-        "override": resources.load_global_override(),
-        "builtins": resources.builtin_overrides(),
-        "scripts": resources.available_override_scripts(),
-    }
-
-
-@app.put("/api/override")
-def put_override(body: OverrideBody):
-    ov = body.override
-    if ov is not None:
-        if not isinstance(ov, dict):
-            raise HTTPException(status_code=400, detail="覆写格式错误")
-        name = str(ov.get("name") or "").strip()
-        source = str(ov.get("source") or "").strip()
-        kind = str(ov.get("kind") or "js").strip().lower()
-        if kind not in ("js", "yaml", "full"):
-            kind = "js"
-        content = str(ov.get("content") or "")
-        enabled = bool(ov.get("enabled"))
-        if enabled and content.strip():
-            if kind in ("yaml", "full"):
-                try:
-                    patch = yaml.safe_load(content)
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail="YAML 覆写格式错误: %s" % exc)
-                if not isinstance(patch, dict):
-                    raise HTTPException(status_code=400, detail="YAML 覆写需要是键值映射")
-            elif resources.quickjs is not None:
-                problem = resources.check_script(content)
-                if problem:
-                    raise HTTPException(status_code=400, detail="覆写脚本校验失败: %s" % problem)
-        ov = {
-            "name": name,
-            "enabled": enabled,
-            "kind": kind,
-            "content": content,
-        }
-        if source:
-            ov["source"] = source
-    resources.save_global_override(ov)
-    restarted = False
-    warnings = []
-    active = state.get("active")
-    if active:
-        restarted, warnings = resources.recompose_active(active)
-    return {
-        "ok": True,
-        "override": ov,
-        "restarted": restarted,
-        "warnings": warnings,
-    }
-
-
 class ScriptCheckBody(BaseModel):
     content: str = ""
 
@@ -540,17 +438,22 @@ async def mihomo_proxy(request: Request, path: str):
     prefix = "/api/mihomo/"
     suffix = raw_path.split(prefix, 1)[1] if prefix in raw_path else path
     url = CTL + "/" + suffix
-    query = rewrite_delay_probe(suffix, request.url.query)
-    if query:
-        url += "?" + query
+    if request.url.query:
+        url += "?" + request.url.query
     body = await request.body()
     headers = {"Authorization": "Bearer " + SECRET}
     content_type = request.headers.get("content-type")
     if content_type:
         headers["Content-Type"] = content_type
+    # 同步 requests 绝不能跑在事件循环里：ctl 慢时整个后端冻结。
+    # 分级超时：连接/代理列表 3 秒，测速等其余 15 秒。
+    timeout = 3 if path.split("/")[0] in ("connections", "proxies", "configs") else 15
+    from starlette.concurrency import run_in_threadpool
     try:
-        resp = requests.request(
-            request.method, url, data=body, headers=headers, timeout=30
+        resp = await run_in_threadpool(
+            lambda: CTL_SESSION.request(
+                request.method, url, data=body, headers=headers, timeout=timeout
+            )
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail="内核接口请求失败: %s" % exc)
@@ -666,10 +569,38 @@ def quota_manual(body: ManualQuotaBody):
     return {"ok": True}
 
 
+def _core_watchdog():
+    """内核活着但 ctl 连续无响应时自动重启（限频），假死自愈。"""
+    fails = 0
+    last_restart = 0.0
+    while True:
+        time.sleep(30)
+        if not core.running():
+            fails = 0
+            continue
+        if ctl_get("/version", timeout=2) is not None:
+            fails = 0
+            continue
+        fails += 1
+        if fails >= 3 and time.time() - last_restart > 300:
+            last_restart = time.time()
+            fails = 0
+            core.add_log("error", "内核控制接口连续无响应，看门狗自动重启")
+            try:
+                core.restart()
+            except Exception:
+                pass
+
+
+threading.Thread(target=_core_watchdog, daemon=True).start()
+
+
 if __name__ == "__main__":
     uvicorn.run(
         app,
         host="127.0.0.1",
         port=int(os.environ.get("MIHOMO_CONSOLE_PORT", "18080")),
         log_level="info",
+        timeout_keep_alive=15,
+        limit_concurrency=128,
     )

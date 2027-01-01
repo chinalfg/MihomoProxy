@@ -14,7 +14,6 @@ fi
 
 cp "$ROOT/config.example.yaml" "$BUILD/seed/config.yaml"
 python3 -m PyInstaller --noconfirm --clean --onefile --name mihomobox-server \
-  --add-data "$ROOT/web:web" \
   --add-data "$BUILD/seed:seed" \
   --distpath "$BUILD/dist" \
   --workpath "$BUILD/work" \

@@ -2,8 +2,8 @@
 // Android application can run everything in a single process. The VpnService
 // creates a TUN file descriptor and hands it to CoreStart in TUN takeover
 // mode; eBPF/TProxy modes start the core without a TUN fd. This
-// package serves the web UI on
-// 127.0.0.1.
+// package serves the local HTTP API (127.0.0.1) for the native
+// Android shell; there is no web UI.
 package mobilebox
 
 import (
@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,22 +26,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed web seed.yaml preset
+//go:embed seed.yaml preset
 var embedded embed.FS
 
 // ctlPort 是 var 而非常量：单测要把控制接口指向本地桩服务器。
 var ctlPort = 19090
 
 const (
-	ctlHost   = "127.0.0.1"
-	tunAddr4  = "172.19.0.1/30"
-	tunAddr6  = "fdfe:dcba:9876::1/126"
-	seedName  = "默认配置"
-	timeFmt   = "2006-01-02 15:04"
-	clockFmt  = "15:04:05"
-	maxLogs   = 1000
-	httpHost  = "127.0.0.1"
-	webPrefix = "web"
+	ctlHost  = "127.0.0.1"
+	tunAddr4 = "172.19.0.1/30"
+	tunAddr6 = "fdfe:dcba:9876::1/126"
+	seedName = "默认配置"
+	timeFmt  = "2006-01-02 15:04"
+	clockFmt = "15:04:05"
+	maxLogs  = 1000
+	httpHost = "127.0.0.1"
 )
 
 // chinaZone is Beijing time (UTC+8, no DST). Go on Android has no zoneinfo
@@ -98,7 +96,6 @@ type appState struct {
 	overlayLastFailAt  time.Time
 	overlayForceQuery  bool
 	overlayBusy        atomic.Bool // 运营商查询单飞：在途时直接回缓存，不排队
-	webFS              fs.FS
 	meta               map[string]map[string]any
 	profileState       map[string]any
 	cb                 Callbacks
@@ -187,12 +184,6 @@ func Init(dataDir string) error {
 			return err
 		}
 	}
-	webFS, err := fs.Sub(embedded, webPrefix)
-	if err != nil {
-		return err
-	}
-	st.webFS = webFS
-
 	st.loadState()
 	st.initCores()
 	st.syncPresetUpdates()
@@ -245,9 +236,9 @@ func Running() bool {
 
 // TakeoverMode returns the persisted takeover mode ("tun"/"ebpf"/"tproxy").
 // Android host reads this as the single source of truth when deciding
-// whether to establish the VPN TUN: the web UI writes the mode only to
-// the Go side, so the old SharedPreferences mirror could go stale and
-// leave a TUN black hole (or refuse to start) after switching in web.
+// whether to establish the VPN TUN: the native UI writes the mode only
+// to the Go side, so the old SharedPreferences mirror could go stale and
+// leave a TUN black hole (or refuse to start) after switching modes.
 func TakeoverMode() string {
 	return st.takeoverMode()
 }

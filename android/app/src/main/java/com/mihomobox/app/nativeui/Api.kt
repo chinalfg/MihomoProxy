@@ -19,7 +19,7 @@ import java.net.URLEncoder
 
 /**
  * 本机 Go 后端的数据层。端口由 Mobilebox.port() 给出（18080-18090 之间），
- * 与旧 WebView 壳拼 URL 的方式一致。所有请求异步执行、10 秒超时，
+ * 与旧版界面拼 URL 的方式一致。所有请求异步执行、10 秒超时，
  * 错误统一转成中文提示。
  */
 object Api {

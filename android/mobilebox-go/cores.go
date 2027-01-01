@@ -342,7 +342,7 @@ func (s *appState) handleCoreCurrent(w http.ResponseWriter, r *http.Request) {
 	restarted := false
 	if prev != id && s.isRunning() {
 		restarted = true
-		// 重启 VPN/内核可能耗时数秒，放到后台执行，避免 HTTP 请求阻塞 WebView UI。
+		// 重启 VPN/内核可能耗时数秒，放到后台执行，避免 HTTP 请求阻塞界面。
 		go s.triggerRestart()
 	}
 	s.appendLog("info", "[app] core -> "+id)

@@ -82,9 +82,9 @@ import java.util.Locale
 
 /**
  * 旧版「自定义 Host / 活跃连接 / 日志」三个功能的原生页面。
- * 接口与字段照抄旧版 web/app.js：
+ * 接口与字段照抄旧版界面：
  * - Host：GET/PUT /api/host-override，字段 host / enabled / sync_sni
- * - 连接：GET /api/connections（后端裁剪/排序/截 200，同 Web 壳），
+ * - 连接：GET /api/connections（后端裁剪/排序/截 200，同 旧版界面），
  *   DELETE /api/mihomo/connections/{id}，
  *   关闭全部 DELETE /api/mihomo/connections（内核不支持时逐条删兜底）
  * - 日志：GET /api/logs?after={lastId}，字段 id / time / level / msg，
@@ -93,20 +93,20 @@ import java.util.Locale
 
 // ---------------------------------------------------------------- 通用小组件
 
-/** Web --red：浅 #C24141 / 深 #F19090。 */
+/** 旧版 --red：浅 #C24141 / 深 #F19090。 */
 private val ToolRed: Color
     get() = if (LiveTheme.palette.dark) Color(0xFFF19090) else Color(0xFFC24141)
 
-/** Web --amber：浅 #A9771C / 深 #E4B45C。 */
+/** 旧版 --amber：浅 #A9771C / 深 #E4B45C。 */
 private val ToolAmber: Color
     get() = if (LiveTheme.palette.dark) Color(0xFFE4B45C) else Color(0xFFA9771C)
 
-/** Web --faint：浅 #93A29D / 深 #61716D。 */
+/** 旧版 --faint：浅 #93A29D / 深 #61716D。 */
 private val ToolFaint: Color
     get() = if (LiveTheme.palette.dark) Color(0xFF61716D) else Color(0xFF93A29D)
 
 /**
- * Web 底部抽屉（theme.css .modal/.modal-card）：遮罩 + 底部上滑卡片，
+ * 旧版 底部抽屉（.modal/.modal-card）：遮罩 + 底部上滑卡片，
  * 顶圆角 24、标题 16 粗体、右上圆形 ×、最高 84vh（heightFraction 给定时定高，
  * 不给则按内容高）。返回键/点遮罩/× 先关抽屉（带下滑动画），不退页。
  */
@@ -168,7 +168,7 @@ fun ToolSheet(
                         if (heightFraction != null) {
                             Modifier.fillMaxHeight(heightFraction)
                         } else {
-                            // 内容高抽屉最高 84vh（Web .modal-card max-height）
+                            // 内容高抽屉最高 84vh（旧版 .modal-card max-height）
                             Modifier.heightIn(max = maxHeight * 0.84f)
                         }
                     )
@@ -667,7 +667,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = fals
         if (refreshing) return
         refreshing = true
         try {
-            // 同 Web 壳走后端裁剪接口（排序/截 200/快速失败），不再原始转发全量
+            // 同 旧版界面走后端裁剪接口（排序/截 200/快速失败），不再原始转发全量
             val data = Api.request("GET", "/api/connections", timeoutMs = 8_000)
             totalConns = data.optInt("total", 0)
             val arr = data.optJSONArray("connections")
@@ -881,7 +881,7 @@ fun ConnectionsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = fals
                     color = TextSub,
                 )
             }
-            // Web home-conns：分隔线行（首行无线）、padding 10/0、长域名换行看全，
+            // 旧版 home-conns：分隔线行（首行无线）、padding 10/0、长域名换行看全，
             // 展开详情 tile 底圆角 14，行内分隔线 + 等宽右对齐值
             else -> LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(shown) { index, c ->
@@ -1247,7 +1247,7 @@ fun LogsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
             )
         }
 
-        // Web log-list：等宽 11.5/行高 1.6、行 padding 3/0、虚线分隔、
+        // 旧版 log-list：等宽 11.5/行高 1.6、行 padding 3/0、虚线分隔、
         // 时间 faint、级别定宽粗体按色、消息换行看全（无卡片容器）
         when {
             !loaded -> Box(

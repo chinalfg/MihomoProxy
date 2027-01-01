@@ -27,7 +27,7 @@ public final class TakeoverModeStore {
     }
 
     public static String getMode(Context ctx) {
-        // 单一数据源以 Go 后端为准：Web 壳切换只写 Go 侧，本地镜像会过期，
+        // 单一数据源以 Go 后端为准：界面切换只写 Go 侧，本地镜像会过期，
         // 过期时建 TUN 黑洞或拒绝启动。读到后回写镜像，读不到才用镜像。
         try {
             String mode = Mobilebox.takeoverMode();

@@ -4,9 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * 设置 → 常规（启动与后台）：存 SharedPreferences，web 壳经
- * AppSettingsBridge 读写，MainActivity / MihomoVpnService /
- * BootReceiver / OnDemandWatcher 读取执行。
+ * 设置 → 常规（启动与后台）：存 SharedPreferences，原生设置页读写，
+ * MihomoVpnService / BootReceiver / OnDemandWatcher 读取执行。
  * 默认值与用户截图一致：退出时最小化、通知栏停止按钮开，其余关。
  */
 public final class AppGeneralStore {

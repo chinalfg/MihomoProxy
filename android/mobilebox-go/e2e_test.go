@@ -61,14 +61,19 @@ func TestEndToEnd(t *testing.T) {
 	st.mu.Unlock()
 	base := fmt.Sprintf("http://127.0.0.1:%d", Port())
 
-	resp, err := http.Get(base + "/")
-	if err != nil {
-		t.Fatalf("index: %v", err)
+	// 旧版界面已删除：根路径只回原生壳 JSON 说明，静态资源 404。
+	root := getJSON(t, base+"/")
+	if root["ui"] != "native" {
+		t.Fatalf("root payload: %v", root)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	resp, err := http.Get(base + "/static/app.js")
+	if err != nil {
+		t.Fatalf("static: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || len(body) < 100 {
-		t.Fatalf("index status=%d len=%d", resp.StatusCode, len(body))
+	if resp.StatusCode != 404 {
+		t.Fatalf("static status=%d, want 404", resp.StatusCode)
 	}
 
 	overview := getJSON(t, base+"/api/overview")

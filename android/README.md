@@ -1,24 +1,24 @@
 # Android 客户端（完整 VPN 版）
 
 这是 Mihomo Proxy 的 Android 实现：应用内嵌控制面板与唯一预置内核
-**Dance RS+Smart+钉钉直连**（[chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.22），
+**Dance RS+Smart+钉钉直连**（[chinalfg/dance-rs](https://github.com/chinalfg/dance-rs) v0.5.20），
 通过 Android `VpnService` 建立 TUN 接管整机 TCP/UDP 流量，无需 root。
 
 ## 结构
 
-- `app/` Kotlin/Java 壳：`MainActivity`（WebView）、`MihomoVpnService`（VpnService）、
+- `app/` Kotlin/Java 原生壳：`nativeui/NativeActivity`（Compose 界面）、`MihomoVpnService`（VpnService）、
   `VpnController`（实现 AAR 的 `Callbacks` 接口）、`MihomoBoxApp`（初始化 Go 侧）。
 - `mobilebox-go/` 放进 mihomo 源码树的 Go 封装（移动端后端）：提供 HTTP API
-  （与 `server.py` 相同的 `/api/*`）、网页资源与预置内核解压/管理，打成 AAR 在 App 进程内运行；
+  （与 `server.py` 相同的 `/api/*`）与预置内核解压/管理，打成 AAR 在 App 进程内运行；
   `preset/dance-rs.gz` 是随包预置的 Dance RS 内核。
 - `keystore/mihomobox.jks`：发布签名密钥（store/key 口令均为 `mihomobox`）。
 
 ## 运行流程
 
 1. `MihomoBoxApp.onCreate` 调用 `Mobilebox.init(filesDir/box)`，启动 `127.0.0.1:18080`
-   的本地服务（只提供界面和 API，此时内核未启动）。
-2. `MainActivity` 首次启动时用 `VpnService.prepare()` 申请 VPN 权限，然后用 WebView
-   打开 `http://127.0.0.1:18080/`。
+   的本地服务（只提供 API，此时内核未启动）。
+2. `NativeActivity` 首次启动时用 `VpnService.prepare()` 申请 VPN 权限，界面为原生
+   Compose 页面，经 `http://127.0.0.1:18080/api/*` 调本地服务。
 3. 界面里点「启动」→ `/api/core/start` → Go 回调 `VpnController.startVPN()` →
    启动前台 `MihomoVpnService`。
 4. `MihomoVpnService` 用 `VpnService.Builder` 建立 TUN（IPv4 `172.19.0.1/30`、DNS `172.19.0.2`，
@@ -26,7 +26,7 @@
    `Mobilebox.coreStart(fd)`；Go 侧把 `tun.file-descriptor` 注入当前配置并启动预置的 Dance RS
    内核，由内核的 smoltcp 用户态 TCP/IP 栈（含 RFC 9438 CUBIC 拥塞控制）接管 TUN。
 5. 本 App 通过 `addDisallowedApplication(packageName)` 排除在 VPN 之外，保证内核
-   自己的出站连接和 WebView 访问本地 API 不会回环。
+   自己的出站连接和原生界面访问本地 API 不会回环。
 6. 切换配置 / 保存配置时 Go 侧回调 `restartVPN()`，重建 TUN 并按新配置重启内核。
 
 ## 配置资源

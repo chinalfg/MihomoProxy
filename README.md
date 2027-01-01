@@ -64,11 +64,11 @@ Android 完整 VPN 版代理客户端。应用内嵌控制面板与唯一预置�
 
 ## Android 实现
 
-`android/` 下为原生 Android 客户端：App 进程内运行 Go 封装的本地服务（`127.0.0.1:18080`，提供 `/api/*` 与网页界面），预置 Dance RS 内核作为独立进程运行，通过 `VpnService` 建立 TUN 并交给内核接管；内核使用 smoltcp 用户态 TCP/IP 栈（支持 IPv4/IPv6、CUBIC 拥塞控制），配置从 `tun.file-descriptor` 接管 fd，控制接口带 `secret` Bearer 鉴权。详见 [android/README.md](android/README.md)。
+`android/` 下为原生 Android 客户端：App 进程内运行 Go 封装的本地服务（`127.0.0.1:18080`，仅提供 `/api/*` 接口，界面为原生 Compose），预置 Dance RS 内核作为独立进程运行，通过 `VpnService` 建立 TUN 并交给内核接管；内核使用 smoltcp 用户态 TCP/IP 栈（支持 IPv4/IPv6、CUBIC 拥塞控制），配置从 `tun.file-descriptor` 接管 fd，控制接口带 `secret` Bearer 鉴权。详见 [android/README.md](android/README.md)。
 
-## 源码运行（控制面板）
+## 源码运行（Python API 后端）
 
-控制面板后端也可用 Python 直接跑：
+后端也可用 Python 直接跑（仅 `/api/*` 接口，无网页界面，界面在 Android 原生 App 内）：
 
 ```bash
 pip install fastapi uvicorn requests pyyaml quickjs
@@ -76,9 +76,9 @@ cp config.example.yaml config.yaml
 python3 server.py
 ```
 
-浏览器打开 <http://127.0.0.1:18080>。初始配置会按 `config/config.yaml` → 根目录 `config.yaml` → `config.example.yaml` 的顺序查找并生成 `config/active.yaml`（所以直接运行也可以）。数据默认存放在项目目录的 `config/` 与 `profiles/`；可通过 `MIHOMO_CONSOLE_PORT` 修改监听端口，`MIHOMO_BOX_DATA` 指定数据目录，`MIHOMO_BOX_BIN` 指定内核可执行文件路径。
+接口在 <http://127.0.0.1:18080/api/*>（根路径只回 JSON 说明）。初始配置会按 `config/config.yaml` → 根目录 `config.yaml` → `config.example.yaml` 的顺序查找并生成 `config/active.yaml`（所以直接运行也可以）。数据默认存放在项目目录的 `config/` 与 `profiles/`；可通过 `MIHOMO_CONSOLE_PORT` 修改监听端口，`MIHOMO_BOX_DATA` 指定数据目录，`MIHOMO_BOX_BIN` 指定内核可执行文件路径。
 
-> **范围说明**：Python 版是轻量的桌面控制面板，支持订阅管理、配置资源（附加规则 / JS 脚本 / 自定义节点与代理组 / 规则集 / 图标集）、全局覆写（完整配置 / YAML / JS）以及概览、实时流量、活跃连接、日志、出口检测。内核管理、自定义 Host、TUN 接管方式、内存优化、流量监控（联通 / 电信及悬浮窗）等是 Android 客户端功能，Python 版不提供，桌面端完整功能请以 Android App 为准。
+> **范围说明**：Python 版是轻量的桌面 API 后端，支持订阅管理、配置资源（附加规则 / JS 脚本 / 自定义节点与代理组 / 规则集 / 图标集）、全局覆写（完整配置 / YAML / JS）以及概览、实时流量、活跃连接、日志、出口检测。内核管理、自定义 Host、TUN 接管方式、内存优化、流量监控（联通 / 电信及悬浮窗）等是 Android 客户端功能，Python 版不提供，桌面端完整功能请以 Android App 为准。
 
 ## 打包
 

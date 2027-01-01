@@ -5,10 +5,9 @@ import (
 	"net/http"
 )
 
-// uiPrefsKeys 是两壳共享的 UI 偏好白名单：Web 壳 localStorage 与原生壳
-// SharedPreferences 各存一份会互相覆盖，统一存后端 state.json 的
-// ui_prefs，两边启动时读、修改时写。只收标量，背景图本体不进这里
-// （Web 存 dataURL、原生存文件，体积大且格式不同）。
+// uiPrefsKeys 是原生壳 UI 偏好白名单：统一存后端 state.json 的
+// ui_prefs，启动时读、修改时写。只收标量，背景图本体不进这里
+// （原生存文件，体积大）。
 var uiPrefsKeys = map[string]bool{
 	"theme_mode":    true, // light/dark/auto
 	"accent":        true, // 主题色 hex
@@ -19,8 +18,8 @@ var uiPrefsKeys = map[string]bool{
 	"carrier":       true, // unicom/telecom（与 overlay.carrier 同步由前端负责）
 }
 
-// handleUIPrefs serves GET/PUT /api/ui-prefs: shared UI preferences for
-// the web shell and the native shell. PUT merges whitelisted scalar keys
+// handleUIPrefs serves GET/PUT /api/ui-prefs: UI preferences for the
+// native shell. PUT merges whitelisted scalar keys
 // only; unknown keys and nested values are dropped, never stored.
 func (s *appState) handleUIPrefs(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {

@@ -117,12 +117,12 @@ val GlassBorder: Color
     }
 val SoftColor: Color get() = LiveTheme.palette.primarySoft
 val BorderColor: Color get() = LiveTheme.palette.border
-/** Web --tile：浅 #E7EFEB / 深 #1B2623，chip 与抽屉关闭钮底色。 */
+/** 旧版 --tile：浅 #E7EFEB / 深 #1B2623，chip 与抽屉关闭钮底色。 */
 val TileColor: Color
     get() = if (LiveTheme.palette.dark) Color(0xFF1B2623) else Color(0xFFE7EFEB)
 
-/** Web 壳 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
- *  路径照抄 web/app.js 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
+/** 旧版界面 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
+ *  路径照抄 旧版界面 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
  *  不再用文字符号/实心 material 图标。 */
 enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES }
 
@@ -216,8 +216,7 @@ object OpenPageBus {
 }
 
 /**
- * 原生壳启动 Activity。全部功能走原生页面，不再跳旧版 WebView
- * （MainActivity 代码保留，但原生壳内无入口）。
+ * 原生壳启动 Activity。全部功能走原生页面（旧版界面已删除）。
  */
 class NativeActivity : ComponentActivity() {
 
@@ -232,7 +231,7 @@ class NativeActivity : ComponentActivity() {
                 android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         ThemeStore.init(this)
         requestVpnPermission()
-        // 设置 → 常规：从最近任务中隐藏 / 打开应用自动运行（与 Web 壳同口径）
+        // 设置 → 常规：从最近任务中隐藏 / 打开应用自动运行（与 旧版界面同口径）
         AppSettingsBridge.applyHideRecents(
             this, AppGeneralStore.get(this, AppGeneralStore.KEY_HIDE_RECENTS)
         )
@@ -304,7 +303,7 @@ class NativeActivity : ComponentActivity() {
 }
 
 /**
- * 切 tab/子页不丢的页面状态（进程内保留，同 Web 壳 state）：
+ * 切 tab/子页不丢的页面状态（进程内保留，同 旧版界面 state）：
  * 代理页展开/筛选/延迟、连接展开/全部/自动、日志筛选/暂停。
  * 流量表单含凭据，不在此保留。
  */
@@ -312,7 +311,7 @@ object NativePageState {
     var proxyExpanded: Set<String> = emptySet()
     var proxyFilterIdx: Int = -1
     var proxyDelays: Map<String, Int> = emptyMap()
-    // 代理组/筛选缓存：进代理页秒开显示，后台刷新替换（同 Web 壳）
+    // 代理组/筛选缓存：进代理页秒开显示，后台刷新替换（同 旧版界面）
     var proxyGroupsCache: List<ProxyGroup>? = null
     var proxyFiltersCache: List<Pair<String, String>> = emptyList()
     var connExpandedId: String? = null
@@ -451,7 +450,7 @@ fun AppShell(openPage: String? = null) {
     val state = remember { AppState() }
     var tab by remember { mutableStateOf(Tab.HOME) }
     // 子页面：traffic/kernel:params|dns|sniffer/theme/about 等整页，null 为主 tab 页
-    // host/conns/logs 对齐 Web 底部抽屉（openModal），走 sheetPage 覆盖在当前页上
+    // host/conns/logs 对齐 旧版 底部抽屉（openModal），走 sheetPage 覆盖在当前页上
     var subPage by remember {
         mutableStateOf(openPage?.takeIf { it !in setOf("host", "conns", "logs") })
     }
@@ -701,7 +700,7 @@ fun AppShell(openPage: String? = null) {
             }
         }
     }
-    // Host / 活跃连接 / 日志：Web 同款底部抽屉，覆盖底栏，返回/点遮罩/× 先关抽屉
+    // Host / 活跃连接 / 日志：旧版 同款底部抽屉，覆盖底栏，返回/点遮罩/× 先关抽屉
     when (sheetPage) {
         "host" -> ToolSheet("自定义 Host", onClose = { sheetPage = null }) {
             HostPage(state, onBack = { sheetPage = null }, inSheet = true)
@@ -1063,7 +1062,7 @@ private fun HomePage(
                     try {
                         Api.request("POST", "/api/core/restart", JSONObject())
                     } catch (e: Exception) {
-                        // 与 Web 壳一致：重启失败忽略，模式已保存
+                        // 与 旧版界面一致：重启失败忽略，模式已保存
                     }
                 }
                 state.egressTick++
@@ -1452,7 +1451,7 @@ private fun HomePage(
                     )
                 }
             }
-            // Web drawAgSpark：高 10、距标题 6，绿线 + 纵向渐变填充（.26→0），
+            // 旧版 drawAgSpark：高 10、距标题 6，绿线 + 纵向渐变填充（.26→0），
             // y = h - (v/max)*h*0.8 - 底部留白，max 至少 1024，无数据画贴底平线
             Spacer(Modifier.height(6.dp))
             androidx.compose.foundation.Canvas(

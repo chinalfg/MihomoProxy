@@ -345,7 +345,7 @@ private fun NodeCell(
 fun ProxiesPage(state: AppState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // 缓存秒开（同 Web 壳 state.proxies）：切走再回来先显示上次的组，
+    // 缓存秒开（同 旧版界面 state.proxies）：切走再回来先显示上次的组，
     // 后台刷新替换，不再每次进页转圈等接口。
     var groups by remember { mutableStateOf(NativePageState.proxyGroupsCache) }
     // 延迟：>0 毫秒，-1 测速中，0 超时/失败（与旧版 latency 约定一致）
@@ -819,8 +819,8 @@ fun ProxiesPage(state: AppState) {
 }
 
 
-// ---------------------------------------------------------------- Web 对齐小组件
-// 线性图标：照 Web 壳 ICONS 的 24 网格描边路径用 Canvas 自绘，
+// ---------------------------------------------------------------- 旧版 对齐小组件
+// 线性图标：照 旧版界面 ICONS 的 24 网格描边路径用 Canvas 自绘，
 // 替代设置行/长按菜单里的文字符号（⚙ ◎ ▽ 等各机型字形不一致）。
 @Composable
 internal fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
@@ -924,7 +924,7 @@ internal fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
     }
 }
 
-/** Web 壳 .switch：44x26 轨道、20 白圆钮、开=主题色（theme.css）。 */
+/** 旧版界面 .switch：44x26 轨道、20 白圆钮、开=主题色。 */
 @Composable
 internal fun WebSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Box(
@@ -945,7 +945,7 @@ internal fun WebSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boo
 }
 
 /**
- * Web 壳 .segmented.pill-seg：浅轨容器，选中=软底（primarySoft）+深字
+ * 旧版界面 .segmented.pill-seg：浅轨容器，选中=软底（primarySoft）+深字
  * （TealDark），不再是实色填充白字。
  */
 @Composable
@@ -1035,7 +1035,7 @@ fun ProfilesPage(
     var diagnoseText by remember { mutableStateOf("") }
     var menuProfile by remember { mutableStateOf<Profile?>(null) }
     var menuMore by remember { mutableStateOf(false) }
-    // 长按手指在窗口中的坐标（px），浮动菜单按此定位，同 Web 壳 ctxMenu。
+    // 长按手指在窗口中的坐标（px），浮动菜单按此定位，同 旧版界面 ctxMenu。
     var menuAnchor by remember { mutableStateOf(IntOffset.Zero) }
     var editYamlProfile by remember { mutableStateOf<Profile?>(null) }
     var yamlText by remember { mutableStateOf("") }
@@ -1573,7 +1573,7 @@ fun ProfilesPage(
                                 fmt.isLenient = false
                                 val parsed = fmt.parse(expireText)
                                     ?: throw IllegalArgumentException("bad date")
-                                // 同 Web 壳：到期日按当天 23:59:59，不是零点。
+                                // 同 旧版界面：到期日按当天 23:59:59，不是零点。
                                 val cal = java.util.Calendar.getInstance()
                                 cal.time = parsed
                                 cal.set(java.util.Calendar.HOUR_OF_DAY, 23)
@@ -1648,7 +1648,7 @@ fun ProfilesPage(
                     enabled = !diagnoseBusy && diagnoseText.isNotBlank(),
                     onClick = {
                         clipboard.setText(AnnotatedString(diagnoseText))
-                        // 文案按实际复制内容：Web 壳 copyText 共用提示，
+                        // 文案按实际复制内容：旧版界面 copyText 共用提示，
                         // 诊断复制也误报「已复制订阅链接」，这里不学、写正确文案。
                         Toast.makeText(context, "已复制诊断结果", Toast.LENGTH_SHORT).show()
                     },
@@ -1748,7 +1748,7 @@ fun ProfilesPage(
     }
 
     menuProfile?.let { p ->
-        // 长按浮动菜单（同 Web 壳 ctxMenu）：按手指坐标定位，横向以手指为
+        // 长按浮动菜单（同 旧版界面 ctxMenu）：按手指坐标定位，横向以手指为
         // 中心并夹在屏内 12dp，纵向在手指下方 12dp、放不下翻到上方；
         // 点菜单外关闭。功能项与原对话框菜单一致，只是换成浮动定位。
         val anchor = menuAnchor
@@ -1763,7 +1763,7 @@ fun ProfilesPage(
                         layoutDirection: LayoutDirection,
                         popupContentSize: IntSize,
                     ): IntOffset {
-                        val margin = marginPx // Web 同为 12 边距
+                        val margin = marginPx // 旧版 同为 12 边距
                         val gap = marginPx
                         var left = anchor.x - popupContentSize.width / 2
                         left = left.coerceIn(
@@ -2011,7 +2011,7 @@ fun ProfilesPage(
                 Spacer(Modifier.width(8.dp))
             }
             headRound("resource", "覆写") {
-                // 同 Web 壳：进当前配置的配置资源页（按配置作用域）
+                // 同 旧版界面：进当前配置的配置资源页（按配置作用域）
                 onOpenResources(profiles?.firstOrNull { it.active }?.name ?: "", false)
             }
             headRound("diag", "配置节点诊断") { openDiagnose() }
@@ -2061,7 +2061,7 @@ fun ProfilesPage(
                 Text("上传配置", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
-        // 自定义覆写生效提示 + 关闭覆写（同 Web 壳）
+        // 自定义覆写生效提示 + 关闭覆写（同 旧版界面）
         val ovLite = overrideLite?.optJSONObject("override")
         if (ovLite != null && ovLite.optBoolean("enabled") &&
             (ovLite.optBoolean("has_content") || ovLite.optString("content").isNotBlank())
@@ -2103,7 +2103,7 @@ fun ProfilesPage(
                 ) { Text("关闭覆写", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
-        // 自定义 Host 行（保存后订阅页能看到，同 Web 壳）
+        // 自定义 Host 行（保存后订阅页能看到，同 旧版界面）
         val hh = hostOverride
         val hostVal = hh?.optString("host", "") ?: ""
         if (hostVal.isNotBlank()) {
@@ -2248,7 +2248,7 @@ fun ProfilesPage(
                                 }
                                 Spacer(Modifier.width(6.dp))
                             }
-                            // 完整配置标签（同 Web 壳：覆写 kind=full 且来源是本条）
+                            // 完整配置标签（同 旧版界面：覆写 kind=full 且来源是本条）
                             val ovFull = overrideLite?.optJSONObject("override")
                             if (ovFull != null && ovFull.optBoolean("enabled") &&
                                 (ovFull.optBoolean("has_content") ||
@@ -2460,7 +2460,7 @@ private fun OptSwitchRow(
                 Text(desc, fontSize = 12.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp))
             }
         }
-        // 44x26 自绘开关（同 Web 壳 .switch），不用 Material 默认大开关
+        // 44x26 自绘开关（同 旧版界面 .switch），不用 Material 默认大开关
         WebSwitch(checked = checked, enabled = enabled, onChange = onChange)
     }
 }
@@ -2550,7 +2550,7 @@ private fun OptionsBody(state: AppState) {
                         data.optBoolean("opt_http2"), busyKey == null,
                     ) { toggle("opt_http2", it) }
                     HorizontalDivider(color = BorderColor)
-                    // 内核没有 MITM，死开关如实标注不支持（同 Web 壳）
+                    // 内核没有 MITM，死开关如实标注不支持（同 旧版界面）
                     OptSwitchRow(
                         "本机未信任时也解密", "内核不支持 MITM 解密，此项不可用",
                         false, enabled = false,
@@ -2777,7 +2777,7 @@ fun SettingsPage(
     var importedCore by remember { mutableStateOf<CoreEntry?>(null) }
     var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
     var coreDeleteBusy by remember { mutableStateOf(false) }
-    // 手风琴单开（同 Web 壳 toolsTab）：点行展开、再点收起、开新行关旧行。
+    // 手风琴单开（同 旧版界面 toolsTab）：点行展开、再点收起、开新行关旧行。
     var openSection by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadCores() {

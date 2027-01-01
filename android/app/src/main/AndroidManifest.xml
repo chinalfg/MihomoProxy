@@ -18,7 +18,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
 
-        <!-- 原生壳（Compose，无地球）为启动界面；Web 壳代码保留，无入口 -->
+        <!-- 原生壳（Compose，无地球）为启动界面 -->
         <activity
             android:name=".nativeui.NativeActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode|fontScale|density|screenLayout|smallestScreenSize|locale|layoutDirection"
@@ -29,12 +29,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity
-            android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode|fontScale|density|screenLayout|smallestScreenSize|locale|layoutDirection"
-            android:exported="false"
-            android:launchMode="singleTask" />
 
         <service
             android:name=".MihomoVpnService"

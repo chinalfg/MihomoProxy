@@ -18,7 +18,7 @@ import (
 
 // handleCoreAction starts/stops/restarts the core in the background and
 // answers immediately. VPN bring-up can take seconds (and used to block this
-// request until the WebView aborted it, looking like a frozen page); the UI
+// request until the UI aborted it, looking like a frozen page); the UI
 // polls /api/overview for the resulting state.
 func (s *appState) handleCoreAction(w http.ResponseWriter, action string) {
 	switch action {
@@ -121,7 +121,7 @@ func (s *appState) triggerRestart() bool {
 	return true
 }
 
-// ctlHTTPClient is shared by every controller call so the web UI's frequent
+// ctlHTTPClient is shared by every controller call so the UI's frequent
 // overview polling reuses one keep-alive connection instead of allocating a
 // new client, transport and TCP connection per request.
 var ctlHTTPClient = &http.Client{
@@ -134,7 +134,7 @@ var ctlHTTPClient = &http.Client{
 }
 
 // 内核控制接口短暂的熔断窗口：控制接口被内核（如加载大量 provider）卡住时，
-// 每次页面轮询都等满 3 秒会占满 WebView 的并发连接，导致日志/流量监控等
+// 每次页面轮询都等满 3 秒会占满本机 HTTP 的并发连接，导致日志/流量监控等
 // 独立接口也排队超时。失败后 3 秒内直接快速返回，让页面保持可用并在之后
 // 自动重试恢复。
 var ctlDownUntil atomic.Int64
@@ -776,15 +776,15 @@ func (s *appState) lookupIP(proxy string) map[string]any {
 				"region":       strOr(data["region"], ""),
 				"city":         strOr(data["city"], ""),
 				// ipwho.is 本来就回英文地名，*_en 直接同值。
-				"country_en":   strOr(data["country"], ""),
-				"region_en":    strOr(data["region"], ""),
-				"city_en":      strOr(data["city"], ""),
-				"org":          org,
-				"isp":          strOr(conn["isp"], ""),
-				"ip_type":      ipType,
-				"latency_ms":   time.Since(started).Milliseconds(),
-				"lat":          numOr(data["latitude"], 0),
-				"lon":          numOr(data["longitude"], 0),
+				"country_en": strOr(data["country"], ""),
+				"region_en":  strOr(data["region"], ""),
+				"city_en":    strOr(data["city"], ""),
+				"org":        org,
+				"isp":        strOr(conn["isp"], ""),
+				"ip_type":    ipType,
+				"latency_ms": time.Since(started).Milliseconds(),
+				"lat":        numOr(data["latitude"], 0),
+				"lon":        numOr(data["longitude"], 0),
 			}
 		}
 	}

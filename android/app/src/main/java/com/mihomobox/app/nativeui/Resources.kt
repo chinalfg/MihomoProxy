@@ -57,7 +57,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 配置资源 / 扩展原生页（移植 Web 壳 renderResources / renderExtend 及各子页）。
+ * 配置资源 / 扩展原生页（移植 旧版界面 renderResources / renderExtend 及各子页）。
  * 作用域按配置：右上「覆写」进当前配置资源，长按「扩展」进该订阅扩展；
  * 不再两个入口都开同一个全局覆写弹窗。
  * 接口：GET/PUT /api/resources?profile=、GET/PUT /api/global-rules、
@@ -339,7 +339,7 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { loadAll() }
 
-    /** 保存整份 resources；失败回滚到上次成功状态（同 Web saveResources）。 */
+    /** 保存整份 resources；失败回滚到上次成功状态（同 旧版 saveResources）。 */
     suspend fun saveResources(next: JSONObject): Boolean {
         busy = true
         return try {

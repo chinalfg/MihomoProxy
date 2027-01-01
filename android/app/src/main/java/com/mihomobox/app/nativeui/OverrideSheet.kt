@@ -60,7 +60,7 @@ internal fun overrideActive(ov: JSONObject?): Boolean =
     ov != null && ov.optBoolean("enabled") && ov.optString("content").isNotBlank()
 
 /**
- * 上传配置（同 Web 壳 importProfileFromFile）：选本地文件 → 生成一条订阅
+ * 上传配置（同 旧版界面 importProfileFromFile）：选本地文件 → 生成一条订阅
  * （POST /api/profiles/import），不再直接启用为全局覆写盖住当前配置。
  * 文件内容是单条 http(s) 链接时按链接导入，其余按 YAML/订阅内容导入。
  * 返回启动选文件器的 lambda；成功回调后订阅页刷新列表。

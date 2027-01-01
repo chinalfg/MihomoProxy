@@ -2,13 +2,9 @@ package mobilebox
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
-	"mime"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -53,10 +49,13 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	method := r.Method
 	switch {
-	case path == "/":
-		s.serveStatic(w, "index.html")
-	case strings.HasPrefix(path, "/static/"):
-		s.serveStatic(w, strings.TrimPrefix(path, "/static/"))
+	case path == "/" && method == http.MethodGet:
+		// 旧版界面已删除：界面在原生 App 内，本机服务只提供 /api/* 接口。
+		writeJSON(w, 200, map[string]any{
+			"ok":  true,
+			"ui":  "native",
+			"api": "/api/*",
+		})
 	case path == "/api/overview" && method == http.MethodGet:
 		writeJSON(w, 200, s.overview())
 	case path == "/api/traffic-summary" && method == http.MethodGet:
@@ -167,25 +166,3 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "Not Found")
 	}
 }
-
-func (s *appState) serveStatic(w http.ResponseWriter, name string) {
-	name = strings.TrimPrefix(name, "/")
-	if name == "" || strings.Contains(name, "..") || s.webFS == nil {
-		writeErr(w, 404, "Not Found")
-		return
-	}
-	data, err := fs.ReadFile(s.webFS, name)
-	if err != nil {
-		writeErr(w, 404, "Not Found")
-		return
-	}
-	if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(data)
-}
-
-// keep errors import used in this file for future guards
-var _ = errors.New
-var _ = time.Second
