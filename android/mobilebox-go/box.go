@@ -111,6 +111,7 @@ type appState struct {
 	running        bool
 	runningFlag    atomic.Bool
 	coreActionBusy atomic.Bool
+	coreGen        atomic.Uint64 // 内核进程代次：每次真启动成功 +1，重启校验进程真换了
 	restartPending atomic.Bool
 	pendingMu      sync.Mutex
 	pendingAction  string // 忙时排队的 start/stop/restart，当前动作后补跑

@@ -2551,12 +2551,12 @@ private fun OptionsBody() {
         scope.launch {
             try {
                 val res = Api.request(
-                    "PUT", "/api/kernel-settings", JSONObject().put(key, next),
+                    "PUT", "/api/kernel-settings", JSONObject().put(key, next), 60_000,
                 )
                 ks = JSONObject((ks ?: JSONObject()).toString()).put(key, next)
                 Toast.makeText(
                     context,
-                    if (res.optBoolean("restarted")) "已保存，内核重启中" else "已保存",
+                    if (res.optBoolean("restarted")) "已保存，内核已重启" else "已保存",
                     Toast.LENGTH_SHORT,
                 ).show()
             } catch (e: Exception) {
@@ -2895,7 +2895,7 @@ fun CoreManagerPage(
                         scope.launch {
                             try {
                                 val res = Api.request(
-                                    "DELETE", "/api/cores/" + Api.enc(c.id),
+                                    "DELETE", "/api/cores/" + Api.enc(c.id), null, 60_000,
                                 )
                                 Toast.makeText(
                                     context,
@@ -2951,7 +2951,7 @@ fun CoreManagerPage(
                             try {
                                 val res = Api.request(
                                     "PUT", "/api/cores/current",
-                                    JSONObject().put("id", c.id),
+                                    JSONObject().put("id", c.id), 60_000,
                                 )
                                 currentCore = c.id
                                 Toast.makeText(
@@ -3026,7 +3026,7 @@ fun CoreManagerPage(
                                     try {
                                         val res = Api.request(
                                             "PUT", "/api/cores/current",
-                                            JSONObject().put("id", c.id),
+                                            JSONObject().put("id", c.id), 60_000,
                                         )
                                         currentCore = c.id
                                         Toast.makeText(

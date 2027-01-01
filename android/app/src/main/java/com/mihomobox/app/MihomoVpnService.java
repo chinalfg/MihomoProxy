@@ -68,6 +68,11 @@ public class MihomoVpnService extends VpnService {
     private final java.util.concurrent.atomic.AtomicInteger state =
             new java.util.concurrent.atomic.AtomicInteger(ST_IDLE);
     private volatile boolean started = false;
+    // 停止中收到启动（保存后重启的 stop->start）：记下来，shutdown
+    // 清理完直接重建 TUN，不 stopSelf 把新启动吞掉（旧版竞态：
+    // shutdown 先置 IDLE、后 stopSelf，新启动入队后被 stopSelf/
+    // onDestroy 的 coreStop 杀掉或吞掉，保存重启不生效）。
+    private volatile boolean pendingStart = false;
     // coreStart 同步等 controller 就绪最长 30 秒，绝不能在主线程跑（ANR）
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -167,8 +172,13 @@ public class MihomoVpnService extends VpnService {
         // 否则再点启动会被跳过、等满超时还报旧错误。
         boolean running = false;
         try { running = Mobilebox.running(); } catch (Throwable ignored) { }
+        if (state.get() == ST_STOPPING) {
+            pendingStart = true;
+            log("info", "VPN 停止中收到启动，清理后自动重建");
+            return START_STICKY;
+        }
         // 入队条件：空闲，或自报运行但内核已死（需要重建）。
-        // 启动中/停止中/正常运行一律合并忽略。
+        // 启动中/正常运行一律合并忽略。
         boolean enqueue = state.compareAndSet(ST_IDLE, ST_STARTING)
                 || (!running && state.compareAndSet(ST_RUNNING, ST_STARTING));
         if (enqueue) {
@@ -293,11 +303,34 @@ public class MihomoVpnService extends VpnService {
 
     private void shutdown() {
         started = false;
-        state.set(ST_IDLE);
         try {
             Mobilebox.coreStop();
         } catch (Throwable ignored) {
         }
+        if (pendingStart) {
+            pendingStart = false;
+            state.set(ST_STARTING);
+            started = true;
+            lastError = "";
+            try {
+                startForeground(NOTIFY_ID, buildNotification());
+                foreground = true;
+            } catch (Throwable ignored) { }
+            try {
+                startTunnel();
+                lastError = "";
+                state.set(ST_RUNNING);
+                log("info", "VPN 重启完成（停止中排队的启动已执行）");
+            } catch (Throwable t) {
+                lastError = String.valueOf(t.getMessage());
+                log("error", "重启建立 TUN 失败: " + t);
+                state.set(ST_IDLE);
+                started = false;
+                stopSelf();
+            }
+            return;
+        }
+        state.set(ST_IDLE);
         // 流量通知服务还在时别把共用通知删掉：DETACH 后由它刷新续挂；
         // 它不在时才 REMOVE，通知随 VPN 一起消失。
         boolean overlayRunning = UnicomOverlayService.isRunning();

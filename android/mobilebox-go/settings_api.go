@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -83,12 +84,18 @@ func (s *appState) handleTunStack(w http.ResponseWriter, r *http.Request) {
 		s.saveState()
 		s.mu.Unlock()
 		restarted := false
+		restartErr := ""
 		if prevMode != stack || prevTunStack != tunStack {
-			restarted = s.triggerRestart()
+			var rerr error
+			restarted, rerr = s.triggerRestartAndWait(45 * time.Second)
+			if rerr != nil {
+				restartErr = rerr.Error()
+			}
 		}
 		s.appendLog("info", "[app] takeover mode -> "+stack+" tun stack -> "+tunStack)
 		writeJSON(w, 200, map[string]any{
 			"stack": stack, "tun_stack": tunStack, "restarted": restarted,
+			"restart_error": restartErr,
 		})
 	default:
 		writeErr(w, 405, "Method Not Allowed")
@@ -139,11 +146,17 @@ func (s *appState) handleHostOverride(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		// 原文已改，生效配置重新合成再重启，取消时旧 Host 不残留。
 		restarted := false
+		restartWarnings := []string{}
 		if active := s.activeName(); active != "" {
-			restarted, _ = s.recomposeActive(active)
-		} else {
-			restarted = s.triggerRestart()
+			restarted, restartWarnings = s.recomposeActive(active)
+		} else if s.isRunning() {
+			var rerr error
+			restarted, rerr = s.triggerRestartAndWait(45 * time.Second)
+			if rerr != nil {
+				restartWarnings = append(restartWarnings, "内核重启失败："+rerr.Error())
+			}
 		}
+		warnings = append(warnings, restartWarnings...)
 		s.profileMu.Unlock()
 		for _, warning := range warnings {
 			s.appendLog("warning", "[app] "+warning)
@@ -245,9 +258,13 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 			delete(s.profileState, "kernel_settings")
 			s.saveState()
 			s.mu.Unlock()
-			restarted := s.triggerRestart()
+			restarted, rerr := s.triggerRestartAndWait(45 * time.Second)
+			restartErr := ""
+			if rerr != nil {
+				restartErr = rerr.Error()
+			}
 			s.appendLog("info", "[app] kernel settings reset")
-			writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
+			writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted, "restart_error": restartErr})
 			return
 		}
 		// 规范化提交的列表字段（去空白/空项）；类型与取值已在
@@ -305,9 +322,13 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 		s.profileState["kernel_settings"] = merged
 		s.saveState()
 		s.mu.Unlock()
-		restarted := s.triggerRestart()
+		restarted, rerr := s.triggerRestartAndWait(45 * time.Second)
+		restartErr := ""
+		if rerr != nil {
+			restartErr = rerr.Error()
+		}
 		s.appendLog("info", "[app] kernel settings updated (dns/sniffer)")
-		writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
+		writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted, "restart_error": restartErr})
 	default:
 		writeErr(w, 405, "Method Not Allowed")
 	}

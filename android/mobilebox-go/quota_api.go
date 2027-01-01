@@ -641,19 +641,23 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 				s.mu.Unlock()
 				// 模式/参数变更后 overview 缓存失效，下轮轮询读新值
 				s.invalidateOvCache()
-				if modeSet {
+				if modeSet && s.isRunning() {
 					s.appendLog("info", "proxy mode changed to "+mode)
-					// 热转发内核：dance-rs apply_config_patch 支持运行时
-					// 切 mode，不用重启。失败不回滚存档，下次启动注入。
-					if s.isRunning() {
-						go s.ctlPatchMode(mode)
+					// 同步热转发+回读校验；失败真重启兜底，仍失败
+					// 明示报错让前端回滚，不再假成功。
+					if err := s.ctlPatchMode(mode); err != nil {
+						s.appendLog("warn", "[app] 模式热切换失败，重启内核兜底: "+err.Error())
+						if _, rerr := s.triggerRestartAndWait(45 * time.Second); rerr != nil {
+							writeErr(w, 502, "模式切换未生效："+rerr.Error())
+							return
+						}
 					}
 				}
-				if hasCfg {
-					// 运行中重启内核使参数生效；停机只存档，不重启。
-					// mode 不走这里：前端切模式时自行重启，存完直接 204，
-					// 不转发内核（embed 模式会 405，且与存档不一致）。
-					s.triggerRestart()
+				if hasCfg && s.isRunning() {
+					if _, rerr := s.triggerRestartAndWait(45 * time.Second); rerr != nil {
+						writeErr(w, 502, "参数已保存但内核重启未生效："+rerr.Error())
+						return
+					}
 				}
 				w.WriteHeader(http.StatusNoContent)
 				return

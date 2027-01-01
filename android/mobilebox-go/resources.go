@@ -1079,7 +1079,16 @@ func (s *appState) recomposeActive(name string) (bool, []string) {
 	for _, warning := range warnings {
 		s.appendLog("warning", warning)
 	}
-	return s.triggerRestart(), warnings
+	// 真重启等完成再回报：以前异步触发立即报 restarted=true，
+	// 覆写/资源/Host 保存后重启被吞也假成功。
+	if !s.isRunning() {
+		return false, warnings
+	}
+	restarted, err := s.triggerRestartAndWait(45 * time.Second)
+	if err != nil {
+		return restarted, append(warnings, "内核重启失败，新配置可能未生效："+err.Error())
+	}
+	return restarted, warnings
 }
 
 // handleOverride manages the global config override selected from the home

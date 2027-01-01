@@ -74,8 +74,20 @@ public class VpnController implements Callbacks {
     @Override
     public void restartVPN() throws Exception {
         stopVPN();
+        // 确认旧内核真停了再启动：还活着时 startVPN 会因 running
+        // 直接返回，重启变假成功、旧配置继续跑。
+        if (Mobilebox.running()) {
+            log("warning", "重启时旧内核未停，直接停止后重试");
+            Mobilebox.coreStop();
+            if (!waitFor(false, 5000)) {
+                throw new IllegalStateException("旧内核未能停止，重启未生效");
+            }
+        }
         Thread.sleep(150);
         startVPN();
+        if (!Mobilebox.running()) {
+            throw new IllegalStateException("重启后内核未运行");
+        }
     }
 
     private boolean waitFor(boolean running, long timeoutMs) throws InterruptedException {

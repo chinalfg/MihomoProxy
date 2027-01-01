@@ -1133,7 +1133,7 @@ private fun HomePage(
             try {
                 // 后端存档 + 热转发内核 PATCH /configs，dance-rs 支持
                 // 运行时切 mode，不再重启内核（重启是切换卡半天的主因）。
-                Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m))
+                Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m), 60_000)
                 if (seq != NativePageState.homeModeSeq) return@launch
                 Toast.makeText(context, "代理模式已切换为 ${modeLabel(m)}", Toast.LENGTH_SHORT).show()
                 try {
@@ -1167,13 +1167,14 @@ private fun HomePage(
         TakeoverModeStore.setMode(context, choice)
         AppScope.launch {
             try {
-                val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice))
+                val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice), 60_000)
                 val stack = res.optString("stack", choice)
                 tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
                 TakeoverModeStore.setMode(context, tunStack)
                 val label = TakeoverModeStore.label(tunStack)
                 val suffix = if (tunStack == "tun") "" else "（需要 root）"
-                val restartSuffix = if (res.optBoolean("restarted")) "，内核重启中" else ""
+                val rerr = res.optString("restart_error")
+                val restartSuffix = if (rerr.isNotEmpty()) "，但重启未生效：$rerr" else if (res.optBoolean("restarted")) "，内核已重启" else ""
                 Toast.makeText(context, "接管方式已切换为 $label$suffix$restartSuffix", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 if (seq == NativePageState.homeStackSeq) {
@@ -1200,13 +1201,15 @@ private fun HomePage(
             try {
                 val res = Api.request(
                     "PUT", "/api/tun-stack",
-                    JSONObject().put("tun_stack", choice),
+                    JSONObject().put("tun_stack", choice), 60_000,
                 )
                 tunStackType = res.optString("tun_stack", choice).ifBlank { choice }
                 Toast.makeText(
                     context,
-                    if (res.optBoolean("restarted")) {
-                        "TUN 栈已切换为 $choice，内核重启中"
+                    if (res.optString("restart_error").isNotEmpty()) {
+                        "TUN 栈已保存，但重启未生效：" + res.optString("restart_error")
+                    } else if (res.optBoolean("restarted")) {
+                        "TUN 栈已切换为 $choice，内核已重启"
                     } else {
                         "TUN 栈已切换为 $choice"
                     },

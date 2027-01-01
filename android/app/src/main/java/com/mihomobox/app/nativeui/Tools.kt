@@ -408,7 +408,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
         busy = true
         scope.launch {
             try {
-                val res = Api.request("PUT", "/api/host-override", payload)
+                val res = Api.request("PUT", "/api/host-override", payload, 60_000)
                 // 旧版直接用 PUT 返回值刷新状态；返回不含 host 时再 GET 一次兜底
                 if (res.has("host")) {
                     applyConfig(res)
@@ -502,9 +502,9 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                                             .put("enabled", checked)
                                             .put("sync_sni", savedSync),
                                         if (checked) {
-                                            "自定义 Host 已启用，已写入订阅原文，内核重启中"
+                                            "自定义 Host 已启用，已写入订阅原文，内核已重启"
                                         } else {
-                                            "已取消 Host，恢复订阅原文，内核重启中"
+                                            "已取消 Host，恢复订阅原文，内核已重启"
                                         },
                                     )
                                 },
@@ -561,7 +561,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                                                 .put("host", savedHost)
                                                 .put("enabled", false)
                                                 .put("sync_sni", savedSync),
-                                            "已取消 Host，恢复订阅原文，内核重启中",
+                                            "已取消 Host，恢复订阅原文，内核已重启",
                                         )
                                     } else {
                                         submit(
@@ -569,7 +569,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                                                 .put("host", "")
                                                 .put("enabled", false)
                                                 .put("sync_sni", savedSync),
-                                            "已取消 Host，恢复订阅原文，内核重启中",
+                                            "已取消 Host，恢复订阅原文，内核已重启",
                                         )
                                     }
                                 },
@@ -596,7 +596,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                                             .put("host", v)
                                             .put("enabled", true)
                                             .put("sync_sni", sync),
-                                        "自定义 Host 已设为 $v，已写入订阅原文，内核重启中",
+                                        "自定义 Host 已设为 $v，已写入订阅原文，内核已重启",
                                     )
                                 }
                             },

@@ -879,9 +879,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         busy = "cfg-$key"
         scope.launch {
             try {
-                Api.request("PATCH", "/api/mihomo/configs", JSONObject().put(key, value))
+                Api.request("PATCH", "/api/mihomo/configs", JSONObject().put(key, value), 60_000)
                 applyLocal()
-                toast(context, "已保存，内核重启中")
+                toast(context, "已保存并重启内核")
                 refreshOverviewDelayed()
             } catch (e: Exception) {
                 toast(context, friendlyError(e), long = true)
@@ -903,7 +903,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     "allow-lan", "ipv6", "log-level",
                 ).forEach { payload.put(it, JSONObject.NULL) }
                 Api.request("PATCH", "/api/mihomo/configs", payload)
-                toast(context, "已恢复默认，内核重启中")
+                toast(context, "已恢复默认，内核已重启")
                 delay(2500)
                 try {
                     val ov = Api.request("GET", "/api/overview")
@@ -958,7 +958,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     payload.put("sniff_quic", snQuic)
                     payload.put("sniffer_configured", true)
                 }
-                val res = Api.request("PUT", "/api/kernel-settings", payload)
+                val res = Api.request("PUT", "/api/kernel-settings", payload, 60_000)
                 // 本地合并已保存字段到 ksBase（不整页重读，避免冲掉另一页未保存的编辑）。
                 val merged = JSONObject((ksBase ?: JSONObject()).toString())
                 val keys = payload.keys()
@@ -968,7 +968,7 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                 }
                 ksBase = merged
                 if (tab == "dns") dnsConfigured = true else snifferConfigured = true
-                toast(context, if (res.optBoolean("restarted")) "已保存，内核重启中" else "已保存")
+                toast(context, if (res.optString("restart_error").isNotEmpty()) "已保存，但重启未生效：" + res.optString("restart_error") else if (res.optBoolean("restarted")) "已保存并重启内核" else "已保存", long = res.optString("restart_error").isNotEmpty())
                 refreshOverviewDelayed()
             } catch (e: Exception) {
                 toast(context, friendlyError(e), long = true)
@@ -989,11 +989,11 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     "PUT", "/api/kernel-settings",
                     JSONObject().put(
                         if (tab == "dns") "dns_configured" else "sniffer_configured", false,
-                    ),
+                    ), 60_000,
                 )
                 toast(
                     context,
-                    if (res.optBoolean("restarted")) "已恢复跟随配置，内核重启中" else "已恢复跟随配置",
+                    if (res.optString("restart_error").isNotEmpty()) "已恢复，但重启未生效：" + res.optString("restart_error") else if (res.optBoolean("restarted")) "已恢复跟随配置并重启内核" else "已恢复跟随配置",
                 )
                 loadKernelSettings()
                 refreshOverviewDelayed()

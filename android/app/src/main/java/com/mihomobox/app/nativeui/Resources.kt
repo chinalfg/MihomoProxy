@@ -345,7 +345,7 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
         return try {
             val out = Api.request(
                 "PUT", "/api/resources",
-                JSONObject().put("profile", resProfile).put("resources", next),
+                JSONObject().put("profile", resProfile).put("resources", next), 60_000,
             )
             val fresh = out.optJSONObject("resources") ?: next
             resources = fresh
@@ -384,7 +384,7 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
         return try {
             val out = Api.request(
                 "PUT", "/api/global-rules",
-                JSONObject().put("profile", resProfile).put("rules", rules),
+                JSONObject().put("profile", resProfile).put("rules", rules), 60_000,
             )
             val nextDisabled = disabled
                 ?: globalRules?.optJSONArray("disabled")?.let { a ->
@@ -400,7 +400,7 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                 resources = next
                 val saved = Api.request(
                     "PUT", "/api/resources",
-                    JSONObject().put("profile", resProfile).put("resources", next),
+                    JSONObject().put("profile", resProfile).put("resources", next), 60_000,
                 )
                 val fresh = saved.optJSONObject("resources") ?: next
                 resources = fresh

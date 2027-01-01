@@ -340,13 +340,16 @@ func (s *appState) handleCoreCurrent(w http.ResponseWriter, r *http.Request) {
 	s.saveState()
 	s.mu.Unlock()
 	restarted := false
+	restartErr := ""
 	if prev != id && s.isRunning() {
-		restarted = true
-		// 重启 VPN/内核可能耗时数秒，放到后台执行，避免 HTTP 请求阻塞界面。
-		go s.triggerRestart()
+		var rerr error
+		restarted, rerr = s.triggerRestartAndWait(45 * time.Second)
+		if rerr != nil {
+			restartErr = rerr.Error()
+		}
 	}
 	s.appendLog("info", "[app] core -> "+id)
-	writeJSON(w, 200, map[string]any{"current": id, "restarted": restarted, "restarting": restarted})
+	writeJSON(w, 200, map[string]any{"current": id, "restarted": restarted, "restarting": false, "restart_error": restartErr})
 }
 
 func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id string) {
@@ -388,12 +391,16 @@ func (s *appState) handleCoreDelete(w http.ResponseWriter, r *http.Request, id s
 	s.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(s.coresDir, id))
 	restarted := false
+	restartErr := ""
 	if wasCurrent && s.isRunning() {
-		restarted = true
-		go s.triggerRestart()
+		var rerr error
+		restarted, rerr = s.triggerRestartAndWait(45 * time.Second)
+		if rerr != nil {
+			restartErr = rerr.Error()
+		}
 	}
 	s.appendLog("info", "[app] deleted core: "+id)
-	writeJSON(w, 200, map[string]any{"ok": true, "current": s.coreID(), "restarted": restarted, "restarting": restarted})
+	writeJSON(w, 200, map[string]any{"ok": true, "current": s.coreID(), "restarted": restarted, "restarting": false, "restart_error": restartErr})
 }
 
 // ---------------------------------------------------------------- upload unwrap
@@ -1310,6 +1317,7 @@ func (s *appState) waitExternalReady(done chan struct{}, last *lastLineBox, mode
 		}
 	}
 	s.setRunning(true)
+	s.coreGen.Add(1)
 	s.startedAt = time.Now()
 	s.cpuPID = 0
 	s.cpuTicks = 0

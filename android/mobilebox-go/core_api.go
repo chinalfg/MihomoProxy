@@ -188,25 +188,34 @@ func (s *appState) ctlGet(path string) map[string]any {
 	return out
 }
 
-// ctlPatchMode 热切内核运行模式（PATCH /configs {"mode":...}）。
-// dance-rs 与 mihomo 都支持运行时切 mode；失败静默，存档已落盘，
-// 下次启动 patchConfigWith 注入，不为切模式重启内核。
-func (s *appState) ctlPatchMode(mode string) {
+// ctlPatchMode 热切内核运行模式（PATCH /configs {"mode":...}）并回读
+// /configs 校验真生效。以前异步发送、失败静默、不查状态码，界面
+// 乐观高亮+存档回显，用户以为切了其实内核还是旧模式。
+func (s *appState) ctlPatchMode(mode string) error {
 	body, _ := json.Marshal(map[string]string{"mode": mode})
 	req, err := http.NewRequest(http.MethodPatch,
 		fmt.Sprintf("http://%s:%d/configs", ctlHost, ctlPort), bytes.NewReader(body))
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.secret)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ctlHTTPClient.Do(req)
 	if err != nil {
-		return
+		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("内核拒绝切换模式（HTTP %d）", resp.StatusCode)
+	}
 	s.invalidateOvCache()
+	cfg := s.ctlGet("/configs")
+	got, _ := cfg["mode"].(string)
+	if !strings.EqualFold(got, mode) {
+		return fmt.Errorf("内核模式未生效（当前 %q，期望 %q）", got, mode)
+	}
+	return nil
 }
 
 type connSummary struct {
@@ -874,29 +883,43 @@ func (s *appState) egress(refresh bool) map[string]any {
 	return data
 }
 
-// triggerRestartAndWait 重启并等动作完成（切换配置用）：以前异步触发
-// 立即回报成功，重启失败只进日志，用户以为切了其实内核还是旧配置。
-// 内核未运行只切换不启动，返回 restarted=false 无错误。
+// triggerRestartAndWait 重启并等动作完成：以前只看 busy 标志，
+// RestartVPN 若被服务竞态吞掉（旧进程没换）也报成功，保存/切配置
+// 后新配置不生效、必须手动关开。现在校验内核代次/pid 真变了，
+// 没变自动再重启一次，仍没变明示失败。内核未运行只切换不启动。
 func (s *appState) triggerRestartAndWait(timeout time.Duration) (bool, error) {
 	if !s.isRunning() {
 		return false, nil
 	}
-	s.triggerRestart()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if !s.coreActionBusy.Load() && !s.restartPending.Load() {
-			s.pendingMu.Lock()
-			lastErr := s.lastCoreErr
-			s.pendingMu.Unlock()
-			if lastErr != "" {
-				return true, errors.New("内核重启失败: " + lastErr)
+	for attempt := 0; attempt < 2; attempt++ {
+		genBefore := s.coreGen.Load()
+		pidBefore := s.corePID()
+		s.triggerRestart()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if !s.coreActionBusy.Load() && !s.restartPending.Load() {
+				s.pendingMu.Lock()
+				lastErr := s.lastCoreErr
+				s.pendingMu.Unlock()
+				if lastErr != "" {
+					return true, errors.New("内核重启失败: " + lastErr)
+				}
+				if !s.isRunning() {
+					return true, errors.New("内核重启后未运行，请查看日志")
+				}
+				// 真进程校验：pid>0 说明是外部内核子进程，代次与
+				// pid 都没变 = 重启被吞、还在跑旧配置。
+				if pidBefore > 0 && s.coreGen.Load() == genBefore && s.corePID() == pidBefore {
+					break
+				}
+				return true, nil
 			}
-			if !s.isRunning() {
-				return true, errors.New("内核重启后未运行，请查看日志")
-			}
-			return true, nil
+			time.Sleep(100 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
+		if time.Now().After(deadline) {
+			return true, errors.New("内核重启超时，请查看日志")
+		}
+		s.appendLog("warn", "[app] 重启未换进程（旧配置仍在跑），自动重试一次")
 	}
-	return true, errors.New("内核重启超时，请查看日志")
+	return true, errors.New("内核重启未生效（进程未更换，新配置未加载），请手动停止再启动")
 }
