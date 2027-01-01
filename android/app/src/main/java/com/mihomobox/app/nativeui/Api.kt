@@ -70,12 +70,16 @@ object Api {
         timeoutMs: Int,
     ): String {
         if (method != "GET") {
-            val text = withContext(Dispatchers.IO) {
-                rawRequest(method, path, bodyText?.toByteArray(Charsets.UTF_8),
-                    "application/json", timeoutMs)
+            try {
+                return withContext(Dispatchers.IO) {
+                    rawRequest(method, path, bodyText?.toByteArray(Charsets.UTF_8),
+                        "application/json", timeoutMs)
+                }
+            } finally {
+                // 失败/取消也递增：请求可能已被后端执行（如切页取消时
+                // socket 已发出），缓存必须失效；误失效只是多拉一次。
+                mutationGen.incrementAndGet()
             }
-            mutationGen.incrementAndGet()
-            return text
         }
         val key = method + "|" + path + "|" + timeoutMs + "|" + (bodyText ?: "")
         val mine = CompletableDeferred<String>()
@@ -121,10 +125,13 @@ object Api {
 
     /** 上传二进制（导入内核文件用）。 */
     suspend fun upload(path: String, bytes: ByteArray, timeoutMs: Int = 60_000): JSONObject =
-        withContext(Dispatchers.IO) {
-            val text = rawRequest("POST", path, bytes, "application/octet-stream", timeoutMs)
+        try {
+            withContext(Dispatchers.IO) {
+                val text = rawRequest("POST", path, bytes, "application/octet-stream", timeoutMs)
+                if (text.isBlank()) JSONObject() else JSONObject(text)
+            }
+        } finally {
             mutationGen.incrementAndGet()
-            if (text.isBlank()) JSONObject() else JSONObject(text)
         }
 
     /**
@@ -173,7 +180,6 @@ object Api {
                 }
                 throw ApiException(detail.ifBlank { "请求失败（$code）" }, errs)
             }
-            mutationGen.incrementAndGet()
             if (text.isBlank()) JSONObject() else JSONObject(text)
         } catch (e: CancellationException) {
             throw e
@@ -184,6 +190,7 @@ object Api {
         } catch (e: Exception) {
             throw ApiException("导入失败：${e.message ?: "未知错误"}")
         } finally {
+            mutationGen.incrementAndGet()
             conn?.disconnect()
         }
     }

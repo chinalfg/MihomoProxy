@@ -26,14 +26,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,7 +51,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -349,6 +345,16 @@ object NativePageState {
     var homeLatency: JSONObject? = null
     var homeProbeTickSeen: Int = -1
     var homeProbeRunningSeen: Boolean? = null
+    // 首页长操作忙碌态放进程级：切 tab 再回来按钮仍禁用，
+    // 不会因 remember 重置而重复启停/重复测速（任务在 AppScope 跑）。
+    val homePowerBusy = mutableStateOf(false)
+    val homeEgressBusy = mutableStateOf(false)
+    val homeLatencyBusy = mutableStateOf(false)
+    val homeStackBusy = mutableStateOf(false)
+    val homeTunStackTypeBusy = mutableStateOf(false)
+    // 模式/接管切换序号：只认最后一次点击的结果，旧请求晚回不打回。
+    var homeModeSeq: Int = 0
+    var homeStackSeq: Int = 0
 }
 
 /** 全局共享状态：overview 轮询结果 + 当前节点名。 */
@@ -507,6 +513,11 @@ fun AppShell(openPage: String? = null) {
         }
         OpenPageBus.request = null
     }
+    LaunchedEffect(subPage) {
+        if (subPage != null && subPage !in setOf("traffic", "cores", "resources")) {
+            subPage = null
+        }
+    }
     // 使用声明只弹一次：同意后持久保存，之后冷启动/覆盖安装都不再弹；
     // 清除 App 数据或卸载重装后会重新弹。不同意不保存，下次打开仍会弹。
     val complianceContext = LocalContext.current
@@ -542,6 +553,13 @@ fun AppShell(openPage: String? = null) {
             try {
                 val ov = Api.request("GET", "/api/overview")
                 state.overview = ov
+                // overview 确认乐观模式后清掉，避免乐观值永久压住
+                // 之后的外界模式变化。
+                if (state.modeOverride != null &&
+                    ov.optJSONObject("configs")?.optString("mode") == state.modeOverride
+                ) {
+                    state.modeOverride = null
+                }
             } catch (e: Exception) {
                 // 忽略轮询中的临时错误
             }
@@ -569,15 +587,20 @@ fun AppShell(openPage: String? = null) {
             val (list, delayMap) = withContext(Dispatchers.Default) {
                 parseProxyGroups(data, data.optString("mode", state.mode))
             }
-            // 缩水结果（provider 未补全）不覆盖更全的旧缓存
+            // 缩水只在 stale/incomplete（provider 未补全）时才挡：
+            // 完整新结果成员变少是真变化（换小订阅/切回规则模式
+            // GLOBAL 消失），必须接受，否则缓存永远停在旧大列表。
             val curMembers = NativePageState.proxyGroupsCache?.sumOf { it.all.size } ?: 0
-            if (list.isNotEmpty() && list.sumOf { it.all.size } >= curMembers) {
+            val shrinkSuspect = (data.optBoolean("stale") || data.optBoolean("incomplete")) &&
+                list.sumOf { it.all.size } < curMembers
+            if (list.isNotEmpty() && !shrinkSuspect) {
                 NativePageState.proxyGroupsCache = list
                 NativePageState.proxyGroupsAt = System.currentTimeMillis()
                 NativePageState.proxyGroupsGen = Api.generation()
-                // 延迟随组一波预热；本地测速值优先，旧 history 不覆盖
-                // （与代理页 load 合并口径一致：delayMap + 本地）
-                NativePageState.proxyDelays = delayMap + NativePageState.proxyDelays
+                // 延迟随组刷新 history；正在测速的 -1 不被旧值覆盖，
+                // 其余以新 history 为准（旧本地值不永久压住新结果）。
+                NativePageState.proxyDelays = NativePageState.proxyDelays +
+                    delayMap.filterKeys { NativePageState.proxyDelays[it] != -1 }
             }
             state.nodeName = pickNodeName(list) ?: state.overview?.optString("active", "未选择")
                 ?: "未选择"
@@ -696,10 +719,12 @@ fun AppShell(openPage: String? = null) {
             if (sub != null) {
                 val back = { subPage = null }
                 when {
-                    sub == "traffic" -> TrafficPage(state, back)
-                    sub == "cores" -> CoreManagerPage(state, back)
+                    sub == "traffic" -> TrafficPage(back)
+                    sub == "cores" -> CoreManagerPage(back)
                     sub == "resources" -> ResourcesPage(resProfile, resExtend, back)
-                    else -> { subPage = null }
+                    // 未知深链页不写状态（组合期写状态会触发重组循环），
+                    // 由下方 LaunchedEffect 清掉回主 tab。
+                    else -> Unit
                 }
             } else when (tab) {
                 Tab.HOME -> HomePage(
@@ -714,7 +739,8 @@ fun AppShell(openPage: String? = null) {
                             "内核管理" -> subPage = "cores"
                             "自定义 Host" -> sheetPage = "host"
                             "活跃连接" -> sheetPage = "conns"
-                            else -> sheetPage = "logs"
+                            "日志" -> sheetPage = "logs"
+                            else -> Unit // 未知入口不误开日志抽屉
                         }
                     },
                 )
@@ -769,19 +795,6 @@ fun fmtBytes(n: Double): String {
     while (v >= 1024 && i < units.size - 1) { v /= 1024; i++ }
     return if (i == 0) String.format(java.util.Locale.US, "%.0f %s", v, units[i])
     else String.format(java.util.Locale.US, "%.2f %s", v, units[i])
-}
-
-/** 国家代码转国旗 emoji（区域指示符），拿不到回退地球。 */
-fun flagEmoji(code: String): String {
-    val c = code.trim().uppercase()
-    if (c.length != 2 || !c.all { it in 'A'..'Z' }) return "🌐"
-    return c.map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")
-}
-
-/** 运行时长 HH:MM:SS（超 24h 小时继续累加）。 */
-fun fmtUptime(sec: Long): String {
-    val v = sec.coerceAtLeast(0)
-    return String.format("%02d:%02d:%02d", v / 3600, (v % 3600) / 60, v % 60)
 }
 
 @Composable
@@ -908,16 +921,16 @@ private fun HomePage(
     onOpenTool: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember { NativePageState.homePowerBusy }
     var tunStack by remember { mutableStateOf<String?>(null) } // 接管方式 tun/ebpf/tproxy，null=未拉到先不亮
     var tunStackType by remember { mutableStateOf<String?>(null) } // TUN 栈 mips/system/mixed，null=未拉到先不亮
-    var tunStackTypeBusy by remember { mutableStateOf(false) }
+    var tunStackTypeBusy by remember { NativePageState.homeTunStackTypeBusy }
     var egress by remember { mutableStateOf(NativePageState.homeEgress) }
-    var egressBusy by remember { mutableStateOf(false) }
+    var egressBusy by remember { NativePageState.homeEgressBusy }
     var egressFailed by remember { mutableStateOf(false) }
     // 延迟卡：Baidu/Cloudflare/Google 三站实测（后端 /api/latency），手动刷新
     var latency by remember { mutableStateOf(NativePageState.homeLatency) }
-    var latencyBusy by remember { mutableStateOf(false) }
+    var latencyBusy by remember { NativePageState.homeLatencyBusy }
     // 实时流量：运行中每秒拉累计量，差值算速率，历史留 40 个点画折线
     var downTotal by remember { mutableStateOf(0.0) }
     var upTotal by remember { mutableStateOf(0.0) }
@@ -967,16 +980,21 @@ private fun HomePage(
         }
     }
     LaunchedEffect(Unit) {
+        val seqAtStart = NativePageState.homeStackSeq
         try {
-            // 初始高亮跟后端实际接管方式走，并同步本地镜像给 VpnService
+            // 初始高亮跟后端实际接管方式走，并同步本地镜像给 VpnService；
+            // 加载期间用户已手动切换则不覆盖新选择。
             val tunData = Api.request("GET", "/api/tun-stack")
+            if (seqAtStart != NativePageState.homeStackSeq) return@LaunchedEffect
             val stack = tunData.optString("stack", "tun")
             tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
             val ts = tunData.optString("tun_stack", "mips")
             tunStackType = when (ts) { "system", "gvisor" -> "system"; "mixed" -> "mixed"; else -> "mips" } // 旧 gvisor 已由 system 替换
             TakeoverModeStore.setMode(context, tunStack)
         } catch (e: Exception) {
-            tunStack = TakeoverModeStore.getMode(context) // 拉不到按本地镜像
+            if (seqAtStart == NativePageState.homeStackSeq && tunStack == null) {
+                tunStack = TakeoverModeStore.getMode(context) // 拉不到按本地镜像
+            }
         }
     }
     // 出口/延迟改手动刷新（省 CPU）：进主页、停留、失败都不自动查，
@@ -1003,10 +1021,16 @@ private fun HomePage(
         if (egressBusy) return
         egressBusy = true
         egressFailed = false
+        val tickAtStart = state.egressTick
+        val runningAtStart = state.running
         AppScope.launch {
             try {
                 // 后端 egress 有 5 分钟缓存，手动刷新必须 refresh=1 才不拿旧数据
                 val data = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 20_000)
+                // 查询期间切了节点/模式/启停：旧出口作废，不回填
+                if (tickAtStart != state.egressTick || runningAtStart != state.running) {
+                    return@launch
+                }
                 egress = data
                 NativePageState.homeEgress = data
                 // 两路都空算失败（停止时国外为空是正常的，国内有值即成功）
@@ -1015,9 +1039,11 @@ private fun HomePage(
             } catch (e: CancellationException) {
                 // 取消静默
             } catch (e: Exception) {
-                egress = null
-                NativePageState.homeEgress = null
-                egressFailed = true
+                if (tickAtStart == state.egressTick && runningAtStart == state.running) {
+                    egress = null
+                    NativePageState.homeEgress = null
+                    egressFailed = true
+                }
             } finally {
                 egressBusy = false
             }
@@ -1027,19 +1053,26 @@ private fun HomePage(
     fun refreshLatency() {
         if (latencyBusy) return
         latencyBusy = true
+        val tickAtStart = state.egressTick
+        val runningAtStart = state.running
         AppScope.launch {
             try {
                 // 后端运行中走混合端口按规则分流，没跑直连测；
                 // 单站超时回 null 显示「超时」
                 val data = Api.request("GET", "/api/latency", timeoutMs = 9_000)
+                if (tickAtStart != state.egressTick || runningAtStart != state.running) {
+                    return@launch
+                }
                 latency = data
                 NativePageState.homeLatency = data
             } catch (e: CancellationException) {
                 // 取消静默
             } catch (e: Exception) {
-                // 整请求失败：三格显示「超时」，不留旧值装作刚测的
-                latency = JSONObject()
-                NativePageState.homeLatency = latency
+                if (tickAtStart == state.egressTick && runningAtStart == state.running) {
+                    // 整请求失败：三格显示「超时」，不留旧值装作刚测的
+                    latency = JSONObject()
+                    NativePageState.homeLatency = latency
+                }
             } finally {
                 latencyBusy = false
             }
@@ -1093,6 +1126,7 @@ private fun HomePage(
     fun switchMode(m: String) {
         if (m == state.mode) return
         val prev = state.mode
+        val seq = ++NativePageState.homeModeSeq
         state.modeOverride = m // 立即高亮，不等网络
         state.egressTick++
         AppScope.launch {
@@ -1100,6 +1134,7 @@ private fun HomePage(
                 // 后端存档 + 热转发内核 PATCH /configs，dance-rs 支持
                 // 运行时切 mode，不再重启内核（重启是切换卡半天的主因）。
                 Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m))
+                if (seq != NativePageState.homeModeSeq) return@launch
                 Toast.makeText(context, "代理模式已切换为 ${modeLabel(m)}", Toast.LENGTH_SHORT).show()
                 try {
                     val ov = Api.request("GET", "/api/overview")
@@ -1112,16 +1147,22 @@ private fun HomePage(
                     // 轮询会补上，乐观值先留着
                 }
             } catch (e: Exception) {
-                state.modeOverride = prev
-                showErrorToast(context, e)
+                // 只有最后一次点击失败才回滚，旧请求失败不打回新选择
+                if (seq == NativePageState.homeModeSeq) {
+                    state.modeOverride = prev
+                    showErrorToast(context, e)
+                }
             }
         }
     }
 
     fun switchStack(choice: String) {
-        // 接管方式三选一：TUN 建 VPN，eBPF/TProxy 不建（需 root）
-        if (choice == tunStack) return
+        // 接管方式三选一：TUN 建 VPN，eBPF/TProxy 不建（需 root）。
+        // 切换中（含切 tab 返回）不接受新点击，防并发 PUT 乱序落盘。
+        if (choice == tunStack || NativePageState.homeStackBusy.value) return
         val prev = tunStack
+        val seq = ++NativePageState.homeStackSeq
+        NativePageState.homeStackBusy.value = true
         tunStack = choice // 先高亮，失败回滚
         TakeoverModeStore.setMode(context, choice)
         AppScope.launch {
@@ -1135,9 +1176,13 @@ private fun HomePage(
                 val restartSuffix = if (res.optBoolean("restarted")) "，内核重启中" else ""
                 Toast.makeText(context, "接管方式已切换为 $label$suffix$restartSuffix", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                tunStack = prev
-                if (prev != null) TakeoverModeStore.setMode(context, prev)
-                showErrorToast(context, e, long = false)
+                if (seq == NativePageState.homeStackSeq) {
+                    tunStack = prev
+                    if (prev != null) TakeoverModeStore.setMode(context, prev)
+                    showErrorToast(context, e, long = false)
+                }
+            } finally {
+                NativePageState.homeStackBusy.value = false
             }
         }
     }

@@ -1103,6 +1103,7 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		syncSNI:      s.hostSyncSNI(),
 		kernel:       s.kernelSettings(),
 		tunStack:     s.tunStackType(),
+		probeURL:     s.customDelayProbeURL(),
 		bypassUID:    os.Getuid(),
 		ebpfCgroup: func() string {
 			if root != nil {

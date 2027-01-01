@@ -95,7 +95,7 @@ import kotlin.math.roundToLong
  * 通知栏只一条「流量通知」，无悬浮窗。后端契约 GET/PUT /api/unicom/overlay。
  */
 @Composable
-fun TrafficPage(state: AppState, onBack: () -> Unit) {
+fun TrafficPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -279,10 +279,12 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
                 carrierFromBackend = true
                 val remote = r.optString("carrier", "")
                 if (remote == "unicom" || remote == "telecom") {
+                    val localBefore = carrier
                     carrier = remote
                     prefs.edit().putString("mihomo-carrier", remote).apply()
-                    // overlay 与 ui-prefs 不一致时以 overlay 为准回写 ui-prefs
-                    try {
+                    // 本地与后端不一致才回写 ui-prefs；一致时进页不写，
+                    // 避免每次进流量页都递增写代次、失效各页缓存。
+                    if (localBefore != remote) try {
                         Api.request(
                             "PUT", "/api/ui-prefs",
                             JSONObject().put("carrier", remote),
@@ -430,7 +432,8 @@ fun TrafficPage(state: AppState, onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            // 底部留齿轮按钮高度，最后一张卡不被齿轮遮住
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 顶部：返回 + 标题
@@ -1543,15 +1546,6 @@ private fun jsonText(d: JSONObject?, name: String, zeroAsBlank: Boolean = true):
     return v.toString().trim()
 }
 
-/** 流量通知数值字段转输入框文本：整数不带小数点（与旧版 JS 数字展示一致）。 */
-private fun numText(d: JSONObject, name: String, fallback: String): String {
-    if (!d.has(name) || d.isNull(name)) return fallback
-    val v = d.optDouble(name, Double.NaN)
-    if (v.isNaN()) return fallback
-    return if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
-}
-
-
 /**
  * 联通官方身份验证页（https://img.client.10010.com/loginRisk/index.html）。
  * 官方流程：把登录接口返回的完整上下文 postMessage 给验证页，用户在
@@ -1633,6 +1627,15 @@ private fun UnicomVerifyDialog(
                         webView.settings.domStorageEnabled = true
                         webView.addJavascriptInterface(bridge, "UcVerifyBridge")
                         webView.webViewClient = object : WebViewClient() {
+                            // 只许官方验证域名内导航，桥不暴露给其它页面
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                            ): Boolean {
+                                val host = request?.url?.host
+                                return host != "img.client.10010.com"
+                            }
+
                             override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                                 // 官方页向 parent postMessage；顶层 WebView 里
                                 // parent 就是自身，监听 message 转给原生。
@@ -1648,6 +1651,11 @@ private fun UnicomVerifyDialog(
                         }
                         webView.loadUrl(url)
                         webView
+                    },
+                    onRelease = { view ->
+                        view.stopLoading()
+                        view.removeJavascriptInterface("UcVerifyBridge")
+                        view.destroy()
                     },
                 )
             }

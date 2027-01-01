@@ -2,9 +2,12 @@ package mobilebox
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -117,8 +120,8 @@ func (s *appState) handleHostOverride(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		host := strings.TrimSpace(body.Host)
-		if strings.ContainsAny(host, " /\\") {
-			writeErr(w, 400, "Host 格式不正确")
+		if strings.ContainsAny(host, " /\\\"'<>#?@\t\r\n") {
+			writeErr(w, 400, "Host 格式不正确（只填域名或 IP，不要带协议/路径/空格）")
 			return
 		}
 		enabled := body.Enabled && host != ""
@@ -233,6 +236,10 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 400, "请求格式错误")
 			return
 		}
+		if err := validateKernelSettingsBody(body); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		if reset, _ := body["reset"].(bool); reset {
 			s.mu.Lock()
 			delete(s.profileState, "kernel_settings")
@@ -243,16 +250,11 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted})
 			return
 		}
-		// 规范化提交的列表字段，避免前端传空值破坏配置。dns_mode 只在
-		// 提交了才规范化，没提交的 tab 不动。
+		// 规范化提交的列表字段（去空白/空项）；类型与取值已在
+		// validateKernelSettingsBody 校验，不再静默改写用户提交。
 		for _, key := range []string{"nameserver", "fallback", "fake_ip_filter"} {
 			if v, ok := body[key]; ok {
 				body[key] = cleanStringList(v)
-			}
-		}
-		if _, ok := body["dns_mode"]; ok {
-			if mode, _ := body["dns_mode"].(string); mode != "fake-ip" && mode != "redir-host" {
-				body["dns_mode"] = "fake-ip"
 			}
 		}
 		hasDNS := hasAnyField(body, kernelDNSFields)
@@ -309,6 +311,97 @@ func (s *appState) handleKernelSettings(w http.ResponseWriter, r *http.Request) 
 	default:
 		writeErr(w, 405, "Method Not Allowed")
 	}
+}
+
+// validateKernelSettingsBody rejects unknown fields, empty submissions
+// and wrong-typed values before anything is saved or the core is
+// restarted: previously {} or a typo'd field saved junk into
+// kernel_settings and restarted the core for nothing, and a string
+// "yes" for a bool switch was stored then silently ignored at patch
+// time (dead switch). dns_mode / fake-ip ranges are value-checked so
+// a bad CIDR fails at save instead of at core start.
+func validateKernelSettingsBody(body map[string]any) error {
+	boolFields := map[string]bool{
+		"dns_enable": true, "respect_rules": true,
+		"sniffer_enable": true, "sniffer_override": true,
+		"sniff_http": true, "sniff_tls": true, "sniff_quic": true,
+		"opt_skip_cert_verify": true, "opt_block_quic": true,
+		"opt_http2": true, "opt_decrypt_untrusted": true,
+		"reset": true, "configured": true, "dns_configured": true,
+		"sniffer_configured": true, "options_configured": true,
+	}
+	listFields := map[string]bool{
+		"nameserver": true, "fallback": true, "fake_ip_filter": true,
+	}
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	recognized := 0
+	for _, k := range keys {
+		v := body[k]
+		switch {
+		case boolFields[k]:
+			if _, ok := v.(bool); !ok {
+				return fmt.Errorf("「%s」必须是布尔值", k)
+			}
+			recognized++
+		case listFields[k]:
+			arr, ok := v.([]any)
+			if !ok {
+				return fmt.Errorf("「%s」必须是字符串列表", k)
+			}
+			for _, item := range arr {
+				if _, ok := item.(string); !ok {
+					return fmt.Errorf("「%s」必须是字符串列表", k)
+				}
+			}
+			recognized++
+		case k == "dns_mode":
+			mode, ok := v.(string)
+			if !ok || (mode != "fake-ip" && mode != "redir-host") {
+				return fmt.Errorf("「dns_mode」只支持 fake-ip / redir-host")
+			}
+			recognized++
+		case k == "fake_ip_range" || k == "fake_ip_range6":
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("「%s」必须是 CIDR 字符串", k)
+			}
+			if strings.TrimSpace(s) != "" {
+				if _, _, err := net.ParseCIDR(strings.TrimSpace(s)); err != nil {
+					return fmt.Errorf("「%s」不是合法 CIDR：%s", k, s)
+				}
+			}
+			recognized++
+		case k == "nameserver_policy":
+			policy, ok := v.(map[string]any)
+			if !ok {
+				return fmt.Errorf("「nameserver_policy」必须是键值对象")
+			}
+			for pk, pv := range policy {
+				switch t := pv.(type) {
+				case string:
+				case []any:
+					for _, item := range t {
+						if _, ok := item.(string); !ok {
+							return fmt.Errorf("「nameserver_policy.%s」必须是字符串或字符串列表", pk)
+						}
+					}
+				default:
+					return fmt.Errorf("「nameserver_policy.%s」必须是字符串或字符串列表", pk)
+				}
+			}
+			recognized++
+		default:
+			return fmt.Errorf("未知字段「%s」", k)
+		}
+	}
+	if recognized == 0 {
+		return fmt.Errorf("没有要保存的设置")
+	}
+	return nil
 }
 
 func hasAnyField(body map[string]any, fields []string) bool {

@@ -125,6 +125,12 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if body.URL != "" && strings.TrimSpace(body.Content) != "" {
+		// 链接与内容都填时以前静默丢内容只用链接，用户以为粘贴
+		// 的 YAML 导入了。明示二选一。
+		writeErr(w, 400, "订阅链接和 YAML 内容只能填一个")
+		return
+	}
 	content := body.Content
 	var info *userInfo
 	if body.URL != "" {
@@ -165,9 +171,21 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, u
 		return "", nil, err
 	}
 	if _, err := os.Stat(path); err == nil {
-		name, path, err = s.profilePath(name + "-" + time.Now().Format("150405"))
-		if err != nil {
-			return "", nil, err
+		// 同名加时间后缀；后缀也撞（同秒连导）继续加序号，
+		// 绝不覆盖已有配置原文/meta。
+		base := name + "-" + time.Now().Format("150405")
+		for i := 1; ; i++ {
+			candidate := base
+			if i > 1 {
+				candidate = fmt.Sprintf("%s-%d", base, i)
+			}
+			name, path, err = s.profilePath(candidate)
+			if err != nil {
+				return "", nil, err
+			}
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				break
+			}
 		}
 	}
 	// 全新配置不继承同名残留的本地修改层/撤销备份。
@@ -562,6 +580,68 @@ func (s *appState) activateProfile(rawName string) (bool, []string, error) {
 	return restarted, warnings, nil
 }
 
+// isProviderSkeleton 判断骨架配置：组靠 include-all(-providers) 或
+// use 主条目收 provider 节点，且原文没有真节点（只有 dns/direct/
+// reject 占位）。这类配置更新不能拿节点订阅覆盖原文；旧式整份订阅
+// 配置（原文带真节点）走原三方合并。
+func (s *appState) isProviderSkeleton(path, providerName string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	_, root, err := parseProfileDoc(raw)
+	if err != nil {
+		return false
+	}
+	sections := extractAllSections(root)
+	if proxies, ok := sections.vals["proxies"].([]any); ok {
+		for _, p := range proxies {
+			pm, ok := toOrdered(p)
+			if !ok {
+				continue
+			}
+			switch strings.ToLower(strValue(pm.vals["type"])) {
+			case "dns", "direct", "reject", "reject-drop", "pass", "":
+			default:
+				return false // 原文带真节点：整份订阅配置
+			}
+		}
+	}
+	groups, _ := sections.vals["proxy-groups"].([]any)
+	for _, g := range groups {
+		gm, ok := toOrdered(g)
+		if !ok {
+			continue
+		}
+		// 与 structure 空组校验同口径：include-all-proxies 组同样
+		// 靠骨架收节点，节点订阅覆盖原文一样会把组打空。
+		if boolValue(gm.vals["include-all"]) || boolValue(gm.vals["include-all-providers"]) ||
+			boolValue(gm.vals["include-all-proxies"]) {
+			return true
+		}
+		if use, ok := gm.vals["use"].([]any); ok {
+			for _, u := range use {
+				if strValue(u) == providerName {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// incomingLacksProviders 拉回内容没有 proxy-providers 段：它是节点
+// 订阅不是整份配置，覆盖原文必丢条目，一律走保留原文路径。
+func incomingLacksProviders(content string) bool {
+	_, root, err := parseProfileDoc([]byte(content))
+	if err != nil {
+		return false
+	}
+	sections := extractAllSections(root)
+	providers, ok := toOrdered(sections.vals["proxy-providers"])
+	return !ok || len(providers.keys) == 0
+}
+
 func (s *appState) refreshProfile(rawName string) error {
 	_, _, err := s.refreshProfileInternal(rawName)
 	return err
@@ -600,6 +680,37 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	content = normalizeSubscription(content)
 	if err := validateYAML(content); err != nil {
 		return false, nil, err
+	}
+	if derived.FromProvider && s.isProviderSkeleton(path, derived.ProviderName) && incomingLacksProviders(content) {
+		// 骨架模式（include-all 组收节点、条目不在任何组 use 里）：
+		// 条目 url 拉到的是节点订阅，不是整份配置。
+		// 绝不能拿它覆盖骨架原文——旧链路覆盖后靠修改层三方合并，
+		// incoming 无 proxy-providers 时条目被合并丢掉，include-all
+		// 组变 0 节点（2027-01-01 真机回归）。这里只验直连可达+抓
+		// 配额，原文原样保留，重启内核让内核按条目 proxy:DIRECT
+		// 重新拉 provider，节点进 include-all/use 组。
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return false, nil, rerr
+		}
+		var warnings []string
+		s.mu.Lock()
+		if s.meta[name] == nil {
+			s.meta[name] = map[string]any{}
+		}
+		s.meta[name]["source_url"] = url
+		s.meta[name]["updated_at"] = time.Now().Format(timeFmt)
+		if info != nil {
+			s.meta[name]["subscription"] = userInfoMap(info)
+		} else {
+			warnings = append(warnings, "配额未获取：订阅响应没有 subscription-userinfo 流量信息，卡片无法显示已用/到期")
+		}
+		s.saveMeta()
+		s.mu.Unlock()
+		s.invalidateProxyGroupsCache()
+		restarted, composeWarnings := s.recomposeIfActive(name, raw)
+		warnings = append(warnings, composeWarnings...)
+		return restarted, warnings, nil
 	}
 	// 更新拿到的是新原文：自定义 Host 启用中就重新写进去，
 	// 备份按新原文刷新，取消时恢复新原文的原值。本地修改层在

@@ -49,10 +49,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -164,8 +160,6 @@ fun parseProxyFilters(res: JSONObject): List<Pair<String, String>> {
         f.optString("label") to f.optString("regex")
     }
 }
-
-private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Smart", "Relay")
 
 /** 延迟标签：>0 显示毫秒，-1 测速中，0 超时，未测不显示。 */
 @Composable
@@ -372,6 +366,8 @@ fun ProxiesPage(state: AppState) {
     var menuPage by remember { mutableStateOf<String?>(null) }
     // 测速完成后按延迟排序重排一次的触发计数
     var sortTick by remember { mutableStateOf(0) }
+    var loadSeq by remember { mutableStateOf(0) }
+    var switchingNode by remember { mutableStateOf<String?>(null) }
     val groupVisibleCount = remember { mutableStateMapOf<String, Int>() }
     androidx.compose.runtime.SideEffect {
         NativePageState.proxyExpanded = expanded
@@ -383,7 +379,10 @@ fun ProxiesPage(state: AppState) {
     // 4 次，进页一次显示全，不用手动刷新好几次。页面离开即取消
     // （协程随组合销毁），后台不续拉、省电。续拉期间保住已显示的更全
     // 数据，缩水结果不覆盖。
-    suspend fun load(attempt: Int = 0, force: Boolean = false) {
+    suspend fun load(attempt: Int = 0, force: Boolean = false, seq: Int = ++loadSeq) {
+        // 新一轮 load（手动刷新/切节点）作废旧轮的续拉链，
+        // 防多条退避链并发重复拉、旧结果晚回覆盖新结果。
+        if (seq != loadSeq) return
         // 预热刚填的缓存还新鲜（5 秒内无写操作）：进页直接显示，
         // 不再与预热同数据各拉一遍；手动刷新 force 真拉。
         if (attempt == 0 && !force && NativePageState.proxyGroupsFresh()) {
@@ -414,13 +413,18 @@ fun ProxiesPage(state: AppState) {
                 list.any { it.all.isEmpty() }
             val curMembers = groups?.sumOf { it.all.size } ?: 0
             val newMembers = list.sumOf { it.all.size }
-            val shrink = list.isNotEmpty() && curMembers > 0 && newMembers < curMembers
+            // 缩水只在 stale/incomplete 时疑似未补全；完整结果
+            // 成员变少是真变化（换小订阅/模式变化），必须接受。
+            val shrink = list.isNotEmpty() && curMembers > 0 && newMembers < curMembers &&
+                (data.optBoolean("stale") || incomplete)
             if (list.isNotEmpty() && !shrink) {
                 groups = list
                 NativePageState.proxyGroupsCache = list
                 NativePageState.proxyGroupsAt = System.currentTimeMillis()
                 NativePageState.proxyGroupsGen = Api.generation()
-                delayMap.forEach { (k, v) -> if (k !in delays) delays[k] = v }
+                // 新 history 覆盖旧本地值（正在测速的 -1 除外），
+                // 否则一次超时 0 会永久压住后续真实延迟。
+                delayMap.forEach { (k, v) -> if (delays[k] != -1) delays[k] = v }
                 NativePageState.proxyDelays = delays.toMap()
                 error = null
             } else if (list.isEmpty()) {
@@ -439,6 +443,8 @@ fun ProxiesPage(state: AppState) {
             // stale/incomplete/缩水/空且内核在运行：续拉等 provider 补全。
             needFollowUp = attempt < 4 && (state.running || runningResp) &&
                 (data.optBoolean("stale") || incomplete || shrink || list.isEmpty())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (groups == null && (attempt >= 4 || !state.running)) {
                 error = friendlyError(e)
@@ -448,13 +454,15 @@ fun ProxiesPage(state: AppState) {
         }
         filtersJob.await()?.let {
             filters = it
+            // 筛选列表变短后旧下标越界：回「全部」，不强制全组展开
+            if (filterIdx >= it.size) filterIdx = -1
             NativePageState.proxyFiltersCache = it
             NativePageState.proxyFiltersAt = System.currentTimeMillis()
             NativePageState.proxyFiltersGen = Api.generation()
         }
-        if (needFollowUp) {
+        if (needFollowUp && seq == loadSeq) {
             delay(listOf(800L, 1_500L, 2_500L, 4_000L)[attempt])
-            load(attempt + 1)
+            load(attempt + 1, seq = seq)
         }
     }
 
@@ -472,6 +480,12 @@ fun ProxiesPage(state: AppState) {
                 timeoutMs = timeoutMs + 3_000,
             )
             out.optInt("delay", 0)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 离开页面取消测速：清掉「测速中」标记并原样抛出，
+            // 不能吞成超时 0 继续把整组剩余节点全标超时。
+            delays.remove(node)
+            NativePageState.proxyDelays = delays.toMap()
+            throw e
         } catch (e: Exception) {
             0
         }
@@ -788,7 +802,11 @@ fun ProxiesPage(state: AppState) {
                                                 size = viewSize,
                                                 iconStyle = viewIcon,
                                                 onClick = {
-                                                    scope.launch {
+                                                    if (node == g.now || switchingNode != null) {
+                                                        return@NodeCell
+                                                    }
+                                                    switchingNode = node
+                                                    AppScope.launch {
                                                         try {
                                                             Api.request(
                                                                 "PUT",
@@ -804,6 +822,8 @@ fun ProxiesPage(state: AppState) {
                                                             load()
                                                         } catch (e: Exception) {
                                                             showErrorToast(context, e)
+                                                        } finally {
+                                                            switchingNode = null
                                                         }
                                                     }
                                                 },
@@ -960,45 +980,6 @@ internal fun WebSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boo
     }
 }
 
-/**
- * 旧版界面 .segmented.pill-seg：浅轨容器，选中=软底（primarySoft）+深字
- * （TealDark），不再是实色填充白字。
- */
-@Composable
-private fun WebSegmented(
-    options: List<Pair<String, String>>,
-    selected: String,
-    enabled: Boolean = true,
-    onSelect: (String) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(999.dp))
-            .background(BorderColor.copy(alpha = 0.4f))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        options.forEach { (value, label) ->
-            val on = value == selected
-            Box(
-                Modifier.weight(1f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) SoftColor else Color.Transparent)
-                    .clickable(enabled = enabled && !on) { onSelect(value) }
-                    .padding(vertical = 9.dp, horizontal = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label, fontSize = 13.5.sp, maxLines = 1,
-                    fontWeight = FontWeight.Bold,
-                    color = if (on) TealDark else TextSub,
-                )
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- 订阅页
 
 internal data class Profile(
@@ -1119,6 +1100,7 @@ fun ProfilesPage(
     // 已有列表时刷新失败只弹提示、保留旧列表。
     var loadError by remember { mutableStateOf<String?>(null) }
     var loadBusy by remember { mutableStateOf(false) }
+    var loadPending by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
@@ -1177,11 +1159,21 @@ fun ProfilesPage(
             overrideLite = ProfilesCache.overrideLite
             return
         }
+        if (loadBusy) {
+            // 已有 load 在途：记待重跑（写操作后调 load 不能丢），
+            // 本轮结束再拉一轮，不并发互相覆盖。
+            loadPending = true
+            return
+        }
         loadBusy = true
+        var profilesOk = false
         // 四请求并行：以前串行等 profiles→quota→host→override，
         // 任一慢整页跟着慢；列表先到先显，其余后台补。
         coroutineScope {
-            val quotaJob = async { if (profiles?.any { it.active && (it.quotaTotal > 0 || it.quotaExpire > 0) } != true) loadQuota() }
+            val quotaSkipped = profiles?.any {
+                it.active && (it.quotaTotal > 0 || it.quotaExpire > 0)
+            } == true
+            val quotaJob = async { if (!quotaSkipped) loadQuota() }
             val hostJob = async {
                 try {
                     hostOverride = Api.request("GET", "/api/host-override")
@@ -1223,18 +1215,35 @@ fun ProfilesPage(
                 profiles = list
                 ProfilesCache.profiles = list
                 loadError = null
+                profilesOk = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (profiles == null) loadError = friendlyError(e) else showErrorToast(context, e)
-            } finally {
-                loadBusy = false
             }
             quotaJob.await(); hostJob.await(); overrideJob.await()
+            // 旧缓存有配额跳过了 quota 拉取、但新列表启用项没配额
+            // （刚切换/导入）：补拉一次兜底，不显示「未获取到」。
+            if (quotaSkipped && profilesOk &&
+                profiles?.any {
+                    it.active && it.quotaTotal <= 0 && it.quotaExpire <= 0
+                } == true
+            ) {
+                loadQuota()
+            }
             ProfilesCache.quota = quota
-            if (loadError == null && profiles != null) {
+            // 只有本轮 profiles 真拉成功才标新鲜；失败时保留旧缓存
+            // 但不刷新时间戳，下次进页还会重试。
+            if (profilesOk && profiles != null) {
                 ProfilesCache.loadedAt = System.currentTimeMillis()
                 ProfilesCache.loadedGen = Api.generation()
                 ProfilesCache.saveDisk(context)
             }
+        }
+        loadBusy = false
+        if (loadPending) {
+            loadPending = false
+            load()
         }
     }
 
@@ -1561,8 +1570,11 @@ fun ProfilesPage(
                         scope.launch {
                             val (ok, fail, firstErr) = importLines(lines)
                             importing = false
-                            showImport = false
-                            importText = ""
+                            // 全失败保留链接文本可改后重试，不关窗清掉
+                            if (ok > 0) {
+                                showImport = false
+                                importText = ""
+                            }
                             Toast.makeText(
                                 context,
                                 "已导入 $ok 条订阅" + (if (fail > 0) "，失败 $fail 条：$firstErr" else ""),
@@ -2146,7 +2158,7 @@ fun ProfilesPage(
                     )
                     Text(
                         if (hostOn) {
-                            "已启用" + (if (hh?.optBoolean("sync_sni", true) != false) " · 同步 SNI" else "") +
+                            "已启用" + (if (hh.optBoolean("sync_sni", true) != false) " · 同步 SNI" else "") +
                                 " · 已写入订阅原文"
                         } else {
                             "已保存，未启用"
@@ -2518,7 +2530,7 @@ private fun OptSwitchRow(
 }
 
 @Composable
-private fun OptionsBody(state: AppState) {
+private fun OptionsBody() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var ks by remember { mutableStateOf<JSONObject?>(null) }
@@ -2591,7 +2603,7 @@ private fun OptionsBody(state: AppState) {
 /** 常规内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。
  *  embedded=true 时不重复「启动与后台」标题、不套内层白卡，直接铺在组卡里。 */
 @Composable
-private fun GeneralBody(state: AppState, embedded: Boolean = false) {
+private fun GeneralBody(embedded: Boolean = false) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     var showOnDemand by remember { mutableStateOf(false) }
@@ -2770,7 +2782,6 @@ private data class CoreEntry(
 
 @Composable
 fun CoreManagerPage(
-    state: AppState,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2781,6 +2792,7 @@ fun CoreManagerPage(
     var importedCore by remember { mutableStateOf<CoreEntry?>(null) }
     var deletingCore by remember { mutableStateOf<CoreEntry?>(null) }
     var coreDeleteBusy by remember { mutableStateOf(false) }
+    var coreSwitchBusy by remember { mutableStateOf(false) }
 
     suspend fun loadCores() {
         try {
@@ -2932,6 +2944,8 @@ fun CoreManagerPage(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        if (coreSwitchBusy) return@TextButton
+                        coreSwitchBusy = true
                         importedCore = null
                         AppScope.launch {
                             try {
@@ -2952,6 +2966,8 @@ fun CoreManagerPage(
                                 loadCores()
                             } catch (e: Exception) {
                                 showErrorToast(context, e)
+                            } finally {
+                                coreSwitchBusy = false
                             }
                         }
                     },
@@ -3004,8 +3020,9 @@ fun CoreManagerPage(
                                 if (c.id == currentCore) SoftColor
                                 else Color.Transparent
                             )
-                            .clickable(enabled = c.id != currentCore) {
-                                scope.launch {
+                            .clickable(enabled = c.id != currentCore && !coreSwitchBusy && !coreDeleteBusy) {
+                                coreSwitchBusy = true
+                                AppScope.launch {
                                     try {
                                         val res = Api.request(
                                             "PUT", "/api/cores/current",
@@ -3024,6 +3041,8 @@ fun CoreManagerPage(
                                         loadCores()
                                     } catch (e: Exception) {
                                         showErrorToast(context, e)
+                                    } finally {
+                                        coreSwitchBusy = false
                                     }
                                 }
                             }
@@ -3194,7 +3213,7 @@ fun SettingsPage(
                 accDivider()
                 accRow("options", "config", "选项", "跳过证书验证、阻止 QUIC、HTTP/2")
                 accBody("options") {
-                    Box(Modifier.padding(horizontal = 6.dp)) { OptionsBody(state) }
+                    Box(Modifier.padding(horizontal = 6.dp)) { OptionsBody() }
                 }
             }
         }
@@ -3208,17 +3227,17 @@ fun SettingsPage(
             WhiteCard(contentPadding = 6.dp) {
                 accRow("general", "gear", "启动与后台", "自启动、自动运行、按需运行")
                 accBody("general") {
-                    Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(state, embedded = true) }
+                    Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(embedded = true) }
                 }
                 accDivider()
                 accRow("theme", "moon", "主题", "背景图、透明度、深浅色")
                 accBody("theme") {
-                    ThemePage(state, { openSection = null }, embedded = true)
+                    ThemePage({ openSection = null }, embedded = true)
                 }
                 accDivider()
                 accRow("about", "info", "关于", "版本与免责声明")
                 accBody("about") {
-                    AboutPage(state, { openSection = null }, embedded = true)
+                    AboutPage({ openSection = null }, embedded = true)
                 }
             }
         }

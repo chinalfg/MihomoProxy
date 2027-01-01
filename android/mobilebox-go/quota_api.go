@@ -560,6 +560,39 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if hasCfg || hasMode {
+				// 先校验参数值再落盘：坏端口/类型存进去要等重启
+				// 内核才爆，且存档会一直盖住配置里的好值。
+				for _, k := range cfgKeys {
+					v, ok := payload[k]
+					if !ok || v == nil {
+						continue
+					}
+					switch k {
+					case "allow-lan", "ipv6":
+						if _, isBool := v.(bool); !isBool {
+							writeErr(w, 400, "「"+k+"」必须是布尔值")
+							return
+						}
+					case "log-level":
+						lv, isStr := v.(string)
+						switch strings.ToLower(strings.TrimSpace(lv)) {
+						case "silent", "error", "warning", "info", "debug":
+							if isStr {
+								payload[k] = strings.ToLower(strings.TrimSpace(lv))
+							}
+						default:
+							writeErr(w, 400, "无效的 log-level: "+fmt.Sprint(v))
+							return
+						}
+					default: // 端口类
+						port, isNum := v.(float64)
+						if !isNum || port != float64(int64(port)) || port < 0 || port > 65535 {
+							writeErr(w, 400, "「"+k+"」端口不合法（0-65535）: "+fmt.Sprint(v))
+							return
+						}
+						payload[k] = int64(port)
+					}
+				}
 				// 先校验 mode 再落盘，避免一半保存一半报错。
 				mode := ""
 				modeSet := false

@@ -1879,6 +1879,15 @@ func (s *appState) replayStructureLayer(name, content string) (string, []string)
 		entry := layer.Sections[section]
 		incomingVal, _ := incomingSections.get(section)
 		merged := threeWayMerge(entry.baseValue(), entry.desiredValue(), incomingVal)
+		incomingEmpty := incomingVal == nil
+		if om, ok := toOrdered(incomingVal); ok && len(om.keys) == 0 {
+			incomingEmpty = true
+		}
+		if section == "proxy-providers" && incomingEmpty && entry.desiredValue() != nil {
+			// 订阅新原文没有代理集合段时，本地条目是权威来源，
+			// 三方合并会把未改条目当跟随删除丢掉，组变 0 节点。
+			merged = entry.desiredValue()
+		}
 		mergedBySection[section] = merged
 		if err := applySectionValue(root, section, merged); err != nil {
 			return fail(err.Error())

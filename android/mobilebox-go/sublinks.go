@@ -43,12 +43,20 @@ func normalizeSubscription(content string) string {
 		if name == "" {
 			name = fmt.Sprintf("节点-%d", len(proxies)+1)
 		}
-		if n := seen[name]; n > 0 {
-			seen[name] = n + 1
-			name = fmt.Sprintf("%s-%d", name, n+1)
-		} else {
-			seen[name] = 1
+		// 去重必须连生成名一起登记：A、A、A-2 时第二个生成 A-2，
+		// 第三个原名 A-2 若不查生成名就会重名进配置。
+		if seen[name] > 0 {
+			base := name
+			for n := seen[base] + 1; ; n++ {
+				candidate := fmt.Sprintf("%s-%d", base, n)
+				if seen[candidate] == 0 {
+					seen[base] = n
+					name = candidate
+					break
+				}
+			}
 		}
+		seen[name] = 1
 		p["name"] = name
 		proxies = append(proxies, p)
 	}

@@ -368,7 +368,11 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
     }
 
     fun mutate(block: (JSONObject) -> Unit) {
+        // 保存中不接受新改动：整份 PUT 并发会乱序覆盖、回滚串扰。
+        // busy 在启动协程前同步置位，关掉双击竞态窗口。
+        if (busy) return
         val cur = resources ?: return
+        busy = true
         val next = cur.deepCopy()
         block(next)
         resources = next
@@ -462,8 +466,22 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
                     }
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw Exception("读取文件失败")
+                    // 先查大小再读，避免大文件全量进内存才发现超限
+                    val declaredSize = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val i = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (i >= 0 && c.moveToFirst() && !c.isNull(i)) c.getLong(i) else -1L
+                    } ?: -1L
+                    if (declaredSize > 2 * 1024 * 1024) throw Exception("文件太大（上限 2MB）")
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val buf = ByteArray(2 * 1024 * 1024 + 1)
+                        var total = 0
+                        while (total < buf.size) {
+                            val n = input.read(buf, total, buf.size - total)
+                            if (n < 0) break
+                            total += n
+                        }
+                        buf.copyOf(total)
+                    } ?: throw Exception("读取文件失败")
                     if (bytes.size > 2 * 1024 * 1024) throw Exception("文件太大（上限 2MB）")
                     name to bytes.toString(Charsets.UTF_8)
                 }

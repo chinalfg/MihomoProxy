@@ -135,16 +135,17 @@ type appState struct {
 	pgFetchMu         sync.Mutex // 代理组抓取单飞：同步/后台刷新共用，一次只打一趟内核
 	pgCache           []byte
 	pgCacheAt         time.Time
-	pgCacheGrps       int       // pgCache 里的组数（空结果不覆盖非空缓存的判据）
-	pgCacheMembers    int       // pgCache 里各组成员总数（不完整/缩水结果不覆盖更全缓存的判据）
-	pgCacheIncomplete bool      // pgCache 是不完整结果（有组为空，provider 还在后台填充）
-	pgDirty           bool      // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
-	pgGen             uint64    // 失效代次：抓取途中被失效的结果不落缓存
-	pgRefreshing      bool      // 后台 SWR 刷新进行中（防重复触发）
-	pgEmptyN          int       // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
-	pgEmptySince      time.Time // 本轮连续空组的首次时间
-	pgDiskStale       bool      // pgCache 来自磁盘（进程重启后首显）：先回旧值+后台刷新
-	pgDiskHash        string    // 已落盘 payload 的哈希（没变不重复写盘）
+	pgCacheGrps       int            // pgCache 里的组数（空结果不覆盖非空缓存的判据）
+	pgCacheMembers    int            // pgCache 里各组成员总数（不完整/缩水结果不覆盖更全缓存的判据）
+	pgCacheGroupSizes map[string]int // pgCache 每组成员数：单组变空判缩水，不被总数抵消
+	pgCacheIncomplete bool           // pgCache 是不完整结果（有组为空，provider 还在后台填充）
+	pgDirty           bool           // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
+	pgGen             uint64         // 失效代次：抓取途中被失效的结果不落缓存
+	pgRefreshing      bool           // 后台 SWR 刷新进行中（防重复触发）
+	pgEmptyN          int            // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
+	pgEmptySince      time.Time      // 本轮连续空组的首次时间
+	pgDiskStale       bool           // pgCache 来自磁盘（进程重启后首显）：先回旧值+后台刷新
+	pgDiskHash        string         // 已落盘 payload 的哈希（没变不重复写盘）
 	// 订阅列表指纹缓存：文件/meta/active 指纹不变直接回副本，
 	// 不再每回解析全部配置找主条目+读修改层（见 listProfiles）。
 	listMu    sync.Mutex
@@ -528,7 +529,8 @@ type patchOptions struct {
 	// Dance RS：mips 是 Dance RS 专有栈名、mihomo 不认，且 mihomo 没有
 	// 内置 GeoIP/GeoSite 数据，配置要按它能离线启动的样子下发。
 	importedCore bool
-	geoipDat     bool // 配置目录已有 geoip.dat（geodata-mode 可保留）
+	geoipDat     bool   // 配置目录已有 geoip.dat（geodata-mode 可保留）
+	probeURL     string // 自定义测速地址，空=内置 1.1.1.1（组/health-check 缺 url 时补）
 }
 
 // patchConfig injects the takeover fields for the given mode ("tun",
@@ -671,9 +673,13 @@ func applyKernelSniffer(doc map[string]any, ks map[string]any) {
 	if v, _ := ks["sniff_quic"].(bool); v {
 		ports["QUIC"] = []any{443}
 	}
-	// 始终写 sniff（全关时为空 map）：缺省 sniff 时内核可能按默认协议
-	// 嗅探，配置里的旧 sniff 也可能复活，开关就成了假开关。
+	// 始终写 sniff，配置里的旧 sniff 不能复活。但协议全关时不能只写
+	// 空 map：Dance RS 把空 sniff 当缺省（TLS 443 / HTTP 80 照嗅），
+	// 全关就成了假开关——全关等价于不嗅探，直接关 enable。
 	sniff["sniff"] = ports
+	if len(ports) == 0 {
+		sniff["enable"] = false
+	}
 	doc["sniffer"] = sniff
 }
 
@@ -1126,6 +1132,58 @@ func customHostProviderExprs(host string, syncSNI bool) []string {
 	return exprs
 }
 
+// fillProbeAndProviderDirect 补齐运行时下发的测速/拉取缺省：
+//   - url-test/fallback/load-balance/smart 组与 provider health-check
+//     缺 url 时补测速地址（自定义优先，否则内置 1.1.1.1）：不补则
+//     Dance RS 缺省走 gstatic，与 App 测速口径不一致、国内还常测不通。
+//     配置显式写了 url 不动（有配置走配置）。
+//   - http proxy-provider 缺 proxy 时显式写 DIRECT：结构保存路径已
+//     这样规范化，原文粘贴/完整覆写进来的骨架绕过了保存路径；内核
+//     缺省本就是直连，显式写明与 App 口径一致、导入内核也一样。
+func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
+	probe := strings.TrimSpace(probeURL)
+	if probe == "" {
+		probe = defaultDelayProbeURL
+	}
+	if groups, ok := doc["proxy-groups"].([]any); ok {
+		for _, item := range groups {
+			group, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(fmt.Sprint(group["type"]))) {
+			case "url-test", "fallback", "load-balance", "smart":
+			default:
+				continue
+			}
+			if url, _ := group["url"].(string); strings.TrimSpace(url) == "" {
+				group["url"] = probe
+			}
+		}
+	}
+	providers, _ := doc["proxy-providers"].(map[string]any)
+	for _, item := range providers {
+		provider, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if health, ok := provider["health-check"].(map[string]any); ok {
+			if on, _ := health["enable"].(bool); on {
+				if url, _ := health["url"].(string); strings.TrimSpace(url) == "" {
+					health["url"] = probe
+				}
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(fmt.Sprint(provider["type"])), "http") {
+			if raw, present := provider["proxy"]; !present || raw == nil {
+				provider["proxy"] = "DIRECT"
+			} else if proxy, isStr := raw.(string); isStr && strings.TrimSpace(proxy) == "" {
+				provider["proxy"] = "DIRECT"
+			}
+		}
+	}
+}
+
 // patchConfigWith is patchConfig plus optional controller/mode fields used
 // when the profile is handed to an external core process.
 func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte, error) {
@@ -1183,10 +1241,31 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	if _, ok := dns["listen"]; !ok {
 		dns["listen"] = "127.0.0.1:1053"
 	}
+	// 字符串写法的上游列表规范化成列表保留用户值：内核 nameserver
+	// 等字段只认列表，字符串原样下发整份配置解析失败；旧逻辑把
+	// 字符串当缺失覆盖成内置上游，用户写的上游被静默换掉。
+	for _, key := range []string{
+		"nameserver", "fallback", "default-nameserver",
+		"proxy-server-nameserver", "direct-nameserver", "fake-ip-filter",
+	} {
+		if v, ok := dns[key].(string); ok && strings.TrimSpace(v) != "" {
+			dns[key] = []any{strings.TrimSpace(v)}
+		}
+	}
+	// 配置自带 fake-ip-filter 的 "+."/"*." 前缀同样剥掉（内核只认
+	// 裸后缀，带前缀永不命中；此前只剥 App 设置存档那份）。
+	if _, ok := dns["fake-ip-filter"]; ok {
+		dns["fake-ip-filter"] = stripFakeIPFilterPrefixes(dns["fake-ip-filter"])
+	}
 	if mode, _ := dns["enhanced-mode"].(string); strings.TrimSpace(mode) == "" {
 		if fakeIP, ok := dns["fake-ip"].(bool); !ok || fakeIP {
 			dns["enhanced-mode"] = "fake-ip"
 		}
+	}
+	// enhanced-mode 与 fake-ip 并存时以 mode 为准：redir-host 还留着
+	// fake-ip:true，Dance RS normalize 只置 true 不清，fake-ip 关不掉。
+	if mode, _ := dns["enhanced-mode"].(string); strings.EqualFold(strings.TrimSpace(mode), "redir-host") {
+		delete(dns, "fake-ip")
 	}
 	if mode, _ := dns["enhanced-mode"].(string); strings.EqualFold(strings.TrimSpace(mode), "fake-ip") {
 		if _, ok := dns["fake-ip-range"]; !ok {
@@ -1256,6 +1335,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 
 	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
 	applyCustomHostProviders(doc["proxy-providers"], opts.host, opts.syncSNI)
+	fillProbeAndProviderDirect(doc, opts.probeURL)
 	// 接管方式三选一，互斥下发，配置里原有的其它接管字段一律关掉，
 	// 否则选了 eBPF 还残留 tproxy/ebpf 旧值会双重接管。
 	tun, _ := doc["tun"].(map[string]any)
@@ -1272,6 +1352,11 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		tun["enable"] = true
 		tun["stack"] = "ebpf"
 		delete(tun, "file-descriptor")
+		// 配置残留的 TUN 路由字段一并关掉：导入内核看到
+		// auto-route:true 会自己建 TUN 设备，与 eBPF 双重接管。
+		tun["auto-route"] = false
+		tun["auto-detect-interface"] = false
+		tun["strict-route"] = false
 		ebpfCfg, _ := doc["ebpf"].(map[string]any)
 		if ebpfCfg == nil {
 			ebpfCfg = map[string]any{}
@@ -1298,6 +1383,9 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		tun["enable"] = false
 		delete(tun, "stack")
 		delete(tun, "file-descriptor")
+		tun["auto-route"] = false
+		tun["auto-detect-interface"] = false
+		tun["strict-route"] = false
 		doc["ebpf"] = map[string]any{"enable": false}
 		doc["tproxy-port"] = tproxyInboundPort
 		dns["listen"] = "127.0.0.1:1053"
@@ -1314,6 +1402,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		tun["file-descriptor"] = fd
 		tun["auto-route"] = false
 		tun["auto-detect-interface"] = false
+		tun["strict-route"] = false
 		tun["inet4-address"] = []any{tunAddr4}
 		tun["inet6-address"] = []any{tunAddr6}
 		if _, ok := tun["dns-hijack"]; !ok {
@@ -1459,6 +1548,11 @@ func validateYAML(text string) error {
 	}
 	if doc == nil {
 		return errors.New("配置根节点必须是键值映射")
+	}
+	if len(doc) == 0 {
+		// {} 是空覆盖：导入/粘贴保存会把配置洗成空壳，内核起来
+		// 也没有节点/规则，明示拒绝而不是假装保存成功。
+		return errors.New("配置内容为空（没有任何配置项），未保存")
 	}
 	return nil
 }
@@ -1635,8 +1729,11 @@ func parseUserInfo(header string) *userInfo {
 			continue
 		}
 		val, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64)
-		if err != nil {
-			continue
+		if err != nil || val < 0 {
+			continue // 负配额是脏数据，不让卡片显示负已用
+		}
+		if val > 1<<61 {
+			val = 1 << 61 // 防 float->int64 溢出与 used 相加溢出
 		}
 		switch kv[0] {
 		case "upload":

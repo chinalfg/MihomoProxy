@@ -1188,7 +1188,7 @@ internal fun ProfileEditPage(
                     out?.bool("restarted") == true -> "订阅已更新并重启内核，新节点已生效"
                     out?.bool("active") != true ->
                         "订阅已更新（非当前配置，启用后生效）"
-                    out?.bool("kernel_running") != true ->
+                    out.bool("kernel_running") != true ->
                         "订阅已更新，内核未运行，启动后生效"
                     else -> "订阅已更新"
                 }

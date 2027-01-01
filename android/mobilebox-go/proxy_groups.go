@@ -69,6 +69,10 @@ func (s *appState) invalidateProxyGroupsCache() {
 	s.pgEmptyN = 0
 	s.pgEmptySince = time.Time{}
 	s.pgMu.Unlock()
+	// 明确失效后磁盘旧值一并删，进程重启也不能把毒缓存载回来。
+	if path := s.pgDiskPath(); path != "" {
+		_ = os.Remove(path)
+	}
 }
 
 type pgSnapshot struct {
@@ -124,7 +128,8 @@ func (s *appState) pgPersistDisk() {
 		return
 	}
 	s.pgMu.Lock()
-	if s.pgCache == nil || s.pgDiskStale {
+	// 空组/不完整结果不落磁盘：重启首显不能把 0 节点毒缓存顶上来。
+	if s.pgCache == nil || s.pgDiskStale || s.pgCacheIncomplete || s.pgCacheMembers == 0 {
 		s.pgMu.Unlock()
 		return
 	}
@@ -165,7 +170,8 @@ func (s *appState) pgLoadDisk() {
 		return
 	}
 	at := time.Unix(disk.AtUnix, 0)
-	if time.Since(at) > 24*time.Hour || disk.Groups <= 0 {
+	if time.Since(at) > 24*time.Hour || disk.Groups <= 0 ||
+		disk.Members <= 0 || disk.Incomplete {
 		return
 	}
 	sum := sha256.Sum256(disk.Payload)
@@ -178,6 +184,15 @@ func (s *appState) pgLoadDisk() {
 	s.pgCacheAt = at
 	s.pgCacheGrps = disk.Groups
 	s.pgCacheMembers = disk.Members
+	var diskPayload struct {
+		Groups []proxyGroupItem `json:"groups"`
+	}
+	if json.Unmarshal(disk.Payload, &diskPayload) == nil {
+		s.pgCacheGroupSizes = map[string]int{}
+		for _, g := range diskPayload.Groups {
+			s.pgCacheGroupSizes[g.Name] = len(g.All)
+		}
+	}
 	s.pgCacheIncomplete = disk.Incomplete
 	s.pgDirty = true
 	s.pgDiskStale = true
@@ -290,13 +305,29 @@ func (s *appState) pgFetchAndStore() ([]byte, bool, error) {
 	// （pgEmptyAccept 次且跨度 ≥pgEmptySpan）才认定配置真变少、接受。
 	shrink := s.pgCache != nil && s.pgCacheGrps > 0 &&
 		(len(groups) < s.pgCacheGrps || members < s.pgCacheMembers)
+	if !shrink && s.pgCache != nil {
+		// 单组变空/消失也算缩水：总数被其它组补全抵消时不能放行，
+		// 否则国外代理 0 节点直接落缓存（2027-01-01 真机回归）。
+		nowSizes := map[string]int{}
+		for _, g := range groups {
+			nowSizes[g.Name] = len(g.All)
+		}
+		for name, old := range s.pgCacheGroupSizes {
+			if old > 0 && nowSizes[name] == 0 {
+				shrink = true
+				break
+			}
+		}
+	}
 	if shrink {
 		now := time.Now()
 		if s.pgEmptyN == 0 {
 			s.pgEmptySince = now
 		}
 		s.pgEmptyN++
-		if s.pgEmptyN < pgEmptyAccept || now.Sub(s.pgEmptySince) < pgEmptySpan {
+		// 不完整结果（有空组）永不接受覆盖更全缓存：provider 填充
+		// 再慢也回旧值+incomplete 续拉，不把 0 节点钉死。
+		if incomplete || s.pgEmptyN < pgEmptyAccept || now.Sub(s.pgEmptySince) < pgEmptySpan {
 			s.pgDirty = true // 下次请求同步重试，不吃这份缩水结果
 			return s.pgCache, true, nil
 		}
@@ -306,6 +337,10 @@ func (s *appState) pgFetchAndStore() ([]byte, bool, error) {
 	s.pgCacheAt = time.Now()
 	s.pgCacheGrps = len(groups)
 	s.pgCacheMembers = members
+	s.pgCacheGroupSizes = map[string]int{}
+	for _, g := range groups {
+		s.pgCacheGroupSizes[g.Name] = len(g.All)
+	}
 	s.pgCacheIncomplete = incomplete
 	s.pgDiskStale = false
 	// 不完整结果不算新鲜完整缓存：置 dirty，下次请求同步重抓，

@@ -758,7 +758,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     // ---- 运行参数（来自 overview.configs，旧版 renderParams 同源）
     var params by remember { mutableStateOf<ParamsState?>(null) }
     LaunchedEffect(state.overview) {
-        if (params == null) params = parseParams(state.overview)
+        // 跟随 overview 更新（重启/外界改动后不显示旧值）；
+        // 本页保存中不打回乐观值。
+        if (busy == null) parseParams(state.overview)?.let { params = it }
     }
     var delayTimeout by remember { mutableStateOf(5000) }
     // 延迟测试地址（旧版界面 同款）：空=内置 http://1.1.1.1/generate_204
@@ -848,14 +850,27 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
 
     LaunchedEffect(Unit) {
         ThemeStore.init(context)
-        ThemeStore.syncFromBackend(force = true)
+        // 不 force：三段手风琴各开一次不重复拉 ui-prefs（5 秒节流）
+        ThemeStore.syncFromBackend()
         delayTimeout = ThemeStore.delayTimeoutMs()
-        try {
-            delayProbeUrl = Api.request("GET", "/api/delay-probe").optString("url", "")
-        } catch (e: Exception) {
-            // 读不到按自动显示，保存时后端会校验
+        // 按段只拉本段需要的：params 拉测速地址，dns/sniffer 拉
+        // kernel-settings，避免每段都四请求齐发。
+        if (initialTab == "params") {
+            try {
+                delayProbeUrl = Api.request("GET", "/api/delay-probe").optString("url", "")
+            } catch (e: Exception) {
+                // 读不到按自动显示，保存时后端会校验
+            }
+        } else {
+            loadKernelSettings()
         }
-        loadKernelSettings()
+    }
+
+    // 非内嵌整页切到 dns/sniffer 段时补拉（内嵌每段独立实例已按段拉）
+    LaunchedEffect(tab) {
+        if (tab != "params" && ksBase == null && ksError == null) {
+            loadKernelSettings()
+        }
     }
 
     // PATCH /api/mihomo/configs {key: val}（旧版 data-cfg 同逻辑），保存后内核重启。
@@ -1395,7 +1410,7 @@ private suspend fun saveBgImage(context: Context, uri: Uri): String = withContex
 }
 
 @Composable
-fun ThemePage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
+fun ThemePage(onBack: () -> Unit, embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     remember { ThemeStore.init(context) }
@@ -1653,7 +1668,7 @@ private suspend fun fetchLatestRelease(): UpdateInfo = withContext(Dispatchers.I
 }
 
 @Composable
-fun AboutPage(state: AppState, onBack: () -> Unit, embedded: Boolean = false) {
+fun AboutPage(onBack: () -> Unit, embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }

@@ -576,7 +576,10 @@ func defaultRuleProviderPath(name, format string) string {
 // It returns the merged YAML and human readable warnings for scripts that
 // failed to run.
 func enabledGlobalRules(disabled []int) []AddedRule {
-	global := loadGlobalRules()
+	return enabledGlobalRulesFrom(loadGlobalRules(), disabled)
+}
+
+func enabledGlobalRulesFrom(global []AddedRule, disabled []int) []AddedRule {
 	if len(global) == 0 {
 		return nil
 	}
@@ -657,9 +660,12 @@ func mergeSubscriptionNodes(full string, raw []byte) ([]byte, []string) {
 
 // compose 缓存：structure GET 的 effective、保存/更新后 recompose、
 // 启用配置都会 compose 同一份原文+resources+override，以前每回
-// 全量 YAML 解析/合并/序列化。确定性输入（无 JS 覆写）按内容哈希
+// 全量 YAML 解析/合并/序列化。确定性输入（无 JS）按内容哈希
 // 缓存结果（进程内至多 8 份，满了清空），单飞合并并发相同请求；
-// JS 覆写可能用 Date/随机，不缓存、每次真跑。返回副本防调用方改坏。
+// JS 覆写与配置资源里的 JS 脚本都可能用 Date/随机，不缓存、每次
+// 真跑。缓存键与实际 compose 用同一份快照（resources/全局规则/
+// 覆写只读一次），免得并发保存时把新结果存到旧键下毒化缓存。
+// 返回副本防调用方改坏。
 var composeCacheMu sync.Mutex
 var composeCache = map[string]struct {
 	out      []byte
@@ -667,19 +673,28 @@ var composeCache = map[string]struct {
 }{}
 
 func composeConfig(profileName string, raw []byte) ([]byte, []string) {
+	res := loadProfileResources(profileName)
+	globalRules := loadGlobalRules()
 	override := loadGlobalOverride()
-	if override != nil && override.Enabled &&
+	jsOverride := override != nil && override.Enabled &&
 		strings.TrimSpace(override.Content) != "" &&
 		!strings.EqualFold(override.Kind, "full") &&
-		!strings.EqualFold(override.Kind, "yaml") {
-		return composeConfigUncached(profileName, raw)
+		!strings.EqualFold(override.Kind, "yaml")
+	jsScript := false
+	for _, sc := range res.Scripts {
+		if sc.Enabled && strings.TrimSpace(sc.Content) != "" {
+			jsScript = true
+			break
+		}
 	}
-	res := loadProfileResources(profileName)
+	if jsOverride || jsScript {
+		return composeConfigWith(profileName, raw, res, globalRules, override)
+	}
 	h := sha256.New()
 	h.Write([]byte(profileName))
 	h.Write([]byte{0})
 	h.Write(raw)
-	for _, v := range []any{res, loadGlobalRules(), override} {
+	for _, v := range []any{res, globalRules, override} {
 		rawJSON, _ := json.Marshal(v)
 		h.Write([]byte{0})
 		h.Write(rawJSON)
@@ -691,7 +706,7 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 		return append([]byte(nil), hit.out...),
 			append([]string(nil), hit.warnings...)
 	}
-	out, warnings := composeConfigUncached(profileName, raw)
+	out, warnings := composeConfigWith(profileName, raw, res, globalRules, override)
 	if len(composeCache) >= 8 {
 		composeCache = map[string]struct {
 			out      []byte
@@ -708,9 +723,14 @@ func composeConfig(profileName string, raw []byte) ([]byte, []string) {
 }
 
 func composeConfigUncached(profileName string, raw []byte) ([]byte, []string) {
-	res := loadProfileResources(profileName)
-	globalActive := enabledGlobalRules(res.DisabledGlobalRules)
-	override := loadGlobalOverride()
+	return composeConfigWith(profileName, raw,
+		loadProfileResources(profileName), loadGlobalRules(), loadGlobalOverride())
+}
+
+// composeConfigWith composes from one consistent snapshot of the
+// resources / global rules / override (see composeConfig).
+func composeConfigWith(profileName string, raw []byte, res ProfileResources, globalRules []AddedRule, override *GlobalOverride) ([]byte, []string) {
+	globalActive := enabledGlobalRulesFrom(globalRules, res.DisabledGlobalRules)
 	hasOverride := override != nil && override.Enabled && strings.TrimSpace(override.Content) != ""
 	if hasOverride && strings.EqualFold(override.Kind, "full") {
 		// 完整配置：配置本身直接生效，但把当前订阅的节点合并进来，
@@ -800,8 +820,7 @@ func composeConfigUncached(profileName string, raw []byte) ([]byte, []string) {
 		doc = out
 	}
 
-	globalRules := globalActive
-	if len(res.AddedRules) > 0 || len(globalRules) > 0 {
+	if len(res.AddedRules) > 0 || len(globalActive) > 0 {
 		prepend := make([]any, 0)
 		appendRules := make([]any, 0)
 		for _, r := range res.AddedRules {
@@ -815,7 +834,7 @@ func composeConfigUncached(profileName string, raw []byte) ([]byte, []string) {
 				prepend = append(prepend, line)
 			}
 		}
-		for _, r := range globalRules {
+		for _, r := range globalActive {
 			line := r.Type + "," + r.Value + "," + r.Target
 			if r.NoResolve && ruleSupportsNoResolve(r.Type) {
 				line += ",no-resolve"
@@ -1096,8 +1115,24 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Override *GlobalOverride `json:"override"`
 		}
-		// 完整配置可能超过 2MB（自配设为完整配置），上限与订阅导入一致 8MB
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil {
+		// 完整配置可能超过 2MB（自配设为完整配置），上限与订阅导入一致 8MB。
+		// 先读成 map 区分「没带 override 字段」与「显式 null 关闭」：
+		// 空请求体不能把现有覆写静默清掉。
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
+		if err != nil || len(rawBody) > 8<<20 {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(rawBody, &fields) != nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		if _, present := fields["override"]; !present {
+			writeErr(w, 400, "缺少 override 字段（关闭覆写请显式传 override:null）")
+			return
+		}
+		if err := json.Unmarshal(rawBody, &body); err != nil {
 			writeErr(w, 400, "请求格式错误")
 			return
 		}
@@ -1107,6 +1142,11 @@ func (s *appState) handleOverride(w http.ResponseWriter, r *http.Request) {
 			ov.Kind = strings.ToLower(strings.TrimSpace(ov.Kind))
 			if ov.Kind != "yaml" && ov.Kind != "full" {
 				ov.Kind = "js"
+			}
+			if ov.Enabled && strings.TrimSpace(ov.Content) == "" {
+				// 空内容启用是假开关：compose 直接跳过，界面却显示已启用。
+				writeErr(w, 400, "覆写内容为空，不能启用")
+				return
 			}
 			if ov.Enabled && strings.TrimSpace(ov.Content) != "" {
 				if ov.Kind == "yaml" || ov.Kind == "full" {
@@ -1162,11 +1202,17 @@ func (s *appState) handleResources(w http.ResponseWriter, r *http.Request) {
 		s.profileMu.Lock()
 		defer s.profileMu.Unlock()
 		var body struct {
-			Profile   string           `json:"profile"`
-			Resources ProfileResources `json:"resources"`
+			Profile   string            `json:"profile"`
+			Resources *ProfileResources `json:"resources"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		if body.Resources == nil {
+			// 缺字段/空请求体不能把整份配置资源静默清空；
+			// 真清空显式传 resources:{}。
+			writeErr(w, 400, "缺少 resources 字段（清空请显式传 resources:{}）")
 			return
 		}
 		name := strings.TrimSpace(body.Profile)
@@ -1186,7 +1232,7 @@ func (s *appState) handleResources(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 404, "配置不存在")
 			return
 		}
-		res := normalizeResources(body.Resources)
+		res := normalizeResources(*body.Resources)
 		if err := validateResources(res); err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -1234,14 +1280,18 @@ func (s *appState) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
 		s.profileMu.Lock()
 		defer s.profileMu.Unlock()
 		var body struct {
-			Profile string      `json:"profile"`
-			Rules   []AddedRule `json:"rules"`
+			Profile string       `json:"profile"`
+			Rules   *[]AddedRule `json:"rules"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
 			return
 		}
-		rules := normalizeAddedRules(body.Rules)
+		if body.Rules == nil {
+			writeErr(w, 400, "缺少 rules 字段（清空请显式传 rules:[]）")
+			return
+		}
+		rules := normalizeAddedRules(*body.Rules)
 		if err := validateAddedRules(rules, "全局附加规则"); err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -1305,7 +1355,7 @@ func (s *appState) handleScriptFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		writeErr(w, 400, "脚本链接必须是 http/https 地址")
 		return
 	}
@@ -1315,7 +1365,7 @@ func (s *appState) handleScriptFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("User-Agent", "mihomo/1.19")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := directHTTPClient(20 * time.Second).Do(req)
 	if err != nil {
 		writeErr(w, 400, fmt.Sprintf("下载脚本失败: %v", err))
 		return
@@ -1325,9 +1375,13 @@ func (s *appState) handleScriptFetch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("下载脚本失败: HTTP %d", resp.StatusCode))
 		return
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
 		writeErr(w, 400, fmt.Sprintf("读取脚本失败: %v", err))
+		return
+	}
+	if len(payload) > 1<<20 {
+		writeErr(w, 400, "脚本超过 1MB，已拒绝（不截断保存）")
 		return
 	}
 	content := string(payload)
@@ -1352,13 +1406,18 @@ func (s *appState) handleIconSetFetch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请填写图标集地址")
 		return
 	}
+	if parsed, err := url.Parse(rawURL); err != nil ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		writeErr(w, 400, "图标集地址必须是 http/https 地址")
+		return
+	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		writeErr(w, 400, "图标集地址无效")
 		return
 	}
 	req.Header.Set("User-Agent", "mihomo/1.19")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := directHTTPClient(20 * time.Second).Do(req)
 	if err != nil {
 		writeErr(w, 400, fmt.Sprintf("下载图标集失败: %v", err))
 		return
@@ -1368,9 +1427,13 @@ func (s *appState) handleIconSetFetch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("下载图标集失败: HTTP %d", resp.StatusCode))
 		return
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if err != nil {
 		writeErr(w, 400, fmt.Sprintf("读取图标集失败: %v", err))
+		return
+	}
+	if len(payload) > 4<<20 {
+		writeErr(w, 400, "图标集超过 4MB，已拒绝（不截断解析）")
 		return
 	}
 	fallback := ""
