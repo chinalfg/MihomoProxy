@@ -5487,67 +5487,112 @@ private fun RulesEditor(
                 )
             }
         } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                itemsIndexed(filtered, key = { _, pair -> pair.first }) { _, (index, rule) ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(CardColor)
-                            .border(
-                                1.dp, BorderColor.copy(alpha = 0.6f),
-                                RoundedCornerShape(14.dp),
-                            )
-                            .clickable {
-                                editingIndex = index
-                                editText = rule
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "${index + 1}",
-                            fontSize = 11.sp, color = TextSub,
-                            modifier = Modifier.width(34.dp),
+            // QX 规则列表：内容左（粗）、类型紫徽章、策略橙徽章（FINAL 绿）、
+            // 链图标、行间发丝分隔线。序号/上下移/删除/点行编辑全保留，
+            // 只改行样式，不动草稿数据与编辑逻辑。逻辑规则（AND/OR/NOT）
+            // 不拆结构，原文等宽显示 + 类型徽章，防拆坏。
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(filtered, key = { _, pair -> pair.first }) { pos, (index, rule) ->
+                    val structured = ruleIsStructured(rule)
+                    val parsed = if (structured) {
+                        parseRuleParts(rule, ruleSection?.ruleTypes ?: emptyList())
+                    } else {
+                        null
+                    }
+                    val typeLabel = ruleSection?.ruleTypes?.firstOrNull {
+                        it.value.equals(
+                            rule.substringBefore(',').trim(),
+                            ignoreCase = true,
                         )
-                        Column(Modifier.weight(1f)) {
+                    }?.label
+                    val subParts = listOfNotNull(
+                        typeLabel?.takeIf { it.isNotBlank() },
+                        parsed?.options?.takeIf { it.isNotEmpty() }
+                            ?.joinToString(","),
+                    )
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    editingIndex = index
+                                    editText = rule
+                                }
+                                .padding(horizontal = 4.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                rule, fontSize = 12.5.sp, color = TextMain,
-                                fontFamily = FontFamily.Monospace,
+                                "${index + 1}",
+                                fontSize = 11.sp, color = TextSub,
+                                modifier = Modifier.width(30.dp),
                             )
-                            val typeLabel = ruleSection?.ruleTypes?.firstOrNull {
-                                it.value.equals(
-                                    rule.substringBefore(',').trim(),
-                                    ignoreCase = true,
-                                )
-                            }?.label
-                            if (!typeLabel.isNullOrBlank()) {
-                                Text(
-                                    typeLabel, fontSize = 11.sp, color = TextSub,
-                                    modifier = Modifier.padding(top = 1.dp),
-                                )
+                            Column(Modifier.weight(1f)) {
+                                if (parsed != null) {
+                                    Text(
+                                        parsed.value.ifBlank { parsed.type },
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextMain, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Text(
+                                        rule, fontSize = 12.5.sp, color = TextMain,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (subParts.isNotEmpty()) {
+                                    Text(
+                                        subParts.joinToString(" · "),
+                                        fontSize = 11.5.sp, color = TextSub,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 1.dp),
+                                    )
+                                }
                             }
+                            Spacer(Modifier.width(8.dp))
+                            QxBadge(
+                                parsed?.type
+                                    ?: rule.substringBefore(',').trim(),
+                                QxBadgeType,
+                            )
+                            if (parsed != null && parsed.target.isNotBlank()) {
+                                Spacer(Modifier.width(6.dp))
+                                QxBadge(parsed.target, qxPolicyColor(parsed.type))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            LineIcon(
+                                LineIconKind.CHAIN, color = TextSub,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            EntryRowActions(
+                                canUp = !searching && index > 0,
+                                canDown = !searching && index < arr.items.size - 1,
+                                onUp = {
+                                    val tmp = arr.items[index - 1]
+                                    arr.items[index - 1] = arr.items[index]
+                                    arr.items[index] = tmp
+                                    bump()
+                                },
+                                onDown = {
+                                    val tmp = arr.items[index + 1]
+                                    arr.items[index + 1] = arr.items[index]
+                                    arr.items[index] = tmp
+                                    bump()
+                                },
+                                onDelete = { deletingIndex = index },
+                            )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        EntryRowActions(
-                            canUp = !searching && index > 0,
-                            canDown = !searching && index < arr.items.size - 1,
-                            onUp = {
-                                val tmp = arr.items[index - 1]
-                                arr.items[index - 1] = arr.items[index]
-                                arr.items[index] = tmp
-                                bump()
-                            },
-                            onDown = {
-                                val tmp = arr.items[index + 1]
-                                arr.items[index + 1] = arr.items[index]
-                                arr.items[index] = tmp
-                                bump()
-                            },
-                            onDelete = { deletingIndex = index },
-                        )
+                        if (pos < filtered.lastIndex) {
+                            Box(
+                                Modifier.fillMaxWidth().height(1.dp)
+                                    .background(BorderColor)
+                            )
+                        }
                     }
                 }
             }

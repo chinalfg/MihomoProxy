@@ -1334,3 +1334,143 @@ fun LogsPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
         }
     }
 }
+
+/**
+ * QX 地球图标：DNS 查询页。内核运行中走内核 controller /dns/query
+ * （经后端 /api/mihomo 转发，结果含 TTL）；未运行或内核不支持时
+ * 系统直连解析兜底并明示来源，不留死图标。
+ */
+@Composable
+fun DnsQueryPage(state: AppState, onBack: () -> Unit) {
+    var domain by remember { mutableStateOf("") }
+    var qtype by remember { mutableStateOf("A") }
+    var busy by remember { mutableStateOf(false) }
+    var resultLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var resultSource by remember { mutableStateOf("") }
+    BackHandler { onBack() }
+    fun query() {
+        val name = domain.trim().removePrefix("https://").removePrefix("http://")
+            .substringBefore("/").substringBefore(":")
+        if (name.isBlank() || busy) return
+        busy = true
+        resultLines = emptyList()
+        resultSource = ""
+        AppScope.launch {
+            try {
+                if (state.running) {
+                    try {
+                        val data = Api.request(
+                            "GET",
+                            "/api/mihomo/dns/query?name=" + Api.enc(name) +
+                                "&type=" + qtype,
+                            timeoutMs = 10_000,
+                        )
+                        val answers = data.optJSONArray("Answer")
+                        val lines = mutableListOf<String>()
+                        if (answers != null) {
+                            for (i in 0 until answers.length()) {
+                                val a = answers.optJSONObject(i) ?: continue
+                                lines.add(
+                                    a.optString("data") +
+                                        "   TTL " + a.optInt("TTL", 0)
+                                )
+                            }
+                        }
+                        if (lines.isNotEmpty()) {
+                            resultLines = lines
+                            resultSource = "内核 DNS · $name · $qtype"
+                            return@launch
+                        }
+                    } catch (e: Exception) {
+                        // 内核不支持/失败落直连兜底
+                    }
+                }
+                val addrs = kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.IO
+                ) {
+                    java.net.InetAddress.getAllByName(name)
+                        .map { it.hostAddress ?: it.toString() }
+                }
+                resultLines = addrs.ifEmpty { listOf("无结果") }
+                resultSource = "系统直连解析 · $name" +
+                    if (state.running) "（内核查询无结果）" else "（内核未运行）"
+            } catch (e: Exception) {
+                resultLines = listOf("查询失败：" + (e.message ?: "未知错误"))
+                resultSource = name
+            } finally {
+                busy = false
+            }
+        }
+    }
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape)
+                    .background(SoftColor.copy(alpha = 0.55f))
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("‹", fontSize = 22.sp, color = TextMain)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text("DNS 查询", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                Text(
+                    if (state.running) "走内核 DNS" else "内核未运行，系统直连解析",
+                    fontSize = 12.5.sp, color = TextSub,
+                )
+            }
+        }
+        WhiteCard(contentPadding = 16.dp) {
+            OutlinedTextField(
+                value = domain,
+                onValueChange = { domain = it },
+                label = { Text("域名，如 www.google.com") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("A", "AAAA", "CNAME", "TXT", "MX").forEach { t ->
+                    val on = t == qtype
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(if (on) TealDark else SoftColor)
+                            .clickable { qtype = t }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            t, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (on) androidx.compose.ui.graphics.Color.White else TextSub,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { query() },
+                enabled = !busy && domain.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (busy) "查询中…" else "查询")
+            }
+        }
+        if (resultLines.isNotEmpty()) {
+            WhiteCard(contentPadding = 16.dp) {
+                Text(resultSource, fontSize = 12.5.sp, color = TextSub)
+                Spacer(Modifier.height(8.dp))
+                resultLines.forEach { line ->
+                    Text(
+                        line, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        color = TextMain,
+                        modifier = Modifier.padding(vertical = 3.dp),
+                    )
+                }
+            }
+        }
+    }
+}

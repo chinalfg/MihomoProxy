@@ -1,5 +1,7 @@
 package com.mihomobox.app.nativeui
 
+import com.mihomobox.app.TakeoverModeStore
+
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -770,6 +772,12 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
     var showLogLevel by remember { mutableStateOf(false) }
     var showDelayDialog by remember { mutableStateOf(false) }
     var showResetParams by remember { mutableStateOf(false) }
+    // TUN 栈（mips/system/mixed）：主页不再显示，移运行参数，接管为 TUN 时生效
+    var tunStackType by remember { mutableStateOf<String?>(null) }
+    var showTunStack by remember { mutableStateOf(false) }
+    // 接管方式（tun/ebpf/tproxy）：主页已删，移运行参数，切换重启内核
+    var takeoverMode by remember { mutableStateOf<String?>(null) }
+    var showTakeover by remember { mutableStateOf(false) }
 
     // ---- DNS / 嗅探（GET /api/kernel-settings；保存按 tab 只提交本页字段，后端合并保存）
     var ksBase by remember { mutableStateOf<JSONObject?>(null) }
@@ -860,6 +868,17 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                 delayProbeUrl = Api.request("GET", "/api/delay-probe").optString("url", "")
             } catch (e: Exception) {
                 // 读不到按自动显示，保存时后端会校验
+            }
+            try {
+                val tunData = Api.request("GET", "/api/tun-stack")
+                val ts = tunData.optString("tun_stack", "mips")
+                tunStackType = when (ts) { "system", "gvisor" -> "system"; "mixed" -> "mixed"; else -> "mips" }
+                val tk = tunData.optString("stack", "tun")
+                takeoverMode = if (tk == "ebpf" || tk == "tproxy") tk else "tun"
+                TakeoverModeStore.setMode(context, takeoverMode)
+            } catch (e: Exception) {
+                // 读不到显示 —，点选保存时后端校验；接管按本地镜像
+                if (takeoverMode == null) takeoverMode = TakeoverModeStore.getMode(context)
             }
         } else {
             loadKernelSettings()
@@ -1046,6 +1065,16 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                             }
                         }
                         ValueRow(p, "日志等级", ps.logLevel, busy == null) { showLogLevel = true }
+                        ValueRow(
+                            p, "接管方式",
+                            when (takeoverMode) { "ebpf" -> "eBPF"; "tproxy" -> "TProxy"; "tun" -> "TUN"; else -> "—" },
+                            busy == null,
+                            desc = "TUN 建 VPN，eBPF/TProxy 需 root，切换重启内核",
+                        ) { showTakeover = true }
+                        ValueRow(
+                            p, "TUN 栈", tunStackType ?: "—", busy == null,
+                            desc = "接管方式为 TUN 时生效，切换重启内核",
+                        ) { showTunStack = true }
                         ValueRow(p, "延迟测试超时", "$delayTimeout ms", busy == null) {
                             showDelayDialog = true
                         }
@@ -1340,6 +1369,152 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showLogLevel = false }) { Text("取消", color = p.sub) }
+            },
+        )
+    }
+    if (showTunStack) {
+        AlertDialog(
+            onDismissRequest = { showTunStack = false },
+            containerColor = p.card.copy(alpha = 0.92f),
+            titleContentColor = p.text,
+            textContentColor = p.text,
+            title = { Text("TUN 栈") },
+            text = {
+                Column {
+                    listOf(
+                        "mips" to "TCP 走协议栈、UDP 直通",
+                        "system" to "TCP 交手机内核、UDP 直通",
+                        "mixed" to "TCP+UDP 都走协议栈",
+                    ).forEach { (value, desc) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (value == tunStackType) p.primarySoft else Color.Transparent
+                                )
+                                .clickable(enabled = busy == null) {
+                                    showTunStack = false
+                                    if (value != tunStackType) {
+                                        busy = "tun-stack"
+                                        scope.launch {
+                                            try {
+                                                val res = Api.request(
+                                                    "PUT", "/api/tun-stack",
+                                                    JSONObject().put("tun_stack", value), 60_000,
+                                                )
+                                                tunStackType =
+                                                    res.optString("tun_stack", value).ifBlank { value }
+                                                toast(
+                                                    context,
+                                                    if (res.optString("restart_error").isNotEmpty())
+                                                        "TUN 栈已保存，但重启未生效：" + res.optString("restart_error")
+                                                    else if (res.optBoolean("restarted"))
+                                                        "TUN 栈已切换为 $value，内核已重启"
+                                                    else "TUN 栈已切换为 $value",
+                                                )
+                                            } catch (e: Exception) {
+                                                toast(context, friendlyError(e), long = true)
+                                            } finally {
+                                                busy = null
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(value, color = p.text)
+                                Text(desc, fontSize = 12.sp, color = p.sub)
+                            }
+                            if (value == tunStackType) {
+                                Text("✓", color = p.primary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showTunStack = false }) { Text("取消", color = p.sub) }
+            },
+        )
+    }
+    if (showTakeover) {
+        AlertDialog(
+            onDismissRequest = { showTakeover = false },
+            containerColor = p.card.copy(alpha = 0.92f),
+            titleContentColor = p.text,
+            textContentColor = p.text,
+            title = { Text("接管方式") },
+            text = {
+                Column {
+                    listOf(
+                        "tun" to "TUN · 系统 VPN 接管",
+                        "ebpf" to "eBPF · 需 root，不建 VPN",
+                        "tproxy" to "TProxy · 需 root，不建 VPN",
+                    ).forEach { (value, desc) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (value == takeoverMode) p.primarySoft else Color.Transparent
+                                )
+                                .clickable(enabled = busy == null) {
+                                    showTakeover = false
+                                    if (value != takeoverMode) {
+                                        busy = "takeover"
+                                        scope.launch {
+                                            try {
+                                                val res = Api.request(
+                                                    "PUT", "/api/tun-stack",
+                                                    JSONObject().put("stack", value), 60_000,
+                                                )
+                                                val stack = res.optString("stack", value)
+                                                takeoverMode =
+                                                    if (stack == "ebpf" || stack == "tproxy") stack else "tun"
+                                                TakeoverModeStore.setMode(context, takeoverMode)
+                                                val label = TakeoverModeStore.label(takeoverMode)
+                                                val suffix = if (takeoverMode == "tun") "" else "（需要 root）"
+                                                toast(
+                                                    context,
+                                                    if (res.optString("restart_error").isNotEmpty())
+                                                        "接管方式已切换为 $label$suffix，但重启未生效：" +
+                                                            res.optString("restart_error")
+                                                    else if (res.optBoolean("restarted"))
+                                                        "接管方式已切换为 $label$suffix，内核已重启"
+                                                    else "接管方式已切换为 $label$suffix",
+                                                )
+                                            } catch (e: Exception) {
+                                                toast(context, friendlyError(e), long = true)
+                                            } finally {
+                                                busy = null
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    when (value) { "ebpf" -> "eBPF"; "tproxy" -> "TProxy"; else -> "TUN" },
+                                    color = p.text,
+                                )
+                                Text(desc, fontSize = 12.sp, color = p.sub)
+                            }
+                            if (value == takeoverMode) {
+                                Text("✓", color = p.primary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showTakeover = false }) { Text("取消", color = p.sub) }
             },
         )
     }

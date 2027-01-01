@@ -26,9 +26,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -120,7 +126,7 @@ val TileColor: Color
 /** 旧版界面 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
  *  路径照抄 旧版界面 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
  *  不再用文字符号/实心 material 图标。 */
-enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES, CHIP }
+enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES, CHIP, CHAIN, ADD, BARS, QX_EDIT, QX_LIST, QX_PINWHEEL }
 
 @Composable
 fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
@@ -174,6 +180,12 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
                 circle(12f, 12f, 9f)
                 line(3f, 12f, 21f, 12f)
                 path {
+                    move(4.2f, 7.2f)
+                    cubicTo(8f * u, 9.2f * u, 16f * u, 9.2f * u, 19.8f * u, 7.2f * u)
+                    move(4.2f, 16.8f)
+                    cubicTo(8f * u, 14.8f * u, 16f * u, 14.8f * u, 19.8f * u, 16.8f * u)
+                }
+                path {
                     move(12f, 3f)
                     cubicTo(15.2f * u, 6.2f * u, 15.2f * u, 17.8f * u, 12f * u, 21f * u)
                     move(12f, 3f)
@@ -196,6 +208,57 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
                 }
                 listOf(10f, 14f).forEach { x -> line(x, 3f, x, 7f); line(x, 17f, x, 21f) }
                 listOf(10f, 14f).forEach { y -> line(3f, y, 7f, y); line(17f, y, 21f, y) }
+            }
+            // QX 规则行右侧链图标：两环相扣（左下环 + 右上环 + 中间连线）
+            LineIconKind.CHAIN -> {
+                circle(8.5f, 15.5f, 4.2f); circle(15.5f, 8.5f, 4.2f)
+                line(11f, 13f, 13f, 11f)
+            }
+            // QX 底栏原样描线：编辑方框铅笔 / ＋ / 流量实心柱 /
+            // 地球经纬线（GLOBE）/ 列表三线箭头 / 风车三叶
+            LineIconKind.QX_EDIT -> {
+                path {
+                    move(20f, 15f); to(20f, 20f); to(4f, 20f); to(4f, 4f); to(9f, 4f)
+                }
+                path {
+                    move(9f, 15f); to(17.5f, 6.5f)
+                    to(19.8f, 8.8f); to(11.3f, 17.3f)
+                    to(8.2f, 18.1f); close()
+                }
+                line(15.8f, 8.2f, 18.1f, 10.5f)
+            }
+            LineIconKind.ADD -> {
+                line(12f, 4.5f, 12f, 19.5f); line(4.5f, 12f, 19.5f, 12f)
+            }
+            LineIconKind.BARS -> {
+                listOf(4.2f to 13.5f, 10.4f to 9.5f, 16.6f to 5.5f).forEach { (x, top) ->
+                    drawRoundRect(
+                        color, topLeft = pt(x, top),
+                        size = androidx.compose.ui.geometry.Size(3.2f * u, (20f - top) * u),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(0.7f * u),
+                    )
+                }
+            }
+            LineIconKind.QX_LIST -> {
+                line(3.5f, 6f, 20.5f, 6f)
+                line(3.5f, 12f, 20.5f, 12f)
+                line(3.5f, 18f, 15f, 18f)
+                path { move(15.5f, 15.2f); to(20.5f, 18f); to(15.5f, 20.8f) }
+            }
+            LineIconKind.QX_PINWHEEL -> {
+                val blade = Color(0xFF12A9C7)
+                listOf(
+                    listOf(12f to 12f, 12f to 3.2f, 17.2f to 6.8f, 13.8f to 10.8f),
+                    listOf(12f to 12f, 19.8f to 16.5f, 14.8f to 19.6f, 12.6f to 14f),
+                    listOf(12f to 12f, 4.2f to 16.5f, 7.2f to 10.2f, 10.8f to 12.8f),
+                ).forEach { pts ->
+                    val path = Path()
+                    pts.forEachIndexed { i, (x, y) ->
+                        if (i == 0) path.move(x, y) else path.to(x, y)
+                    }
+                    path.close()
+                    drawPath(path, blade)
+                }
             }
         }
     }
@@ -339,30 +402,23 @@ object NativePageState {
     var connAuto: Boolean = true
     var logLevelFilter: String = "all"
     var logPaused: Boolean = false
-    // 首页出口/延迟手动刷新结果：切 tab 保留上次手动查到的值，不自动重查；
-    // 切节点/模式（egressTick 变化）或启停后作废，点刷新圈才重新查。
-    var homeEgress: JSONObject? = null
-    var homeLatency: JSONObject? = null
-    var homeProbeTickSeen: Int = -1
-    var homeProbeRunningSeen: Boolean? = null
     // 首页长操作忙碌态放进程级：切 tab 再回来按钮仍禁用，
     // 不会因 remember 重置而重复启停/重复测速（任务在 AppScope 跑）。
     val homePowerBusy = mutableStateOf(false)
-    val homeEgressBusy = mutableStateOf(false)
-    val homeLatencyBusy = mutableStateOf(false)
-    val homeStackBusy = mutableStateOf(false)
     val homeTunStackTypeBusy = mutableStateOf(false)
-    // 模式/接管切换序号：只认最后一次点击的结果，旧请求晚回不打回。
+    // 模式切换序号：只认最后一次点击的结果，旧请求晚回不打回。
     var homeModeSeq: Int = 0
-    var homeStackSeq: Int = 0
+    // QX 底栏直达：编辑=当前配置表单（十区），＋=添加节点/订阅导入
+    val profilesOpenForm = mutableStateOf(0)
+    val profilesOpenImport = mutableStateOf(0)
+    var profilesOpenFormSeen: Int = 0
+    var profilesOpenImportSeen: Int = 0
 }
 
 /** 全局共享状态：overview 轮询结果 + 当前节点名。 */
 class AppState {
     var overview by mutableStateOf<JSONObject?>(null)
     var nodeName by mutableStateOf("—")
-    // 切节点/切模式后递增，首页出口/延迟旧结果作废（手动刷新，不自动查）
-    var egressTick by mutableStateOf(0)
     val running: Boolean get() = overview?.optBoolean("running") == true
     // 模式乐观更新：点击立即高亮，不等 overview 轮询回来；失败回滚。
     var modeOverride by mutableStateOf<String?>(null)
@@ -492,6 +548,8 @@ fun AppShell(openPage: String? = null) {
     }
     var resProfile by remember { mutableStateOf("") }
     var resExtend by remember { mutableStateOf(false) }
+    // 首页 QX 大卡直达资源子页（如分流规则 -> rules），null 为资源根页
+    var resSection by remember { mutableStateOf<String?>(null) }
     // 子页返回键回上一级（资源页内部栈由其 BackHandler 先处理），不再直接退后台；
     // 抽屉打开时返回先关抽屉（ToolSheet 内部 BackHandler 处理）
     BackHandler(enabled = subPage != null && sheetPage == null) { subPage = null }
@@ -514,7 +572,7 @@ fun AppShell(openPage: String? = null) {
         OpenPageBus.request = null
     }
     LaunchedEffect(subPage) {
-        if (subPage != null && subPage !in setOf("traffic", "cores", "resources")) {
+        if (subPage != null && subPage !in setOf("traffic", "cores", "resources", "dns")) {
             subPage = null
         }
     }
@@ -546,7 +604,7 @@ fun AppShell(openPage: String? = null) {
 
     val foreground = rememberAppForeground()
 
-    // 2 秒轮询 overview 刷新运行状态/内存/CPU；失败静默。
+    // 2 秒轮询 overview 刷新运行状态；失败静默。
     LaunchedEffect(foreground) {
         if (!foreground) return@LaunchedEffect
         while (true) {
@@ -647,65 +705,71 @@ fun AppShell(openPage: String? = null) {
     Scaffold(
         containerColor = Color.Transparent,
         bottomBar = {
-            // 悬浮胶囊底栏（原版同款）：白底大圆角、左右/底部留边距
-            // 四项（首页/代理/订阅/设置）严格等宽：按可用宽均分算死每项宽度，选中项与未选同宽居中；
-            // 选中项不填浅蓝底，透明底、只有更亮更粗的白边
+            // QX 毛玻璃胶囊工具栏：半透明卡色（无模糊库，靠 alpha+阴影+发丝边，
+            // 背景图/页面色透出）、大圆角 34、左右/底部悬浮边距，选中青未选灰。
+            // QX 七图标功能：编辑=当前配置表单（十区）、
+            // ＋=添加节点/订阅、闪电=自定义 Host、流量=流量监控、
+            // 地球=DNS 查询、列表=请求列表（活跃连接）、风车=设置。
+            // 在首页大卡与策略组、订阅列表仍可达，功能不丢。
             BoxWithConstraints(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(CardColor)
-                    .border(1.dp, BorderColor, RoundedCornerShape(24.dp))
-                    .padding(8.dp)
+                    // 导航栏 inset 显式留出：手势条/三键导航下底栏不被压住，
+                    // Scaffold 按含 inset 的实测高给内容区预留，策略组卡不压底栏。
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .shadow(12.dp, RoundedCornerShape(40.dp), clip = false)
+                    .clip(RoundedCornerShape(40.dp))
+                    .background(
+                        LiveTheme.palette.card.copy(
+                            alpha = if (LiveTheme.palette.dark) 0.78f else 0.72f
+                        )
+                    )
+                    .border(1.dp, GlassBorder, RoundedCornerShape(40.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                val itemWidth = (maxWidth - 4.dp * (Tab.entries.size - 1)) / Tab.entries.size
+                val itemWidth = (maxWidth - 4.dp * 6) / 7
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                Tab.entries.forEach { t ->
-                    val selected = tab == t
-                    Column(
-                        Modifier
-                            .width(itemWidth)
-                            .clip(RoundedCornerShape(16.dp))
-                            // 透明底、只有白线：选中项亮白边，未选无底无边
-                            .background(Color.Transparent)
-                            .then(
-                                if (selected) {
-                                    Modifier.border(
-                                        width = 1.5.dp,
-                                        color = Color.White.copy(
-                                            alpha = if (LiveTheme.palette.dark) 0.75f else 0.95f
-                                        ),
-                                        shape = RoundedCornerShape(16.dp),
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .clickable {
-                                tab = t; subPage = null; sheetPage = null
-                            }
-                            .padding(top = 7.dp, bottom = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    QxToolbarItem(
+                        "编辑", LineIconKind.QX_EDIT,
+                        selected = tab == Tab.PROFILES && subPage == null,
+                        width = itemWidth,
                     ) {
-                        LineIcon(
-                            t.icon,
-                            color = if (selected) Teal else TextSub,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            t.label,
-                            fontSize = 11.sp,
-                            color = if (selected) Teal else TextSub,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        NativePageState.profilesOpenForm.value++
+                        tab = Tab.PROFILES; subPage = null; sheetPage = null
                     }
-                }
+                    QxToolbarItem(
+                        "添加", LineIconKind.ADD,
+                        selected = false, width = itemWidth,
+                    ) {
+                        NativePageState.profilesOpenImport.value++
+                        tab = Tab.PROFILES; subPage = null; sheetPage = null
+                    }
+                    QxToolbarItem(
+                        "自定义 Host", LineIconKind.BOLT,
+                        selected = sheetPage == "host", width = itemWidth,
+                    ) { sheetPage = "host" }
+                    QxToolbarItem(
+                        "流量", LineIconKind.BARS,
+                        selected = subPage == "traffic", width = itemWidth,
+                    ) { subPage = "traffic"; sheetPage = null }
+                    QxToolbarItem(
+                        "DNS", LineIconKind.GLOBE,
+                        selected = subPage == "dns", width = itemWidth,
+                    ) { subPage = "dns"; sheetPage = null }
+                    QxToolbarItem(
+                        "请求", LineIconKind.QX_LIST,
+                        selected = sheetPage == "conns", width = itemWidth,
+                    ) { sheetPage = "conns" }
+                    QxToolbarItem(
+                        "设置", LineIconKind.QX_PINWHEEL,
+                        selected = tab == Tab.SETTINGS && subPage == null,
+                        width = itemWidth,
+                    ) { tab = Tab.SETTINGS; subPage = null; sheetPage = null }
                 }
             }
         }
@@ -720,8 +784,9 @@ fun AppShell(openPage: String? = null) {
                 val back = { subPage = null }
                 when {
                     sub == "traffic" -> TrafficPage(back)
+                    sub == "dns" -> DnsQueryPage(state, back)
                     sub == "cores" -> CoreManagerPage(back)
-                    sub == "resources" -> ResourcesPage(resProfile, resExtend, back)
+                    sub == "resources" -> ResourcesPage(resProfile, resExtend, back, resSection)
                     // 未知深链页不写状态（组合期写状态会触发重组循环），
                     // 由下方 LaunchedEffect 清掉回主 tab。
                     else -> Unit
@@ -735,11 +800,14 @@ fun AppShell(openPage: String? = null) {
                     onOpenProxies = { tab = Tab.PROXIES },
                     onOpenTool = { label ->
                         when (label) {
+                            // QX 大卡：活跃连接/Host/日志开抽屉，流量进流量页；
+                            // 规则入口保留在订阅编辑器与配置资源页。
+                            // profile 传空串=当前启用配置，后端回填实际名，不用旧名。
                             "流量监控" -> subPage = "traffic"
-                            "内核管理" -> subPage = "cores"
                             "自定义 Host" -> sheetPage = "host"
                             "活跃连接" -> sheetPage = "conns"
                             "日志" -> sheetPage = "logs"
+                            "内核管理" -> subPage = "cores"
                             else -> Unit // 未知入口不误开日志抽屉
                         }
                     },
@@ -749,10 +817,11 @@ fun AppShell(openPage: String? = null) {
                     onOpenResources = { profile, extend ->
                         resProfile = profile
                         resExtend = extend
+                        resSection = null
                         subPage = "resources"
                     },
                 )
-                Tab.SETTINGS -> SettingsPage(state)
+                Tab.SETTINGS -> SettingsPage(state, onOpenCores = { subPage = "cores" })
             }
         }
     }
@@ -810,10 +879,156 @@ fun WhiteCard(modifier: Modifier = Modifier, contentPadding: androidx.compose.ui
     }
 }
 
+/** QX 规则徽章色：类型紫 / 策略橙 / FINAL 兜底绿（深浅主题共用，白字）。 */
+val QxBadgeType: Color = Color(0xFF6A4FD8)
+val QxBadgePolicy: Color = Color(0xFFF59E0B)
+val QxBadgeFinal: Color = Color(0xFF10B981)
+
+/** QX 规则行小徽章：实色底、白粗字、小圆角，静态绘制不订阅状态。 */
+@Composable
+fun QxBadge(text: String, color: Color) {
+    if (text.isBlank()) return
+    Box(
+        Modifier.clip(RoundedCornerShape(5.dp)).background(color)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            color = Color.White, maxLines = 1,
+        )
+    }
+}
+
+/** 策略徽章色：FINAL 兜底绿，其余橙。 */
+fun qxPolicyColor(type: String): Color =
+    if (type.equals("FINAL", ignoreCase = true)) QxBadgeFinal else QxBadgePolicy
+
+/**
+ * QX 横向彩色大卡：渐变底、圆角 18、白图标+标签、右上小齿轮，
+ * 选中描边（深色白边/浅色黑边）。静态绘制，无动画无状态订阅，
+ * 点击只走传入回调，不新增轮询/请求。
+ */
+@Composable
+private fun QxBigCard(
+    label: String,
+    icon: LineIconKind,
+    colors: List<Color>,
+    height: androidx.compose.ui.unit.Dp,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .height(height)
+            .then(
+                if (selected) {
+                    Modifier.shadow(8.dp, RoundedCornerShape(18.dp), clip = false)
+                } else {
+                    Modifier
+                }
+            )
+            .clip(RoundedCornerShape(18.dp))
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(colors))
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        width = 2.5.dp,
+                        color = if (LiveTheme.palette.dark) {
+                            Color.White.copy(alpha = 0.85f)
+                        } else {
+                            Color.Black.copy(alpha = 0.75f)
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        LineIcon(
+            LineIconKind.GEAR,
+            color = Color.White.copy(alpha = 0.55f),
+            modifier = Modifier.align(Alignment.TopEnd)
+                .padding(top = 7.dp, end = 8.dp).size(12.dp),
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            LineIcon(icon, color = Color.White, modifier = Modifier.size(30.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                color = Color.White, maxLines = 1,
+            )
+        }
+    }
+}
+
+
+/**
+ * QX 首页顶部开关：即原电源启停（同一 togglePower 逻辑），
+ * 开绿/关灰，忙碌时旋钮变转圈且禁用防连点。静态偏移无动画。
+ */
+@Composable
+private fun QxPowerSwitch(running: Boolean, busy: Boolean, onToggle: () -> Unit) {
+    Box(
+        Modifier
+            .size(width = 58.dp, height = 34.dp)
+            .clip(RoundedCornerShape(50))
+            .background(
+                when {
+                    running -> Color(0xFF22C55E)
+                    LiveTheme.palette.dark -> Color.White.copy(alpha = 0.22f)
+                    else -> Color.Black.copy(alpha = 0.18f)
+                }
+            )
+            .clickable(enabled = !busy) { onToggle() }
+            .padding(3.dp),
+        contentAlignment = if (running) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.size(28.dp).clip(CircleShape).background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    color = Color(0xFF12805C), modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+    }
+}
+
+/** QX 毛玻璃工具栏单项：图标+文字，选中青、未选灰。 */
+@Composable
+private fun QxToolbarItem(
+    label: String,
+    icon: LineIconKind,
+    selected: Boolean,
+    width: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    val qxTeal = if (LiveTheme.palette.dark) Color(0xFF2EC4C6) else Color(0xFF0AA5B5)
+    Column(
+        Modifier.width(width).clip(RoundedCornerShape(24.dp))
+            .background(Color.Transparent)
+            .clickable { onClick() }
+            .padding(top = 10.dp, bottom = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // QX 原样底栏只有图标、无文字标签
+        LineIcon(
+            icon, color = if (selected) qxTeal else TextSub,
+            modifier = Modifier.size(30.dp),
+        )
+    }
+}
 
 /**
  * 主页三合一卡的一行：左标签（定宽对齐）+ 右三胶囊。
- * 规则模式、接管方式与 TUN 栈共用，三行同高（58dp）、同大小。
+ * 规则模式（顶部）与接管方式共用。
  * 胶囊不填底色（选中也不用绿底），透明下只有白线；选中靠更亮更粗的
  * 白边 + 主文字色加粗区分，未选是 GlassBorder 细白边 + 次文字色。
  */
@@ -875,44 +1090,6 @@ private fun HomeSegRow(
     }
 }
 
-/** 刷新圈图标（出口/延迟手动刷新共用）：busy 时变淡且不可点。 */
-@Composable
-private fun RefreshCircleIcon(
-    busy: Boolean,
-    color: Color,
-    touchSize: androidx.compose.ui.unit.Dp,
-    iconSize: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit,
-) {
-    Box(
-        Modifier.size(touchSize).clip(CircleShape)
-            .clickable(enabled = !busy) { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        val iconColor = if (busy) color.copy(alpha = 0.4f) else color
-        androidx.compose.foundation.Canvas(Modifier.size(iconSize)) {
-            val sw = 1.6.dp.toPx()
-            val r = size.minDimension * 0.36f
-            val cx = size.width / 2
-            val cy = size.height / 2
-            drawArc(
-                color = iconColor,
-                startAngle = -40f,
-                sweepAngle = 300f,
-                useCenter = false,
-                topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
-                size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                style = Stroke(width = sw, cap = StrokeCap.Round),
-            )
-            // 箭头：弧线起点（右上）处两短线
-            val ax = cx + r * 0.77f
-            val ay = cy - r * 0.64f
-            drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.55f, ay - r * 0.08f), sw, StrokeCap.Round)
-            drawLine(iconColor, androidx.compose.ui.geometry.Offset(ax, ay), androidx.compose.ui.geometry.Offset(ax - r * 0.05f, ay + r * 0.55f), sw, StrokeCap.Round)
-        }
-    }
-}
-
 @Composable
 private fun HomePage(
     state: AppState,
@@ -922,163 +1099,9 @@ private fun HomePage(
 ) {
     val context = LocalContext.current
     var busy by remember { NativePageState.homePowerBusy }
-    var tunStack by remember { mutableStateOf<String?>(null) } // 接管方式 tun/ebpf/tproxy，null=未拉到先不亮
-    var tunStackType by remember { mutableStateOf<String?>(null) } // TUN 栈 mips/system/mixed，null=未拉到先不亮
-    var tunStackTypeBusy by remember { NativePageState.homeTunStackTypeBusy }
-    var egress by remember { mutableStateOf(NativePageState.homeEgress) }
-    var egressBusy by remember { NativePageState.homeEgressBusy }
-    var egressFailed by remember { mutableStateOf(false) }
-    // 延迟卡：Baidu/Cloudflare/Google 三站实测（后端 /api/latency），手动刷新
-    var latency by remember { mutableStateOf(NativePageState.homeLatency) }
-    var latencyBusy by remember { NativePageState.homeLatencyBusy }
-    // 实时流量：运行中每秒拉累计量，差值算速率，历史留 40 个点画折线
-    var downTotal by remember { mutableStateOf(0.0) }
-    var upTotal by remember { mutableStateOf(0.0) }
-    var connCount by remember { mutableStateOf(0) }
-    var downSpeed by remember { mutableStateOf(0.0) }
-    var upSpeed by remember { mutableStateOf(0.0) }
-    var speedHist by remember { mutableStateOf<List<Float>>(emptyList()) }
-    // 启停才清零（退后台/开抽屉不清历史，回前台折线还在）
-    LaunchedEffect(state.running) {
-        downSpeed = 0.0; upSpeed = 0.0; speedHist = emptyList()
-        if (!state.running) {
-            downTotal = 0.0; upTotal = 0.0; connCount = 0
-        }
-    }
-    // 只在前台且首页可见（无抽屉覆盖）时每秒拉；退后台/息屏/开抽屉即停，
-    // 回前台重启 effect 立即拉一次。prev 随 effect 重建，不会拿后台
-    // 期间的累计差算出假速率尖峰。
-    LaunchedEffect(state.running, visible) {
-        if (!state.running || !visible) {
-            downSpeed = 0.0; upSpeed = 0.0
-            return@LaunchedEffect
-        }
-        var prevDown = -1.0
-        var prevUp = -1.0
-        var prevAt = 0L
-        while (true) {
-            try {
-                val t = Api.request("GET", "/api/traffic-summary")
-                val d = t.optDouble("downloadTotal", 0.0)
-                val u = t.optDouble("uploadTotal", 0.0)
-                val now = System.currentTimeMillis()
-                if (prevDown >= 0 && now > prevAt) {
-                    val dt = (now - prevAt) / 1000.0
-                    downSpeed = (d - prevDown).coerceAtLeast(0.0) / dt
-                    upSpeed = (u - prevUp).coerceAtLeast(0.0) / dt
-                    speedHist = (speedHist + downSpeed.toFloat()).takeLast(40)
-                }
-                prevDown = d; prevUp = u; prevAt = now
-                downTotal = d; upTotal = u
-                connCount = t.optInt("connections", 0)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 下一秒再试，速率保持
-            }
-            delay(1000)
-        }
-    }
-    LaunchedEffect(Unit) {
-        val seqAtStart = NativePageState.homeStackSeq
-        try {
-            // 初始高亮跟后端实际接管方式走，并同步本地镜像给 VpnService；
-            // 加载期间用户已手动切换则不覆盖新选择。
-            val tunData = Api.request("GET", "/api/tun-stack")
-            if (seqAtStart != NativePageState.homeStackSeq) return@LaunchedEffect
-            val stack = tunData.optString("stack", "tun")
-            tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-            val ts = tunData.optString("tun_stack", "mips")
-            tunStackType = when (ts) { "system", "gvisor" -> "system"; "mixed" -> "mixed"; else -> "mips" } // 旧 gvisor 已由 system 替换
-            TakeoverModeStore.setMode(context, tunStack)
-        } catch (e: Exception) {
-            if (seqAtStart == NativePageState.homeStackSeq && tunStack == null) {
-                tunStack = TakeoverModeStore.getMode(context) // 拉不到按本地镜像
-            }
-        }
-    }
-    // 出口/延迟改手动刷新（省 CPU）：进主页、停留、失败都不自动查，
-    // 只点各自的刷新圈才发请求。切节点/模式（egressTick）或启停后
-    // 旧结果作废清空，等手动刷新，不再显示旧出口/旧延迟。
-    LaunchedEffect(state.egressTick, state.running) {
-        val tickSeen = NativePageState.homeProbeTickSeen
-        val runningSeen = NativePageState.homeProbeRunningSeen
-        if (tickSeen == -1) {
-            NativePageState.homeProbeTickSeen = state.egressTick
-            NativePageState.homeProbeRunningSeen = state.running
-        } else if (tickSeen != state.egressTick || runningSeen != state.running) {
-            NativePageState.homeProbeTickSeen = state.egressTick
-            NativePageState.homeProbeRunningSeen = state.running
-            egress = null
-            latency = null
-            egressFailed = false
-            NativePageState.homeEgress = null
-            NativePageState.homeLatency = null
-        }
-    }
-
-    fun refreshEgress() {
-        if (egressBusy) return
-        egressBusy = true
-        egressFailed = false
-        val tickAtStart = state.egressTick
-        val runningAtStart = state.running
-        AppScope.launch {
-            try {
-                // 后端 egress 有 5 分钟缓存，手动刷新必须 refresh=1 才不拿旧数据
-                val data = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 20_000)
-                // 查询期间切了节点/模式/启停：旧出口作废，不回填
-                if (tickAtStart != state.egressTick || runningAtStart != state.running) {
-                    return@launch
-                }
-                egress = data
-                NativePageState.homeEgress = data
-                // 两路都空算失败（停止时国外为空是正常的，国内有值即成功）
-                egressFailed = data.optJSONObject("direct") == null &&
-                    data.optJSONObject("proxied") == null
-            } catch (e: CancellationException) {
-                // 取消静默
-            } catch (e: Exception) {
-                if (tickAtStart == state.egressTick && runningAtStart == state.running) {
-                    egress = null
-                    NativePageState.homeEgress = null
-                    egressFailed = true
-                }
-            } finally {
-                egressBusy = false
-            }
-        }
-    }
-
-    fun refreshLatency() {
-        if (latencyBusy) return
-        latencyBusy = true
-        val tickAtStart = state.egressTick
-        val runningAtStart = state.running
-        AppScope.launch {
-            try {
-                // 后端运行中走混合端口按规则分流，没跑直连测；
-                // 单站超时回 null 显示「超时」
-                val data = Api.request("GET", "/api/latency", timeoutMs = 9_000)
-                if (tickAtStart != state.egressTick || runningAtStart != state.running) {
-                    return@launch
-                }
-                latency = data
-                NativePageState.homeLatency = data
-            } catch (e: CancellationException) {
-                // 取消静默
-            } catch (e: Exception) {
-                if (tickAtStart == state.egressTick && runningAtStart == state.running) {
-                    // 整请求失败：三格显示「超时」，不留旧值装作刚测的
-                    latency = JSONObject()
-                    NativePageState.homeLatency = latency
-                }
-            } finally {
-                latencyBusy = false
-            }
-        }
-    }
-
+    var modeFoldOpen by remember { mutableStateOf(false) } // 规则模式折叠（节点行后）
+    var expandedGroup by remember { mutableStateOf<String?>(null) } // 首页策略组展开
+    var switchingHomeNode by remember { mutableStateOf<String?>(null) }
     fun togglePower() {
         if (busy) return
         busy = true
@@ -1128,7 +1151,6 @@ private fun HomePage(
         val prev = state.mode
         val seq = ++NativePageState.homeModeSeq
         state.modeOverride = m // 立即高亮，不等网络
-        state.egressTick++
         AppScope.launch {
             try {
                 // 后端存档 + 热转发内核 PATCH /configs，dance-rs 支持
@@ -1156,95 +1178,32 @@ private fun HomePage(
         }
     }
 
-    fun switchStack(choice: String) {
-        // 接管方式三选一：TUN 建 VPN，eBPF/TProxy 不建（需 root）。
-        // 切换中（含切 tab 返回）不接受新点击，防并发 PUT 乱序落盘。
-        if (choice == tunStack || NativePageState.homeStackBusy.value) return
-        val prev = tunStack
-        val seq = ++NativePageState.homeStackSeq
-        NativePageState.homeStackBusy.value = true
-        tunStack = choice // 先高亮，失败回滚
-        TakeoverModeStore.setMode(context, choice)
-        AppScope.launch {
-            try {
-                val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice), 60_000)
-                val stack = res.optString("stack", choice)
-                tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-                TakeoverModeStore.setMode(context, tunStack)
-                val label = TakeoverModeStore.label(tunStack)
-                val suffix = if (tunStack == "tun") "" else "（需要 root）"
-                val rerr = res.optString("restart_error")
-                val restartSuffix = if (rerr.isNotEmpty()) "，但重启未生效：$rerr" else if (res.optBoolean("restarted")) "，内核已重启" else ""
-                Toast.makeText(context, "接管方式已切换为 $label$suffix$restartSuffix", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                if (seq == NativePageState.homeStackSeq) {
-                    tunStack = prev
-                    if (prev != null) TakeoverModeStore.setMode(context, prev)
-                    showErrorToast(context, e, long = false)
-                }
-            } finally {
-                NativePageState.homeStackBusy.value = false
-            }
-        }
-    }
-
-    fun switchTunStackType(choice: String) {
-        // TUN 栈三选一（主页三合一卡第三行）：
-        // system TCP 交手机内核终止、UDP 直通；mixed TCP+UDP 都走协议栈；
-        // mips TCP 走协议栈、UDP 直通。旧 gvisor 已由 system 替换。
-        // 接管方式为 TUN 时生效，切换后后端自动重启内核。
-        if (choice == tunStackType || tunStackTypeBusy) return
-        val prev = tunStackType
-        tunStackType = choice // 先高亮，失败回滚
-        tunStackTypeBusy = true
-        AppScope.launch {
-            try {
-                val res = Api.request(
-                    "PUT", "/api/tun-stack",
-                    JSONObject().put("tun_stack", choice), 60_000,
-                )
-                tunStackType = res.optString("tun_stack", choice).ifBlank { choice }
-                Toast.makeText(
-                    context,
-                    if (res.optString("restart_error").isNotEmpty()) {
-                        "TUN 栈已保存，但重启未生效：" + res.optString("restart_error")
-                    } else if (res.optBoolean("restarted")) {
-                        "TUN 栈已切换为 $choice，内核已重启"
-                    } else {
-                        "TUN 栈已切换为 $choice"
-                    },
-                    Toast.LENGTH_SHORT,
-                ).show()
-            } catch (e: Exception) {
-                tunStackType = prev
-                showErrorToast(context, e, long = false)
-            } finally {
-                tunStackTypeBusy = false
-            }
-        }
-    }
-
-    val dark = LiveTheme.palette.dark
     val greenMain = Color(0xFF12805C)
 
-    // 首页排版（无地球）：标题+内核运行状态/内核名 / 状态卡（电源·内存·CPU·出口手动刷新）/
-    // 规则模式+接管方式+TUN 栈三合一卡（三行同高）/ 实时流量+延迟合框 / 快捷入口。
+    // 首页排版（QX 皮肤）：已停止/运行中大字+右侧开关 / 横向彩色大卡（节点·活跃连接·日志·内核管理）/ 策略组卡占满主体。内存·CPU·国内国外出口、
+    // 实时流量、接管方式、运行时长、延迟小卡已删。
+    // 大卡占高靠状态卡压缩（统计三格并一行、出口并入电源行）腾出，总高不增。
     // 一屏固定不滚动。固定间距（SpaceBetween 在内容超高时会算出负间距、
-    // 卡片互相叠压），剩余高度全进实时流量卡的折线区，满屏不留白也不叠。
+    // 卡片互相叠压），剩余高度全给策略组卡。
     // 底栏由 Scaffold 预留高度、内容区不与底栏重叠；但屏矮/字体放大时
-    // 固定卡片总高可能超限，把快捷入口文字挤出内容区压到底栏下。
-    // 可用高不足时切紧凑档（间距/三合一行高/快捷入口图标同步收），
-    // 剩余高度仍全进实时流量折线，底部文字始终完整露出。
+    // 固定卡片总高可能超限，把策略组卡挤出内容区压到底栏下。
+    // 可用高不足时切紧凑档（间距同步收），
+    // 底部文字始终完整露出。
     // 卡片外圈与代理组 WhiteCard 一致：无阴影、只有 1dp 白边（GlassBorder），
     // 有背景图时不再有一圈灰色阴影压在图上。
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compactHome = maxHeight < 780.dp
-    val segRowHeight = if (compactHome) 52.dp else 58.dp
+    val tightHome = maxHeight < 680.dp
+    val qxCardHeight = when {
+        tightHome -> 60.dp
+        compactHome -> 68.dp
+        else -> 84.dp
+    }
     Column(
         Modifier
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 8.dp)
-            .padding(bottom = 4.dp),
+            .padding(bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(if (compactHome) 8.dp else 10.dp),
     ) {
         // 内核名（overview.core.name + 版本）移到置顶标题下面，
@@ -1263,16 +1222,25 @@ private fun HomePage(
             }
         }
         val coreLabel = coreName + if (versionLabel.isNotBlank()) " $versionLabel" else ""
-        // 页头：标题 + 下面一行「● 运行状态 内核名 版本」（设置在底栏，
-        // 右上三条杠已去掉）。规则/全局/直连不再置顶小胶囊，
-        // 与接管方式、TUN 栈三行同大小做成一张整体卡（见状态卡下方）。
-        Column {
-            Text(
-                "Mihomo Proxy", fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                color = TextMain, maxLines = 1,
-            )
+        // QX 页头（截图布局）：左侧「已停止/运行中」大字 + 右侧开关启停，
+        // 下方一行订阅名 · 当前节点 · 模式 · 内核名版本，信息不丢。
+        // 开关走原 togglePower（忙碌禁用防连点），状态卡里不再放电源圆。
+        val activeProfile = state.overview?.optString("active", "")?.ifBlank { "—" } ?: "—"
+        Column(Modifier.padding(horizontal = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (busy) "处理中…" else if (state.running) "运行中" else "已停止",
+                    fontSize = if (compactHome) 25.sp else 28.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextMain, maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                QxPowerSwitch(
+                    running = state.running, busy = busy,
+                ) { togglePower() }
+            }
             Row(
-                Modifier.padding(top = 2.dp),
+                Modifier.padding(top = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -1281,425 +1249,253 @@ private fun HomePage(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (busy) "处理中…" else if (state.running) "运行中" else "已停止",
+                    (if (activeProfile == "—") "Mihomo Proxy" else activeProfile) +
+                        " · " + (if (state.running) state.nodeName else "—") +
+                        " · " + coreLabel,
                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    color = TextMain, maxLines = 1,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    coreLabel,
-                    color = TextSub, fontSize = 13.sp, maxLines = 1,
+                    color = TextSub, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-            }
-        }
-        // 状态卡（替代原地球留白）：电源 + 当前配置/当前节点/
-        // 运行时长/内存/CPU + 国内·国外出口（手动刷新）。
-        val mem = state.overview?.optLong("mem_mib", 0) ?: 0
-        val cpu = state.overview?.optDouble("cpu", 0.0) ?: 0.0
-        val uptimeSec = state.overview?.optInt("uptime", 0) ?: 0
-        val uptimeLabel = when {
-            !state.running -> "—"
-            uptimeSec >= 3600 -> "${uptimeSec / 3600}小时${(uptimeSec % 3600) / 60}分"
-            uptimeSec >= 60 -> "${uptimeSec / 60}分${uptimeSec % 60}秒"
-            else -> "${uptimeSec}秒"
-        }
-        val activeProfile = state.overview?.optString("active", "")?.ifBlank { "—" } ?: "—"
-        fun egressLabel(info: JSONObject?): String {
-            val label = info?.optString("label", "") ?: ""
-            return label.ifBlank {
-                when {
-                    egressBusy -> "正在获取…"
-                    egressFailed -> "获取失败，点刷新重试"
-                    else -> "点刷新获取"
-                }
-            }
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardColor)
-                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
-                .padding(horizontal = 18.dp, vertical = if (compactHome) 10.dp else 14.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 电源：开绿渐变 / 关黑渐变，56dp 圆
-                Box(
-                    Modifier
-                        .size(60.dp)
-                        .shadow(10.dp, CircleShape, clip = false)
-                        .clip(CircleShape)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.linearGradient(
-                                if (state.running) {
-                                    listOf(Color(0xFF34D399), Color(0xFF12805C))
-                                } else {
-                                    listOf(Color(0xFF3A3F3D), Color(0xFF141716))
-                                }
-                            )
-                        )
-                        .clickable(enabled = !busy) { togglePower() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(34.dp))
-                    } else {
-                        androidx.compose.foundation.Canvas(Modifier.size(34.dp)) {
-                            val r = size.minDimension * 0.36f
-                            val cx = size.width / 2
-                            val cy = size.height / 2 + r * 0.18f
-                            drawArc(
-                                color = Color.White,
-                                startAngle = -55f,
-                                sweepAngle = 290f,
-                                useCenter = false,
-                                topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
-                                size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                    width = 2.6.dp.toPx(),
-                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                                ),
-                            )
-                            drawLine(
-                                color = Color.White,
-                                start = androidx.compose.ui.geometry.Offset(cx, cy - r * 1.25f),
-                                end = androidx.compose.ui.geometry.Offset(cx, cy - r * 0.1f),
-                                strokeWidth = 2.6.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    // 运行状态和内核名已移到置顶标题下面，卡里不再重复；
-                    // 模式只在下方三合一卡的「规则模式」行选。
-                    Text(
-                        "当前配置 $activeProfile",
-                        color = TextSub, fontSize = 13.5.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "当前节点 " + if (state.running) state.nodeName else "—",
-                        color = TextSub, fontSize = 13.5.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-
-            // 运行时长 / 内存 / CPU 三格（内存与 CPU 分开，同置顶口径）
-            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.Top) {
-                val cells = listOf(
-                    "运行时长" to uptimeLabel,
-                    "内存" to if (state.running) "$mem MB" else "—",
-                    "CPU" to if (state.running) {
-                        String.format(java.util.Locale.US, "%.1f", cpu) + "%"
-                    } else "—",
-                )
-                cells.forEachIndexed { i, (label, value) ->
-                    if (i > 0) {
-                        Box(
-                            Modifier.padding(horizontal = 10.dp).width(1.dp).height(34.dp)
-                                .background(BorderColor)
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(label, fontSize = 12.sp, color = TextSub, maxLines = 1)
-                        Text(
-                            value, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
-                            color = TextMain, maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            Box(
-                Modifier.fillMaxWidth().padding(top = 12.dp).height(1.dp)
-                    .background(BorderColor)
-            )
-
-            // 国内 / 国外出口：手动刷新，右侧刷新圈（无网络检测胶囊），两行占满卡宽
-            Row(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("国内 ", fontSize = 12.sp, color = TextSub, maxLines = 1)
-                        Text(
-                            egressLabel(egress?.optJSONObject("direct")),
-                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = greenMain,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        Modifier.padding(top = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("国外 ", fontSize = 12.sp, color = TextSub, maxLines = 1)
-                        Text(
-                            egressLabel(egress?.optJSONObject("proxied")),
-                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = greenMain,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-                // 网络检测刷新圈：点一下才查国内/国外出口
-                RefreshCircleIcon(
-                    busy = egressBusy,
-                    color = TextSub,
-                    touchSize = 32.dp,
-                    iconSize = 19.dp,
-                    onClick = { refreshEgress() },
-                )
-            }
-        }
-
-        // 三合一整体卡：规则模式 / 接管方式 / TUN 栈，三行同高（58dp）、
-        // 标签定宽对齐，行间发丝线分隔，不再是三张分开的卡。
-        // 规则模式由原置顶小胶囊改成与接管方式一样的三胶囊行（规则/全局/直连）；
-        // TUN 栈（mips/system/mixed）占原延迟行位置，延迟在实时流量合框下半。
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardColor)
-                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-        ) {
-            HomeSegRow(
-                rowHeight = segRowHeight,
-                label = "规则模式",
-                options = listOf("rule" to "规则", "global" to "全局", "direct" to "直连"),
-                selected = state.mode,
-                dark = dark,
-                onSelect = { switchMode(it) },
-            )
-            Box(
-                Modifier.fillMaxWidth().height(1.dp)
-                    .background(BorderColor)
-            )
-            HomeSegRow(
-                rowHeight = segRowHeight,
-                label = "接管方式",
-                options = listOf("tun" to "TUN", "ebpf" to "eBPF", "tproxy" to "TProxy"),
-                selected = tunStack,
-                dark = dark,
-                onSelect = { switchStack(it) },
-            )
-            Box(
-                Modifier.fillMaxWidth().height(1.dp)
-                    .background(BorderColor)
-            )
-            // TUN 栈行（原延迟行位置，与上两行同高）：mips/system/mixed 三胶囊，
-            // 接管方式为 TUN 时生效。
-            HomeSegRow(
-                rowHeight = segRowHeight,
-                label = "TUN 栈",
-                options = listOf("mips" to "mips", "system" to "system", "mixed" to "mixed"),
-                selected = tunStackType,
-                dark = dark,
-                onSelect = { switchTunStackType(it) },
-            )
-        }
-
-        // 实时流量+延迟合框：一张卡，上面标题+连接胶囊 / 折线 /
-        // 下载·上传·累计三格，发丝线下接延迟行（标签+刷新 / 三站）。
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardColor)
-                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
-                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("实时流量", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                Spacer(Modifier.weight(1f))
+                // 规则模式折叠：当前节点行后面，点开上下展开选规则/全局/直连
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        // 透明底、只有白线：与规则/接管胶囊一致，不用绿底
-                        .border(
-                            width = 1.5.dp,
-                            color = Color.White.copy(alpha = if (dark) 0.75f else 0.95f),
-                            shape = RoundedCornerShape(50),
-                        )
-                        .clickable { onOpenTool("活跃连接") }
-                        .padding(horizontal = 16.dp, vertical = 7.dp)
+                        .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                        .clickable { modeFoldOpen = !modeFoldOpen }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        "连接 $connCount ›", fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1,
-                    )
-                }
-            }
-            // 旧版 drawAgSpark：高 10、距标题 6，绿线 + 纵向渐变填充（.26→0），
-            // y = h - (v/max)*h*0.8 - 底部留白，max 至少 1024，无数据画贴底平线
-            Spacer(Modifier.height(6.dp))
-            androidx.compose.foundation.Canvas(
-                Modifier.fillMaxWidth().weight(1f),
-            ) {
-                val data = if (speedHist.size > 1) speedHist else listOf(0f, 0f)
-                val maxV = maxOf(data.maxOrNull() ?: 0f, 1024f)
-                val stepX = size.width / (data.size - 1)
-                val line = Path()
-                data.forEachIndexed { i, v ->
-                    val x = i * stepX
-                    val y = size.height - (v / maxV) * size.height * 0.8f -
-                        size.height * 0.0625f
-                    if (i == 0) line.moveTo(x, y) else line.lineTo(x, y)
-                }
-                val fill = Path()
-                fill.addPath(line)
-                fill.lineTo(size.width, size.height)
-                fill.lineTo(0f, size.height)
-                fill.close()
-                drawPath(
-                    fill,
-                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(greenMain.copy(alpha = 0.26f), greenMain.copy(alpha = 0f)),
-                        startY = 0f,
-                        endY = size.height,
-                    ),
-                )
-                drawPath(
-                    line, color = greenMain,
-                    style = Stroke(
-                        width = 1.7.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                )
-            }
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.Top) {
-                val cells = listOf(
-                    Triple("↓ 下载", fmtBytes(downSpeed) + "/s", greenMain),
-                    Triple("↑ 上传", fmtBytes(upSpeed) + "/s", Color(0xFF2563EB)),
-                    Triple("累计", fmtBytes(downTotal + upTotal), TextMain),
-                )
-                cells.forEachIndexed { i, (label, value, color) ->
-                    if (i > 0) {
-                        Box(
-                            Modifier.padding(horizontal = 10.dp).width(1.dp).height(34.dp)
-                                .background(BorderColor)
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(label, fontSize = 12.sp, color = TextSub, maxLines = 1)
-                        Text(
-                            value, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
-                            color = color, maxLines = 1,
-                        )
-                    }
-                }
-            }
-            // 发丝线分隔流量与延迟（合框，不再是两张卡）
-            Box(
-                Modifier.fillMaxWidth().padding(top = 12.dp).height(1.dp)
-                    .background(BorderColor)
-            )
-            // 延迟行（合框下半）：标签+刷新图标 / Baidu·Cloudflare·Google 三格，
-            // 手动刷新，点刷新圈才测。
-            Row(
-                Modifier.fillMaxWidth().height(segRowHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.width(62.dp)) {
-                    Text(
-                        "延迟", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        modeLabel(state.mode) + if (modeFoldOpen) " ▴" else " ▾",
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                         color = TextMain, maxLines = 1,
                     )
-                    Row(Modifier.padding(top = 2.dp)) {
-                        // 刷新圈：点一下才重测三站
-                        RefreshCircleIcon(
-                            busy = latencyBusy,
-                            color = TextSub,
-                            touchSize = 24.dp,
-                            iconSize = 17.dp,
-                            onClick = { refreshLatency() },
-                        )
-                    }
                 }
-                Spacer(Modifier.width(10.dp))
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    val sites = listOf("Baidu" to "baidu", "Cloudflare" to "cloudflare", "Google" to "google")
-                    sites.forEachIndexed { i, (label, key) ->
-                        if (i > 0) {
-                            Box(
-                                Modifier.padding(horizontal = 6.dp).width(1.dp).height(36.dp)
-                                    .background(BorderColor)
-                            )
-                        }
-                        val data = latency
-                        val ms = if (data == null || data.isNull(key)) 0L else data.optLong(key, 0)
-                        val (value, color) = when {
-                            data == null && latencyBusy -> "测速中" to TextSub
-                            data == null -> "—" to TextSub
-                            ms <= 0 -> "超时" to Color(0xFFE5484D)
-                            ms >= 500 -> "$ms ms" to Color(0xFFE5484D)
-                            else -> "$ms ms" to Color(0xFF2563EB)
-                        }
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(label, fontSize = 11.5.sp, color = TextSub, maxLines = 1)
+            }
+            if (modeFoldOpen) {
+                Row(
+                    Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("rule" to "规则", "global" to "全局", "direct" to "直连").forEach { (value, label) ->
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (state.mode == value) Color(0xFF12805C)
+                                    else CardColor
+                                )
+                                .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                                .clickable {
+                                    switchMode(value)
+                                    modeFoldOpen = false
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
-                                value, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
-                                color = color, maxLines = 1,
-                                modifier = Modifier.padding(top = 1.dp),
+                                label, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.mode == value) Color.White else TextMain,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
             }
         }
-
-        Text(
-            "快捷入口", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
-            modifier = Modifier.padding(start = 4.dp),
-        )
+        // QX 横向彩色大卡：节点/活跃连接/日志/内核管理（流量监控/自定义 Host 已移底栏）。
+        // 节点进代理页，活跃连接/日志开抽屉，内核管理进独立页。
         Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 快捷入口图标无底色（透明），只保留图标本身颜色
-            listOf(
-                Triple("流量监控", LineIconKind.GLOBE, TealDark),
-                Triple(
-                    "自定义 Host", LineIconKind.BOLT,
-                    if (dark) Color(0xFFE4B45C) else Color(0xFFA9771C),
-                ),
-                Triple(
-                    "日志", LineIconKind.RULES,
-                    if (dark) Color(0xFFB6A4FF) else Color(0xFF6D4EE8),
-                ),
-                Triple(
-                    "内核管理", LineIconKind.CHIP,
-                    if (dark) Color(0xFF7FD1C0) else Color(0xFF12836F),
-                ),
-            ).forEach { (label, kind, iconColor) ->
+            QxBigCard(
+                label = "节点", icon = LineIconKind.PROXY,
+                colors = listOf(Color(0xFF35C8C0), Color(0xFF1FB3AC)),
+                height = qxCardHeight, selected = state.running,
+                modifier = Modifier.width(104.dp),
+            ) { onOpenProxies() }
+            QxBigCard(
+                label = "活跃连接", icon = LineIconKind.QX_LIST,
+                colors = listOf(Color(0xFF7B4FE0), Color(0xFF5B2FD6)),
+                height = qxCardHeight, selected = false,
+                modifier = Modifier.width(104.dp),
+            ) { onOpenTool("活跃连接") }
+            QxBigCard(
+                label = "日志", icon = LineIconKind.RULES,
+                colors = listOf(Color(0xFF4F7FE0), Color(0xFF2F5BD6)),
+                height = qxCardHeight, selected = false,
+                modifier = Modifier.width(104.dp),
+            ) { onOpenTool("日志") }
+            QxBigCard(
+                label = "内核管理", icon = LineIconKind.CHIP,
+                colors = listOf(Color(0xFFFF9F43), Color(0xFFF57C00)),
+                height = qxCardHeight, selected = false,
+                modifier = Modifier.width(104.dp),
+            ) { onOpenTool("内核管理") }
+        }
+        // QX 策略组（首页带策略组）：组名/类型/节点数/当前选择/延迟，
+        // 数据走预热缓存不加轮询，点行在首页展开节点点选、再点收起，
+        // 不跳代理页（「全部 ›」才进代理页）。卡片按内容高度收紧，
+        // 不占满剩余高度留大片空白；组多/展开时卡内列表限高滚动。
+        val homeGroups = NativePageState.proxyGroupsCache.orEmpty()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(24.dp))
+                .background(CardColor)
+                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                .padding(horizontal = 16.dp, vertical = if (compactHome) 6.dp else 8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpenProxies() }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("策略组", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (homeGroups.isEmpty()) "暂无" else "${homeGroups.size} 组",
+                    fontSize = 12.sp, color = TextSub, maxLines = 1,
+                )
+                Spacer(Modifier.weight(1f))
+                Text("全部 ›", fontSize = 12.5.sp, color = TextSub, maxLines = 1)
+            }
+            if (homeGroups.isEmpty()) {
+                Text(
+                    if (state.running) "策略组加载中，点节点页查看" else "内核未运行，启动后显示策略组",
+                    fontSize = 12.5.sp, color = TextSub, maxLines = 1,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            } else {
                 Column(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(CardColor)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
-                        .clickable { onOpenTool(label) }
-                        .padding(vertical = if (compactHome) 7.dp else 9.dp, horizontal = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = if (compactHome) 380.dp else 460.dp)
+                        .verticalScroll(rememberScrollState()),
                 ) {
-                    Box(
-                        Modifier.size(if (compactHome) 34.dp else 38.dp),
-                        contentAlignment = Alignment.Center,
+                homeGroups.forEach { g ->
+                    val delayMs = NativePageState.proxyDelays[g.now]
+                    val groupExpanded = expandedGroup == g.name
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            expandedGroup = if (groupExpanded) null else g.name
+                        }
+                            .padding(vertical = if (compactHome) 4.dp else 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LineIcon(kind, color = iconColor, modifier = Modifier.size(24.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                g.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${g.type.uppercase()} · ${g.all.size} 个节点",
+                                fontSize = 11.5.sp, color = TextSub, maxLines = 1,
+                            )
+                        }
+                        Text(
+                            g.now.ifBlank { "未选择" }, fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold, color = greenMain,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 130.dp),
+                        )
+                        if (delayMs != null && delayMs > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "$delayMs ms", fontSize = 11.5.sp,
+                                color = if (delayMs < 500) greenMain else Color(0xFFF2B544),
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            if (groupExpanded) " ▴" else " ▾",
+                            fontSize = 14.sp, color = TextSub, maxLines = 1,
+                        )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
+                    if (groupExpanded) {
+                        // 展开节点列表（缓存预热数据）：随策略组卡内列表滚动，
+                        // 点节点直接切换（PUT 同代理页），当前节点打勾。
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .padding(start = 10.dp, bottom = 4.dp),
+                        ) {
+                            if (g.all.isEmpty()) {
+                                Text(
+                                    "暂无节点", fontSize = 12.5.sp, color = TextSub,
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                )
+                            }
+                            g.all.forEach { node ->
+                                val isNow = node == g.now
+                                val nodeDelay = NativePageState.proxyDelays[node]
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isNow) greenMain.copy(alpha = 0.12f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable(
+                                            enabled = !isNow && switchingHomeNode == null,
+                                        ) {
+                                            switchingHomeNode = node
+                                            AppScope.launch {
+                                                try {
+                                                    Api.request(
+                                                        "PUT",
+                                                        "/api/mihomo/proxies/" + Api.enc(g.name),
+                                                        JSONObject().put("name", node),
+                                                    )
+                                                    NativePageState.proxyGroupsCache =
+                                                        NativePageState.proxyGroupsCache?.map {
+                                                            if (it.name == g.name) it.copy(now = node) else it
+                                                        }
+                                                                                                state.nodeName = node
+                                                    Toast.makeText(
+                                                        context, "已切换到 $node",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                } catch (e: Exception) {
+                                                    showErrorToast(context, e)
+                                                } finally {
+                                                    switchingHomeNode = null
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        node, fontSize = 13.sp,
+                                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isNow) greenMain else TextMain,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (nodeDelay != null && nodeDelay > 0) {
+                                        Text(
+                                            "$nodeDelay ms", fontSize = 11.5.sp,
+                                            color = if (nodeDelay < 500) greenMain else Color(0xFFF2B544),
+                                            maxLines = 1,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    if (isNow) {
+                                        Text("✓", fontSize = 14.sp, color = greenMain, maxLines = 1)
+                                    } else if (switchingHomeNode == node) {
+                                        Text("…", fontSize = 14.sp, color = TextSub, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 }
             }
         }

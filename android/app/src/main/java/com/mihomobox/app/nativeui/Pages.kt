@@ -813,7 +813,6 @@ fun ProxiesPage(state: AppState) {
                                                                 "/api/mihomo/proxies/" + Api.enc(g.name),
                                                                 JSONObject().put("name", node),
                                                             )
-                                                            state.egressTick++
                                                             state.nodeName = node
                                                             Toast.makeText(
                                                                 context, "已切换到 $node",
@@ -1332,6 +1331,25 @@ fun ProfilesPage(
                 editYamlProfile = null
             } finally {
                 yamlBusy = false
+            }
+        }
+    }
+
+    // QX 底栏直达：第一个编辑图标打开当前配置表单（十区），第二个 ＋ 打开添加节点/订阅导入选择
+    val openImportTick by NativePageState.profilesOpenImport
+    val openFormTick by NativePageState.profilesOpenForm
+    LaunchedEffect(openImportTick) {
+        if (openImportTick > NativePageState.profilesOpenImportSeen) {
+            NativePageState.profilesOpenImportSeen = openImportTick
+            showImportChoices = true
+        }
+    }
+    LaunchedEffect(openFormTick, profiles) {
+        if (openFormTick > NativePageState.profilesOpenFormSeen) {
+            val target = profiles?.firstOrNull { it.active } ?: profiles?.firstOrNull()
+            if (target != null) {
+                NativePageState.profilesOpenFormSeen = openFormTick
+                editingProfile = target
             }
         }
     }
@@ -3117,6 +3135,7 @@ fun CoreManagerPage(
 @Composable
 fun SettingsPage(
     state: AppState,
+    onOpenCores: () -> Unit = {},
 ) {
     // 手风琴单开（同 旧版界面 toolsTab）：点行展开、再点收起、开新行关旧行。
     var openSection by remember { mutableStateOf<String?>(null) }
@@ -3191,6 +3210,30 @@ fun SettingsPage(
         }
         item {
             WhiteCard(contentPadding = 6.dp) {
+                // 内核管理（原首页快捷入口移入）：点行进独立页，列表/切换/导入不变
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenCores() }
+                        .padding(horizontal = 8.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
+                            .background(SoftColor.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) { LineIcon("chip", TextSub, 18.dp) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("内核管理", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                        Text(
+                            "Dance RS / 导入 / 切换内核", fontSize = 11.5.sp, color = TextSub,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    LineIcon("chev", TextSub, 16.dp)
+                }
+                accDivider()
                 accRow("params", "tune", "运行参数", "端口、局域网、IPv6、日志")
                 accBody("params") {
                     KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "params", embedded = true)
