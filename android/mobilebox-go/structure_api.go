@@ -19,7 +19,7 @@ import (
 
 // 完整可视化配置表单的后端：把订阅原文按十个区结构化下发/回收。
 //
-//	GET  /api/profiles/{name}/structure        十区结构化 JSON + 计数
+//	GET  /api/profiles/{name}/structure        十区结构化 JSON + 计数 + effective 生效视图
 //	PUT  /api/profiles/{name}/structure        分区草稿写回原文（保注释/键序）
 //	POST /api/profiles/{name}/structure/undo   撤销上一次 structure 保存
 //
@@ -1674,6 +1674,205 @@ func (s *appState) localEditsPayload(name string) map[string]any {
 	}
 }
 
+// ---------------------------------------------------------------- effective
+//
+// 表单十区只读订阅原文；用户节点常由全局覆写（full 完整配置 / yaml
+// patch / js）与 profile resources 在 composeConfig 时注入，原文里看不
+// 见，用户会以为没订阅。effective 把 compose 后的生效视图一并下发：
+// 十区计数、覆写信息、注入差集（生效有、原文无，按 name 差集，只回
+// name/type，不回 url/password/uuid 等敏感字段）与内核运行时组/节点
+// （只读代理组缓存，不主动打内核）。
+
+type effEntry struct {
+	name string
+	typ  string
+	item *orderedMap
+}
+
+// sectionEntries lists the named entries of one section: list sections
+// (proxies/proxy-groups/listeners) by item name, map sections
+// (proxy-providers/rule-providers) by key. Unnamed items cannot take part
+// in a name diff and are skipped.
+func sectionEntries(sections *orderedMap, section string) []effEntry {
+	v, _ := sections.get(section)
+	var out []effEntry
+	switch t := v.(type) {
+	case []any:
+		for _, it := range t {
+			om, ok := toOrdered(it)
+			if !ok {
+				continue
+			}
+			name := strValue(om.vals["name"])
+			if name == "" {
+				continue
+			}
+			out = append(out, effEntry{name: name, typ: strValue(om.vals["type"]), item: om})
+		}
+	case *orderedMap:
+		for _, k := range t.keys {
+			om, _ := toOrdered(t.vals[k])
+			typ := ""
+			if om != nil {
+				typ = strValue(om.vals["type"])
+			}
+			out = append(out, effEntry{name: k, typ: typ, item: om})
+		}
+	}
+	return out
+}
+
+// injectedEntries returns effective entries whose name is absent from the
+// raw profile, in effective order, de-duplicated by name.
+func injectedEntries(raw, eff []effEntry) []effEntry {
+	have := map[string]bool{}
+	for _, e := range raw {
+		have[e.name] = true
+	}
+	out := []effEntry{}
+	seen := map[string]bool{}
+	for _, e := range eff {
+		if have[e.name] || seen[e.name] {
+			continue
+		}
+		seen[e.name] = true
+		out = append(out, e)
+	}
+	return out
+}
+
+func nameTypePayload(entries []effEntry) []any {
+	out := make([]any, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, map[string]any{"name": e.name, "type": e.typ})
+	}
+	return out
+}
+
+func listLen(v any) int {
+	if arr, ok := v.([]any); ok {
+		return len(arr)
+	}
+	return 0
+}
+
+func boolValue(v any) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	s, _ := v.(string)
+	return strings.EqualFold(s, "true")
+}
+
+func injectedPayload(rawSections, effSections *orderedMap, rawCounts, effCounts map[string]int) map[string]any {
+	diff := func(section string) []effEntry {
+		return injectedEntries(sectionEntries(rawSections, section), sectionEntries(effSections, section))
+	}
+	groups := []any{}
+	for _, e := range diff("proxy-groups") {
+		members, includeAll := 0, false
+		if e.item != nil {
+			members = listLen(e.item.vals["proxies"]) + listLen(e.item.vals["use"])
+			includeAll = boolValue(e.item.vals["include-all"]) ||
+				boolValue(e.item.vals["include-all-proxies"]) ||
+				boolValue(e.item.vals["include-all-providers"])
+		}
+		groups = append(groups, map[string]any{
+			"name": e.name, "type": e.typ, "members": members, "include_all": includeAll,
+		})
+	}
+	return map[string]any{
+		"proxies":         nameTypePayload(diff("proxies")),
+		"proxy-providers": nameTypePayload(diff("proxy-providers")),
+		"proxy-groups":    groups,
+		"rule-providers":  nameTypePayload(diff("rule-providers")),
+		"listeners":       nameTypePayload(diff("listeners")),
+		"rules":           map[string]any{"raw": rawCounts["rules"], "effective": effCounts["rules"]},
+	}
+}
+
+// runtimePayload reads the proxy-group cache only (never queries the
+// core): present only for the active profile with a non-empty cache.
+// nodes is the union of every group's members minus the group names
+// themselves (provider-expanded nodes show up here), capped at 300.
+func (s *appState) runtimePayload(name string) map[string]any {
+	out := map[string]any{
+		"present": false, "node_count": 0, "nodes": []string{}, "groups": []any{},
+	}
+	if s.activeName() != name {
+		return out
+	}
+	cache := s.pgSnap().cache
+	if len(cache) == 0 {
+		return out
+	}
+	var payload struct {
+		Groups []proxyGroupItem `json:"groups"`
+	}
+	if err := json.Unmarshal(cache, &payload); err != nil {
+		return out
+	}
+	groupNames := map[string]bool{}
+	for _, g := range payload.Groups {
+		groupNames[g.Name] = true
+	}
+	seen := map[string]bool{}
+	nodes := []string{}
+	for _, g := range payload.Groups {
+		for _, n := range g.All {
+			if groupNames[n] || seen[n] {
+				continue
+			}
+			seen[n] = true
+			nodes = append(nodes, n)
+		}
+	}
+	groups := make([]any, 0, len(payload.Groups))
+	for _, g := range payload.Groups {
+		groups = append(groups, map[string]any{
+			"name": g.Name, "type": g.Type, "members": len(g.All),
+		})
+	}
+	capped := nodes
+	if len(capped) > 300 {
+		capped = capped[:300]
+	}
+	out["present"] = true
+	out["node_count"] = len(nodes)
+	out["nodes"] = capped
+	out["groups"] = groups
+	return out
+}
+
+func (s *appState) effectivePayload(name string, raw []byte, rawSections *orderedMap) map[string]any {
+	rawCounts := sectionCounts(rawSections)
+	composed, warnings := composeConfig(name, raw)
+	if warnings == nil {
+		warnings = []string{}
+	}
+	effSections, effCounts := rawSections, rawCounts
+	if _, root, err := parseProfileDoc(composed); err != nil {
+		warnings = append(warnings, "生效配置解析失败，计数与注入项按订阅原文显示："+err.Error())
+	} else {
+		effSections = extractAllSections(root)
+		effCounts = sectionCounts(effSections)
+	}
+	override := map[string]any{"present": false, "enabled": false, "kind": "", "name": ""}
+	if ov := loadGlobalOverride(); ov != nil {
+		override = map[string]any{
+			"present": true, "enabled": ov.Enabled, "kind": ov.Kind, "name": ov.Name,
+		}
+	}
+	return map[string]any{
+		"counts":            effCounts,
+		"override":          override,
+		"resources_present": !loadProfileResources(name).isEmpty() || len(loadGlobalRules()) > 0,
+		"warnings":          warnings,
+		"injected":          injectedPayload(rawSections, effSections, rawCounts, effCounts),
+		"runtime":           s.runtimePayload(name),
+	}
+}
+
 func (s *appState) handleStructureGet(w http.ResponseWriter, rawName string) {
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
@@ -1702,6 +1901,7 @@ func (s *appState) handleStructureGet(w http.ResponseWriter, rawName string) {
 			"global":  "仅顶层标量键；tun/profile/hosts 等非标量顶层键不在此区，保存时不会被改动",
 		},
 		"local_edits": s.localEditsPayload(name),
+		"effective":   s.effectivePayload(name, raw, sections),
 	})
 }
 

@@ -792,6 +792,13 @@ html[data-theme="dark"] .pe-basic-save { color: #05211D; }
 .pe-entry-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .pe-entry-name { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-entry-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-eff-jump { margin-top: 8px; }
+.pe-list-results .pe-readonly { margin-top: 0; }
+.pe-ro-list {
+  max-height: 320px; overflow-y: auto; margin-top: 8px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.pe-ro-row { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 
 .pe-fields { display: flex; flex-direction: column; gap: 14px; }
 .pe-field-head { display: flex; align-items: center; gap: 6px; }

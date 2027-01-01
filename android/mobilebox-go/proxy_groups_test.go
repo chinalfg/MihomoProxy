@@ -36,10 +36,11 @@ func TestTrimProxyGroups(t *testing.T) {
 // --- SWR / 失效 / 空结果（代理组加载提速批） ---
 
 type pgStub struct {
-	now   atomic.Value // string：组1 当前节点
-	empty atomic.Bool
-	delay atomic.Int64 // /proxies 人为延迟 ms
-	hits  atomic.Int64 // /proxies 命中次数
+	now     atomic.Value // string：组1 当前节点
+	empty   atomic.Bool
+	partial atomic.Bool  // 组存在但成员为空（provider 后台填充中）
+	delay   atomic.Int64 // /proxies 人为延迟 ms
+	hits    atomic.Int64 // /proxies 命中次数
 }
 
 func (st *pgStub) handler(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +55,10 @@ func (st *pgStub) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		if st.empty.Load() {
 			_, _ = w.Write([]byte(`{"proxies":{}}`))
+			return
+		}
+		if st.partial.Load() {
+			_, _ = w.Write([]byte(`{"proxies":{"组1":{"type":"Selector","now":"","all":[],"history":[]}}}`))
 			return
 		}
 		now, _ := st.now.Load().(string)
@@ -86,11 +91,12 @@ func pgTestState(t *testing.T) (*appState, *pgStub) {
 }
 
 type pgResp struct {
-	Running bool             `json:"running"`
-	Mode    string           `json:"mode"`
-	Stale   bool             `json:"stale"`
-	Groups  []proxyGroupItem `json:"groups"`
-	Delays  map[string]int   `json:"delays"`
+	Running    bool             `json:"running"`
+	Mode       string           `json:"mode"`
+	Stale      bool             `json:"stale"`
+	Incomplete bool             `json:"incomplete"`
+	Groups     []proxyGroupItem `json:"groups"`
+	Delays     map[string]int   `json:"delays"`
 }
 
 func pgGet(t *testing.T, s *appState) pgResp {
@@ -245,5 +251,46 @@ func TestProxyGroupsTooOldSyncRefresh(t *testing.T) {
 	got := pgGet(t, s)
 	if got.Stale || got.Groups[0].Now != "节点B" {
 		t.Fatalf("too-old cache must sync refresh: %+v", got)
+	}
+}
+
+func TestProxyGroupsIncompleteEmptyGroup(t *testing.T) {
+	s, stub := pgTestState(t)
+	stub.partial.Store(true) // provider 未填充：组在、成员空
+	got := pgGet(t, s)
+	if !got.Incomplete || len(got.Groups) != 1 || len(got.Groups[0].All) != 0 {
+		t.Fatalf("partial must be flagged incomplete: %+v", got)
+	}
+	// 不完整缓存不算新鲜：provider 填好后下次请求同步拿到全量，
+	// 不用等 TTL、不用手动刷多次。
+	stub.partial.Store(false)
+	got = pgGet(t, s)
+	if got.Incomplete || len(got.Groups[0].All) != 2 {
+		t.Fatalf("after provider filled, next load must be complete: %+v", got)
+	}
+	if stub.hits.Load() != 2 {
+		t.Fatalf("hits=%d want 2 (partial + refetch)", stub.hits.Load())
+	}
+	// 完整后进新鲜缓存，不再打内核
+	got = pgGet(t, s)
+	if got.Incomplete || stub.hits.Load() != 2 {
+		t.Fatalf("complete cache must be fresh: %+v hits=%d", got, stub.hits.Load())
+	}
+}
+
+func TestProxyGroupsShrinkDoesNotOverwrite(t *testing.T) {
+	s, stub := pgTestState(t)
+	pgGet(t, s) // 完整缓存：组1 两成员
+	stub.partial.Store(true)
+	s.invalidateProxyGroupsCache() // 模拟重启后 provider 未填充
+	got := pgGet(t, s)
+	if !got.Incomplete || len(got.Groups[0].All) != 2 {
+		t.Fatalf("shrink result overwrote fuller cache: %+v", got)
+	}
+	// provider 填好后恢复完整且不再 incomplete
+	stub.partial.Store(false)
+	got = pgGet(t, s)
+	if got.Incomplete || len(got.Groups[0].All) != 2 {
+		t.Fatalf("after refill: %+v", got)
 	}
 }

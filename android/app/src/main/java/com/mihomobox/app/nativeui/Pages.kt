@@ -376,10 +376,12 @@ fun ProxiesPage(state: AppState) {
         NativePageState.proxyFilterIdx = filterIdx
     }
 
-    // retry：空结果/失败且内核应运行时 1.5 秒后自动重试一次（防重启窗口
-    // 空页毒缓存），只重试一轮不无限刷。staleFollowUp：后端 SWR 回旧值
-    // （stale:true）时 0.8 秒补拉一次拿后台刷新后的新值，也只补一轮。
-    suspend fun load(retry: Boolean = false, staleFollowUp: Boolean = false) {
+    // 自动续拉：后端 stale（SWR 回旧值）/incomplete（provider 还在后台
+    // 填充、组未补全）/空结果/失败时，按 0.8/1.5/2.5/4 秒退避最多续拉
+    // 4 次，进页一次显示全，不用手动刷新好几次。页面离开即取消
+    // （协程随组合销毁），后台不续拉、省电。续拉期间保住已显示的更全
+    // 数据，缩水结果不覆盖。
+    suspend fun load(attempt: Int = 0) {
         // 筛选 chips 与代理组并行拉，不再串行排队；筛选拿不到不影响列表。
         val filtersJob = scope.async {
             try {
@@ -388,65 +390,54 @@ fun ProxiesPage(state: AppState) {
                 null
             }
         }
-        var needRetry = false
-        var needStaleFollowUp = false
+        var needFollowUp = false
         try {
-            // 裁剪接口：后端只回组+延迟表，SWR 缓存（过期回旧+后台刷新，
-            // 失效后同步刷新），不再全量转发 /proxies；模式随响应回来，
-            // 不用先串行等一趟 overview。
             val data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
             val mode = data.optString("mode", state.mode)
             val (list, delayMap) = withContext(Dispatchers.Default) {
                 parseProxyGroups(data, mode)
             }
             val runningResp = data.optBoolean("running")
-            if (list.isNotEmpty()) {
+            val incomplete = data.optBoolean("incomplete") ||
+                list.any { it.all.isEmpty() }
+            val curMembers = groups?.sumOf { it.all.size } ?: 0
+            val newMembers = list.sumOf { it.all.size }
+            val shrink = list.isNotEmpty() && curMembers > 0 && newMembers < curMembers
+            if (list.isNotEmpty() && !shrink) {
                 groups = list
                 NativePageState.proxyGroupsCache = list
-                // 保留本次测速结果（含超时 0），history 只补没有测过的值
                 delays = delayMap + delays
                 error = null
-                needStaleFollowUp = data.optBoolean("stale") && !staleFollowUp
-            } else {
-                // 空结果不覆盖非空缓存：内核重启窗口回空（running:false 或
-                // 组为空）时保住上次显示，不把缓存毒成空页。唯一例外是
-                // 重试后仍空且内核确认在运行——后端已连续空够久认定真空
-                // 配置（见后端 pgEmptyAccept/pgEmptySpan），此时接受空。
+            } else if (list.isEmpty()) {
                 val hasCache = !groups.isNullOrEmpty() ||
                     !NativePageState.proxyGroupsCache.isNullOrEmpty()
-                if (!hasCache || (runningResp && retry)) {
-                    // 无缓存且还要重试时保持 null 显示转圈，不先闪空页文案
-                    if (groups != null || retry || !state.running) {
+                if (!hasCache || attempt >= 4) {
+                    if (groups != null || attempt >= 4 || !state.running) {
                         groups = emptyList()
                     }
-                    if (runningResp) NativePageState.proxyGroupsCache = emptyList()
+                    if (runningResp && attempt >= 4) {
+                        NativePageState.proxyGroupsCache = emptyList()
+                    }
                     error = null
                 }
-                // 内核应运行（overview 在运行或响应说在运行）却回空：
-                // 大概率重启窗口，1.5 秒后自动重试一次。
-                needRetry = !retry && (state.running || runningResp)
             }
+            // stale/incomplete/缩水/空且内核在运行：续拉等 provider 补全。
+            needFollowUp = attempt < 4 && (state.running || runningResp) &&
+                (data.optBoolean("stale") || incomplete || shrink || list.isEmpty())
         } catch (e: Exception) {
-            // 有缓存时刷新失败不清空页面，只在无缓存时显示错误；
-            // 还要自动重试时保持 null 转圈，不先闪错误文案
-            if (groups == null && (retry || !state.running)) {
+            if (groups == null && (attempt >= 4 || !state.running)) {
                 error = friendlyError(e)
                 groups = emptyList()
             }
-            // 重启窗口后端可能直接 502（无缓存+控制接口未就绪），
-            // 内核应运行且页面还空着时同样自动重试一次。
-            needRetry = !retry && state.running && groups.isNullOrEmpty()
+            needFollowUp = attempt < 4 && state.running && groups.isNullOrEmpty()
         }
         filtersJob.await()?.let {
             filters = it
             NativePageState.proxyFiltersCache = it
         }
-        if (needRetry) {
-            delay(1_500)
-            load(retry = true, staleFollowUp = staleFollowUp)
-        } else if (needStaleFollowUp) {
-            delay(800)
-            load(retry = retry, staleFollowUp = true)
+        if (needFollowUp) {
+            delay(listOf(800L, 1_500L, 2_500L, 4_000L)[attempt])
+            load(attempt + 1)
         }
     }
 

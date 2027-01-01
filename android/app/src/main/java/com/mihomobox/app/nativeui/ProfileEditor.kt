@@ -233,6 +233,52 @@ private fun NoticeBox(lines: List<String>, danger: Boolean) {
     }
 }
 
+/** 覆写注入条目（只读展示，不进草稿）。members 后端可能给计数或名字列表，两种都收。 */
+private class InjectedItem(
+    val name: String,
+    val type: String,
+    val memberCount: Int = -1,
+    val includeAll: Boolean = false,
+)
+
+private class RuntimeGroup(val name: String, val type: String, val memberCount: Int = -1)
+
+/**
+ * effective：覆写/resources 注入后的生效视图（后端新增字段，旧后端
+ * 缺失时全默认空，界面退回原文计数）。只读展示，绝不写进草稿——
+ * 用户节点由覆写注入时，原文计数为 0 也能看到生效数与注入清单。
+ */
+private class EffectiveData(
+    val counts: Map<String, Int> = emptyMap(),
+    val overridePresent: Boolean = false,
+    val overrideEnabled: Boolean = false,
+    val overrideKind: String = "",
+    val overrideName: String = "",
+    val resourcesPresent: Boolean = false,
+    val warnings: List<String> = emptyList(),
+    val injected: Map<String, List<InjectedItem>> = emptyMap(),
+    val injectedRulesRaw: Int = 0,
+    val injectedRulesEffective: Int = 0,
+    val runtimePresent: Boolean = false,
+    val runtimeNodeCount: Int = 0,
+    val runtimeNodes: List<String> = emptyList(),
+    val runtimeGroups: List<RuntimeGroup> = emptyList(),
+) {
+    /** 某区覆写注入数；rules 没有条目清单，用生效-原文差。 */
+    fun injectedCount(key: String): Int =
+        if (key == "rules") injectedRulesEffective - injectedRulesRaw
+        else injected[key]?.size ?: 0
+
+    val hasInjection: Boolean
+        get() = injected.values.any { it.isNotEmpty() } ||
+            injectedRulesEffective != injectedRulesRaw
+
+    /** 表单卡顶部要不要换成覆写注入说明（无注入保持原文案）。 */
+    val showOverrideNotice: Boolean
+        get() = hasInjection || resourcesPresent ||
+            (overridePresent && overrideEnabled) || warnings.isNotEmpty()
+}
+
 /** structure GET 的解析结果。 */
 private class StructureData(
     val active: Boolean,
@@ -243,6 +289,7 @@ private class StructureData(
     val localEditsSections: List<String>,
     val localEditsWarning: String,
     val undoAvailable: Boolean,
+    val effective: EffectiveData,
 )
 
 private fun parseStructure(root: JObj): StructureData {
@@ -265,6 +312,71 @@ private fun parseStructure(root: JObj): StructureData {
             ?.mapNotNull { (it as? JStr)?.value } ?: emptyList()),
         localEditsWarning = le?.str("warning") ?: "",
         undoAvailable = le?.bool("undo_available") ?: false,
+        effective = parseEffective(root, counts),
+    )
+}
+
+private fun jInt(v: JVal?): Int? = (v as? JNum)?.toLongOrNull()?.toInt()
+
+private fun jStrList(v: JVal?): List<String> =
+    ((v as? JArr)?.items?.mapNotNull { (it as? JStr)?.value } ?: emptyList())
+
+/** members 计数或名字列表都收，缺失/形态不对记 -1（不显示）。 */
+private fun memberCountOf(v: JVal?): Int = when (v) {
+    is JNum -> v.toLongOrNull()?.toInt() ?: -1
+    is JArr -> v.items.size
+    else -> -1
+}
+
+private fun parseInjectedItems(v: JVal?): List<InjectedItem> =
+    ((v as? JArr)?.items ?: emptyList()).mapNotNull { item ->
+        val o = item as? JObj ?: return@mapNotNull null
+        InjectedItem(
+            name = o.str("name"),
+            type = o.str("type"),
+            memberCount = memberCountOf(o.get("members")),
+            includeAll = o.bool("include_all") || o.bool("include-all"),
+        )
+    }
+
+/** 解析 effective；字段缺失（旧后端）全部默认空，不影响原文表单。 */
+private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveData {
+    val rawRules = rawCounts["rules"] ?: 0
+    val eff = root.get("effective") as? JObj ?: return EffectiveData(
+        injectedRulesRaw = rawRules,
+        injectedRulesEffective = rawRules,
+    )
+    val countsObj = eff.get("counts") as? JObj
+    val counts = SECTION_METAS.mapNotNull { meta ->
+        jInt(countsObj?.get(meta.key))?.let { meta.key to it }
+    }.toMap()
+    val ov = eff.get("override") as? JObj
+    val inj = eff.get("injected") as? JObj
+    val injRules = inj?.get("rules") as? JObj
+    val runtime = eff.get("runtime") as? JObj
+    val nodes = jStrList(runtime?.get("nodes"))
+    return EffectiveData(
+        counts = counts,
+        overridePresent = ov?.bool("present") ?: false,
+        overrideEnabled = ov?.bool("enabled") ?: false,
+        overrideKind = ov?.str("kind") ?: "",
+        overrideName = ov?.str("name") ?: "",
+        resourcesPresent = eff.bool("resources_present"),
+        warnings = jStrList(eff.get("warnings")),
+        injected = listOf(
+            "proxies", "proxy-providers", "proxy-groups", "rule-providers", "listeners",
+        ).associateWith { parseInjectedItems(inj?.get(it)) },
+        injectedRulesRaw = jInt(injRules?.get("raw")) ?: rawRules,
+        injectedRulesEffective = jInt(injRules?.get("effective"))
+            ?: (counts["rules"] ?: rawRules),
+        runtimePresent = runtime?.bool("present") ?: false,
+        runtimeNodeCount = jInt(runtime?.get("node_count")) ?: nodes.size,
+        runtimeNodes = nodes,
+        runtimeGroups = ((runtime?.get("groups") as? JArr)?.items ?: emptyList())
+            .mapNotNull { item ->
+                val o = item as? JObj ?: return@mapNotNull null
+                RuntimeGroup(o.str("name"), o.str("type"), memberCountOf(o.get("members")))
+            },
     )
 }
 
@@ -508,6 +620,7 @@ internal fun ProfileEditPage(
                     profileName = currentName,
                     meta = section,
                     initial = data.sections.get(section.key)?.deepCopy() ?: JNull,
+                    effective = data.effective,
                     note = data.notes[section.key] ?: "",
                     undoAvailable = data.undoAvailable,
                     undoBusy = undoBusy,
@@ -657,12 +770,52 @@ internal fun ProfileEditPage(
                         }
                     }
                 }
-                Text(
-                    "按区可视化编辑订阅原文，改动先落草稿，进分区页点保存才写回；" +
-                        "本地改动会在更新订阅后自动重放。",
-                    fontSize = 12.sp, color = TextSub,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
-                )
+                val eff = structure?.effective
+                if (eff != null && eff.showOverrideNotice) {
+                    // 有覆写/resources 注入：说明生效配置与原文的区别，
+                    // 注入项只读、去覆写里改；跳转复用下方 jumpRow 的回调。
+                    val who = when {
+                        eff.overrideName.isNotBlank() && eff.overrideKind.isNotBlank() ->
+                            "${eff.overrideName}·${eff.overrideKind}"
+                        eff.overrideName.isNotBlank() -> eff.overrideName
+                        eff.overrideKind.isNotBlank() -> "覆写·${eff.overrideKind}"
+                        eff.resourcesPresent && !eff.overridePresent -> "配置资源"
+                        else -> "覆写"
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    NoticeBox(
+                        listOf(
+                            "当前生效配置含覆写注入（$who）：表单编辑的是订阅原文，" +
+                                "注入的节点/集合/组只读显示，去覆写里改",
+                        ) + eff.warnings,
+                        danger = false,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(SoftColor.copy(alpha = 0.55f))
+                            .clickable { onOpenResources(currentName, true) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LineIcon("resource", TealDark, 16.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "去覆写与扩展", fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold, color = TealDark,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        LineIcon("chev", TextSub, 14.dp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                } else {
+                    Text(
+                        "按区可视化编辑订阅原文，改动先落草稿，进分区页点保存才写回；" +
+                            "本地改动会在更新订阅后自动重放。",
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    )
+                }
                 when {
                     structure == null && structureError != null -> Column {
                         Text(
@@ -706,24 +859,30 @@ internal fun ProfileEditPage(
                                     meta.title, fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold, color = TextMain,
                                 )
+                                val injN = structure!!.effective.injectedCount(meta.key)
                                 Text(
                                     sectionSummary(
                                         meta,
                                         structure!!.sections.get(meta.key),
                                         structure!!.counts[meta.key] ?: 0,
-                                    ),
+                                    ) + if (injN != 0) " · 覆写注入$injN" else "",
                                     fontSize = 12.sp, color = TextSub,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
                             val count = structure!!.counts[meta.key] ?: 0
+                            val effCount = structure!!.effective.counts[meta.key] ?: count
                             Box(
                                 Modifier.clip(RoundedCornerShape(50))
                                     .background(SoftColor)
                                     .padding(horizontal = 10.dp, vertical = 3.dp)
                             ) {
-                                Text("$count", fontSize = 12.sp, color = TealDark)
+                                Text(
+                                    if (effCount != count) "原文$count·生效$effCount"
+                                    else "$count",
+                                    fontSize = 12.sp, color = TealDark,
+                                )
                             }
                             Spacer(Modifier.width(6.dp))
                             LineIcon("chev", TextSub, 16.dp)
@@ -793,6 +952,7 @@ private fun SectionEditPage(
     profileName: String,
     meta: SectionMeta,
     initial: JVal,
+    effective: EffectiveData,
     note: String,
     undoAvailable: Boolean,
     undoBusy: Boolean,
@@ -819,6 +979,16 @@ private fun SectionEditPage(
     // 条目子页：LIST_OBJ 用索引，MAP_* 用键名
     var openEntryIndex by remember { mutableStateOf<Int?>(null) }
     var openEntryKey by remember { mutableStateOf<String?>(null) }
+    // 覆写注入/运行时只读区（列表下方，不进草稿）：proxies 恒显示
+    // （含内核未运行提示），其余区有注入（或运行时组）才显示。
+    val readOnlyFooter: (@Composable (String) -> Unit)? =
+        if (meta.key == "proxies" ||
+            effective.injected[meta.key]?.isNotEmpty() == true ||
+            (meta.key == "proxy-groups" && effective.runtimePresent &&
+                effective.runtimeGroups.isNotEmpty())
+        ) {
+            { q -> ReadOnlyEffectiveFooter(meta, effective, q) }
+        } else null
 
     fun tryBack() {
         if (openEntryIndex != null || openEntryKey != null) {
@@ -1062,6 +1232,11 @@ private fun SectionEditPage(
             // 未配置（dns/sniffer 为 null）或已标记删区
             d is JNull -> {
                 val wasNull = initial is JNull
+                // 原文没这区也可能有覆写注入/运行时节点，只读区照样显示
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 WhiteCard {
                     Text(
                         if (wasNull) "「${meta.title}」未配置" else "已标记删除整区",
@@ -1116,6 +1291,9 @@ private fun SectionEditPage(
                         }
                     }
                 }
+                readOnlyFooter?.invoke("")
+                Spacer(Modifier.height(8.dp))
+                }
             }
             meta.kind == SectionKind.OBJ && d is JObj -> {
                 Column(
@@ -1144,6 +1322,7 @@ private fun SectionEditPage(
                 EntryListEditor(
                     meta = meta, arr = d, tick = tick, bump = bump,
                     onOpenEntry = { openEntryIndex = it },
+                    footer = readOnlyFooter,
                     modifier = Modifier.weight(1f),
                 )
                 DeleteSectionRow(meta.title) { confirmDeleteSection = true }
@@ -1152,6 +1331,7 @@ private fun SectionEditPage(
                 MapEntryListEditor(
                     meta = meta, obj = d, tick = tick, bump = bump,
                     onOpenEntry = { openEntryKey = it },
+                    footer = readOnlyFooter,
                     modifier = Modifier.weight(1f),
                 )
                 DeleteSectionRow(meta.title) { confirmDeleteSection = true }
@@ -1698,6 +1878,178 @@ private fun EntryRowActions(
     }
 }
 
+/**
+ * 分区页列表下方的只读区：覆写注入条目 + proxies 运行时节点
+ * （proxy-groups 运行时组）。只展示、不进草稿，改动去覆写里做；
+ * query 是分区页搜索框的当前值，注入/运行时列表跟着过滤。
+ */
+@Composable
+private fun ReadOnlyEffectiveFooter(
+    meta: SectionMeta,
+    effective: EffectiveData,
+    query: String,
+) {
+    val q = query.trim()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val injected = effective.injected[meta.key] ?: emptyList()
+        if (injected.isNotEmpty()) {
+            val shown = if (q.isBlank()) injected else injected.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.type.contains(q, ignoreCase = true)
+            }
+            WhiteCard(contentPadding = 14.dp) {
+                Text(
+                    "覆写注入（只读）", fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold, color = TextMain,
+                )
+                Text(
+                    "共 ${injected.size} 个，由覆写注入、表单里改不了，" +
+                        "去「覆写与扩展」里修改。",
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                if (shown.isEmpty()) {
+                    Text("没有匹配「$q」的注入条目。", fontSize = 13.sp, color = TextSub)
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        shown.forEach { item ->
+                            Column {
+                                Text(
+                                    item.name.ifBlank { "（无名称）" },
+                                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                    color = TextMain, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = listOfNotNull(
+                                    item.type.takeIf { it.isNotBlank() },
+                                    if (item.memberCount >= 0) {
+                                        "成员 ${item.memberCount} 个"
+                                    } else null,
+                                    if (item.includeAll) "include-all 展开" else null,
+                                ).joinToString(" · ")
+                                if (sub.isNotBlank()) {
+                                    Text(sub, fontSize = 12.sp, color = TextSub)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (meta.key == "proxies") {
+            WhiteCard(contentPadding = 14.dp) {
+                if (!effective.runtimePresent) {
+                    Text(
+                        "运行时节点（只读）", fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold, color = TextMain,
+                    )
+                    Text(
+                        "内核未运行/暂无运行时数据，启动后显示实际节点。",
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                } else {
+                    val nodes = effective.runtimeNodes
+                    val shown = if (q.isBlank()) nodes
+                    else nodes.filter { it.contains(q, ignoreCase = true) }
+                    Text(
+                        "运行时节点（只读，共 ${effective.runtimeNodeCount}）",
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        color = TextMain,
+                    )
+                    Text(
+                        buildString {
+                            append("内核当前实际节点（含覆写注入与集合展开），只读。")
+                            if (q.isNotBlank()) append("搜索匹配 ${shown.size} 个。")
+                            if (effective.runtimeNodeCount > nodes.size) {
+                                append("仅显示前 ${nodes.size} 个。")
+                            }
+                        },
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (shown.isEmpty()) {
+                        Text(
+                            if (nodes.isEmpty()) "运行时暂无节点。"
+                            else "没有匹配「$q」的运行时节点。",
+                            fontSize = 13.sp, color = TextSub,
+                        )
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            shown.forEach { name ->
+                                Text(
+                                    name, fontSize = 14.sp, color = TextMain,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (meta.key == "proxy-groups" && effective.runtimePresent &&
+            effective.runtimeGroups.isNotEmpty()
+        ) {
+            val groups = effective.runtimeGroups
+            val shown = if (q.isBlank()) groups else groups.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.type.contains(q, ignoreCase = true)
+            }
+            WhiteCard(contentPadding = 14.dp) {
+                Text(
+                    "运行时组（只读，共 ${groups.size}）", fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold, color = TextMain,
+                )
+                Text(
+                    "内核当前实际代理组（含覆写注入），只读。",
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                if (shown.isEmpty()) {
+                    Text("没有匹配「$q」的运行时组。", fontSize = 13.sp, color = TextSub)
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        shown.forEach { group ->
+                            Column {
+                                Text(
+                                    group.name.ifBlank { "（无名称）" },
+                                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                    color = TextMain, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = listOfNotNull(
+                                    group.type.takeIf { it.isNotBlank() },
+                                    if (group.memberCount >= 0) {
+                                        "成员 ${group.memberCount} 个"
+                                    } else null,
+                                ).joinToString(" · ")
+                                if (sub.isNotBlank()) {
+                                    Text(sub, fontSize = 12.sp, color = TextSub)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** listeners/proxies/proxy-groups：条目列表 + 搜索 + 增删排序。 */
 @Composable
 private fun EntryListEditor(
@@ -1706,6 +2058,7 @@ private fun EntryListEditor(
     tick: Int,
     bump: () -> Unit,
     onOpenEntry: (Int) -> Unit,
+    footer: (@Composable (String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("UNUSED_EXPRESSION") tick
@@ -1838,12 +2191,18 @@ private fun EntryListEditor(
         }
         Spacer(Modifier.height(10.dp))
         if (filtered.isEmpty()) {
-            WhiteCard {
-                Text(
-                    if (arr.items.isEmpty()) "暂无条目，点「+ 新增」添加。"
-                    else "没有匹配「${query.trim()}」的条目。",
-                    color = TextSub, fontSize = 13.sp,
-                )
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WhiteCard {
+                    Text(
+                        if (arr.items.isEmpty()) "暂无条目，点「+ 新增」添加。"
+                        else "没有匹配「${query.trim()}」的条目。",
+                        color = TextSub, fontSize = 13.sp,
+                    )
+                }
+                footer?.invoke(query)
             }
         } else {
             LazyColumn(
@@ -1892,6 +2251,9 @@ private fun EntryListEditor(
                         }
                     }
                 }
+                if (footer != null) {
+                    item { footer(query) }
+                }
             }
         }
     }
@@ -1905,6 +2267,7 @@ private fun MapEntryListEditor(
     tick: Int,
     bump: () -> Unit,
     onOpenEntry: (String) -> Unit,
+    footer: (@Composable (String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("UNUSED_EXPRESSION") tick
@@ -2074,12 +2437,18 @@ private fun MapEntryListEditor(
         }
         Spacer(Modifier.height(10.dp))
         if (filtered.isEmpty()) {
-            WhiteCard {
-                Text(
-                    if (keys.isEmpty()) "暂无条目，点「+ 新增」添加。"
-                    else "没有匹配「${query.trim()}」的条目。",
-                    color = TextSub, fontSize = 13.sp,
-                )
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WhiteCard {
+                    Text(
+                        if (keys.isEmpty()) "暂无条目，点「+ 新增」添加。"
+                        else "没有匹配「${query.trim()}」的条目。",
+                        color = TextSub, fontSize = 13.sp,
+                    )
+                }
+                footer?.invoke(query)
             }
         } else {
             LazyColumn(
@@ -2136,6 +2505,9 @@ private fun MapEntryListEditor(
                             )
                         }
                     }
+                }
+                if (footer != null) {
+                    item { footer(query) }
                 }
             }
         }

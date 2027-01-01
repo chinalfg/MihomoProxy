@@ -1951,24 +1951,46 @@
     view.innerHTML = html;
   }
 
-  async function loadProxies(timeoutMs, retry) {
-    const hasGroups = (d) => !!(d && d.proxies &&
-      Object.values(d.proxies).some((p) => Array.isArray(p.all) && p.all.length > 0));
+  async function loadProxies(timeoutMs, attempt) {
+    attempt = attempt || 0;
+    const membersOf = (d) => {
+      if (!d || !d.proxies) return 0;
+      return Object.values(d.proxies).reduce((n, p) =>
+        n + (Array.isArray(p.all) ? p.all.length : 0), 0);
+    };
+    const incompleteOf = (d) => !!(d && d.proxies &&
+      Object.values(d.proxies).some((p) => Array.isArray(p.all) && p.all.length === 0));
+    const hasGroups = (d) => membersOf(d) > 0;
     const shouldRun = !!(state.overview && state.overview.running);
+    // 自动续拉：provider 后台填充未补全（组为空/成员缩水）/空结果时
+    // 按 0.8/1.5/2.5/4 秒退避最多续拉 4 次，进页一次显示全，
+    // 不用手动刷新好几次；缩水结果不覆盖更全的旧数据。
+    const followUp = () => {
+      if (attempt < 4 && shouldRun) {
+        setTimeout(() => loadProxies(timeoutMs, attempt + 1),
+          [800, 1500, 2500, 4000][attempt]);
+        return true;
+      }
+      return false;
+    };
     try {
       const data = await api('/api/mihomo/proxies', { timeoutMs: timeoutMs || 15000 });
-      if (!hasGroups(data) && (hasGroups(state.proxies) || (shouldRun && !retry))) {
-        // 空结果不覆盖非空缓存（重启窗口毒缓存，与原生壳一致）；
-        // 内核应运行时 1.5 秒后自动重试一次，不无限刷。
-        if (shouldRun && !retry) setTimeout(() => loadProxies(timeoutMs, true), 1500);
+      const shrink = hasGroups(state.proxies) && membersOf(data) < membersOf(state.proxies);
+      if ((!hasGroups(data) || shrink) && hasGroups(state.proxies)) {
+        followUp();
+        return;
+      }
+      if (!hasGroups(data) && shouldRun && attempt < 4) {
+        followUp();
         return;
       }
       state.proxies = data;
       if (state.tab === 'proxies') renderProxies();
       if (state.tab === 'home') updateHome();
+      if (incompleteOf(data)) followUp();
     } catch (e) {
-      if (!state.proxies && shouldRun && !retry) {
-        setTimeout(() => loadProxies(timeoutMs, true), 1500);
+      if (!state.proxies && shouldRun && attempt < 4) {
+        followUp();
         return;
       }
       if (state.tab === 'proxies' && !state.proxies) {
@@ -3372,6 +3394,161 @@
       '</div>';
   }
 
+  /* effective：覆写/resources 注入后的生效视图（后端新增字段，旧后端
+   * 缺失时全默认空，界面退回原文计数）。只读展示，绝不写进草稿——
+   * 用户节点由覆写注入时，原文计数为 0 也能看到生效数与注入清单。 */
+  const PE_INJECTED_KEYS = ['proxies', 'proxy-providers', 'proxy-groups', 'rule-providers', 'listeners'];
+
+  function peMemberCount(v) {
+    if (typeof v === 'number') return v;
+    if (Array.isArray(v)) return v.length;
+    return -1;
+  }
+  function peInjectedItems(v) {
+    return (Array.isArray(v) ? v : []).filter(peIsObj).map((o) => ({
+      name: String(o.name || ''),
+      type: String(o.type || ''),
+      members: peMemberCount(o.members),
+      includeAll: !!(o.include_all || o['include-all']),
+    }));
+  }
+  function peEffective(data) {
+    const rawRules = data && data.counts ? (data.counts.rules || 0) : 0;
+    const e = data && peIsObj(data.effective) ? data.effective : null;
+    if (!e) {
+      return {
+        counts: {}, override: { present: false, enabled: false, kind: '', name: '' },
+        resourcesPresent: false, warnings: [], injected: {},
+        rulesRaw: rawRules, rulesEffective: rawRules,
+        runtime: { present: false, nodeCount: 0, nodes: [], groups: [] },
+      };
+    }
+    const counts = {};
+    SECTION_METAS.forEach((m) => {
+      if (e.counts && typeof e.counts[m.key] === 'number') counts[m.key] = e.counts[m.key];
+    });
+    const ov = peIsObj(e.override) ? e.override : {};
+    const inj = peIsObj(e.injected) ? e.injected : {};
+    const injected = {};
+    PE_INJECTED_KEYS.forEach((k) => { injected[k] = peInjectedItems(inj[k]); });
+    const injRules = peIsObj(inj.rules) ? inj.rules : {};
+    const rt = peIsObj(e.runtime) ? e.runtime : {};
+    const nodes = (Array.isArray(rt.nodes) ? rt.nodes : []).map(String);
+    return {
+      counts: counts,
+      override: {
+        present: !!ov.present, enabled: !!ov.enabled,
+        kind: String(ov.kind || ''), name: String(ov.name || ''),
+      },
+      resourcesPresent: !!e.resources_present,
+      warnings: (Array.isArray(e.warnings) ? e.warnings : []).map(String),
+      injected: injected,
+      rulesRaw: typeof injRules.raw === 'number' ? injRules.raw : rawRules,
+      rulesEffective: typeof injRules.effective === 'number' ? injRules.effective
+        : (counts.rules != null ? counts.rules : rawRules),
+      runtime: {
+        present: !!rt.present,
+        nodeCount: typeof rt.node_count === 'number' ? rt.node_count : nodes.length,
+        nodes: nodes,
+        groups: (Array.isArray(rt.groups) ? rt.groups : []).filter(peIsObj).map((o) => ({
+          name: String(o.name || ''), type: String(o.type || ''),
+          members: peMemberCount(o.members),
+        })),
+      },
+    };
+  }
+  function peInjectedCount(eff, key) {
+    return key === 'rules' ? eff.rulesEffective - eff.rulesRaw
+      : (eff.injected[key] || []).length;
+  }
+  function peHasInjection(eff) {
+    return PE_INJECTED_KEYS.some((k) => (eff.injected[k] || []).length > 0) ||
+      eff.rulesEffective !== eff.rulesRaw;
+  }
+  function peShowOverrideNotice(eff) {
+    return peHasInjection(eff) || eff.resourcesPresent ||
+      (eff.override.present && eff.override.enabled) || eff.warnings.length > 0;
+  }
+  function peOverrideWho(eff) {
+    if (eff.override.name && eff.override.kind) return eff.override.name + '·' + eff.override.kind;
+    if (eff.override.name) return eff.override.name;
+    if (eff.override.kind) return '覆写·' + eff.override.kind;
+    if (eff.resourcesPresent && !eff.override.present) return '配置资源';
+    return '覆写';
+  }
+  /* 表单卡顶部说明：有覆写/resources 注入换 NoticeBox + 跳转覆写按钮
+   * （复用 jump-resources），无注入保持原文案。 */
+  function peEffNoticeHtml(data) {
+    const eff = peEffective(data);
+    if (!data || !peShowOverrideNotice(eff)) {
+      return '<div class="pe-hint">按区可视化编辑订阅原文，改动先落草稿，进分区页点保存才写回；本地改动会在更新订阅后自动重放。</div>';
+    }
+    return peNoticeHtml(
+      ['当前生效配置含覆写注入（' + peOverrideWho(eff) + '）：表单编辑的是订阅原文，注入的节点/集合/组只读显示，去覆写里改']
+        .concat(eff.warnings), false) +
+      '<button type="button" class="pe-undo-btn pe-eff-jump" data-pe-act="jump-resources">' +
+      svg('resource') + '去覆写与扩展</button>';
+  }
+  /* 分区页列表下方的只读区：覆写注入条目 + proxies 运行时节点
+   * （proxy-groups 运行时组）。只展示、不进草稿；搜索框跟着过滤。 */
+  function peReadOnlyHtml(meta) {
+    const ed = profileEditor;
+    const eff = peEffective(ed.structure);
+    const q = ed.query.trim().toLowerCase();
+    const roRow = (name, sub) =>
+      '<div class="pe-ro-row"><span class="pe-entry-name">' + esc(name || '（无名称）') + '</span>' +
+      (sub ? '<span class="pe-entry-sub">' + esc(sub) + '</span>' : '') + '</div>';
+    let html = '';
+    const injected = eff.injected[meta.key] || [];
+    if (injected.length) {
+      const shown = q ? injected.filter((it) =>
+        it.name.toLowerCase().includes(q) || it.type.toLowerCase().includes(q)) : injected;
+      html += '<section class="pe-card pe-readonly"><div class="pe-card-title">覆写注入（只读）</div>' +
+        '<div class="pe-hint">共 ' + injected.length + ' 个，由覆写注入、表单里改不了，去「覆写与扩展」里修改。</div>' +
+        (shown.length
+          ? '<div class="pe-ro-list">' + shown.map((it) => roRow(it.name,
+            [it.type, it.members >= 0 ? '成员 ' + it.members + ' 个' : '',
+              it.includeAll ? 'include-all 展开' : ''].filter(Boolean).join(' · '))).join('') + '</div>'
+          : '<div class="pe-hint">没有匹配「' + esc(ed.query.trim()) + '」的注入条目。</div>') +
+        '</section>';
+    }
+    if (meta.key === 'proxies') {
+      const rt = eff.runtime;
+      if (!rt.present) {
+        html += '<section class="pe-card pe-readonly"><div class="pe-card-title">运行时节点（只读）</div>' +
+          '<div class="pe-hint">内核未运行/暂无运行时数据，启动后显示实际节点。</div></section>';
+      } else {
+        const shown = q ? rt.nodes.filter((n) => n.toLowerCase().includes(q)) : rt.nodes;
+        let hint = '内核当前实际节点（含覆写注入与集合展开），只读。';
+        if (q) hint += '搜索匹配 ' + shown.length + ' 个。';
+        if (rt.nodeCount > rt.nodes.length) hint += '仅显示前 ' + rt.nodes.length + ' 个。';
+        html += '<section class="pe-card pe-readonly"><div class="pe-card-title">运行时节点（只读，共 ' +
+          rt.nodeCount + '）</div><div class="pe-hint">' + esc(hint) + '</div>' +
+          (shown.length
+            ? '<div class="pe-ro-list">' + shown.map((n) => roRow(n, '')).join('') + '</div>'
+            : '<div class="pe-hint">' + (rt.nodes.length
+              ? '没有匹配「' + esc(ed.query.trim()) + '」的运行时节点。'
+              : '运行时暂无节点。') + '</div>') +
+          '</section>';
+      }
+    }
+    if (meta.key === 'proxy-groups' && eff.runtime.present && eff.runtime.groups.length) {
+      const groups = eff.runtime.groups;
+      const shown = q ? groups.filter((g) =>
+        g.name.toLowerCase().includes(q) || g.type.toLowerCase().includes(q)) : groups;
+      html += '<section class="pe-card pe-readonly"><div class="pe-card-title">运行时组（只读，共 ' +
+        groups.length + '）</div>' +
+        '<div class="pe-hint">内核当前实际代理组（含覆写注入），只读。</div>' +
+        (shown.length
+          ? '<div class="pe-ro-list">' + shown.map((g) => roRow(g.name,
+            [g.type, g.members >= 0 ? '成员 ' + g.members + ' 个' : '']
+              .filter(Boolean).join(' · '))).join('') + '</div>'
+          : '<div class="pe-hint">没有匹配「' + esc(ed.query.trim()) + '」的运行时组。</div>') +
+        '</section>';
+    }
+    return html;
+  }
+
   function peTopBar(title, subtitle, opts) {
     const o = opts || {};
     const ed = profileEditor;
@@ -3567,6 +3744,11 @@
   }
 
   function peListResultsHtml() {
+    // 原文条目列表 + 覆写注入/运行时只读区（搜索刷新时一并重渲染过滤）
+    return peListResultsBodyHtml() + peReadOnlyHtml(peMeta(profileEditor.sectionKey));
+  }
+
+  function peListResultsBodyHtml() {
     const ed = profileEditor;
     const meta = peMeta(ed.sectionKey);
     const q = ed.query.trim().toLowerCase();
@@ -3738,8 +3920,7 @@
       (data && data.local_edits && data.local_edits.undo_available
         ? '<button type="button" class="pe-undo-btn" data-pe-act="undo"' + (ed.undoBusy ? ' disabled' : '') + '>' +
           svg('undo') + (ed.undoBusy ? '撤销中…' : '撤销上次保存') + '</button>'
-        : '') + '</div>' +
-      '<div class="pe-hint">按区可视化编辑订阅原文，改动先落草稿，进分区页点保存才写回；本地改动会在更新订阅后自动重放。</div>';
+        : '') + '</div>' + peEffNoticeHtml(data);
     if (!data && ed.structureError) {
       html += '<div class="pe-load-err">配置表单加载失败：' + esc(ed.structureError) + '</div>' +
         '<button type="button" class="bb-text-btn" data-pe-act="reload"' + (ed.structureBusy ? ' disabled' : '') + '>' +
@@ -3747,13 +3928,19 @@
     } else if (!data) {
       html += '<div class="pe-loading">正在读取配置…</div>';
     } else {
+      const eff = peEffective(data);
       html += '<div class="pe-sections">' + SECTION_METAS.map((meta) => {
         const count = (data.counts && data.counts[meta.key]) || 0;
-        const summary = peSectionSummary(meta, data.sections ? data.sections[meta.key] : null, count);
+        const effCount = eff.counts[meta.key] != null ? eff.counts[meta.key] : count;
+        const injN = peInjectedCount(eff, meta.key);
+        const summary = peSectionSummary(meta, data.sections ? data.sections[meta.key] : null, count) +
+          (injN ? ' · 覆写注入' + injN : '');
         return '<button type="button" class="pe-section-row" data-pe-act="open-section" data-key="' + meta.key + '">' +
           '<span class="pe-entry-main"><span class="pe-entry-name">' + esc(meta.title) + '</span>' +
           '<span class="pe-entry-sub">' + esc(summary) + '</span></span>' +
-          '<span class="pe-count">' + count + '</span>' + svg('chev', 'pe-chev') + '</button>';
+          '<span class="pe-count">' +
+          (effCount !== count ? '原文' + count + '·生效' + effCount : count) +
+          '</span>' + svg('chev', 'pe-chev') + '</button>';
       }).join('') + '</div>';
     }
     html += '</section>';
@@ -3792,6 +3979,8 @@
         (ed.initialWasNull ? '添加' + esc(meta.title) : '恢复为空区') + '</button>' +
         (ed.initialWasNull ? '' : '<button type="button" class="btn" data-pe-act="restore-section">恢复原草稿</button>') +
         '</div></section>';
+      // 原文没这区也可能有覆写注入/运行时节点，只读区照样显示
+      html += peReadOnlyHtml(meta);
       return html;
     }
     if (meta.kind === 'obj' && peIsObj(ed.draft)) {

@@ -25,7 +25,13 @@ import (
 //     保持，下次请求重试同步刷新；无缓存才回 502（与旧行为一致）；
 //   - 抓到空组但旧缓存非空（内核重启窗口的毒缓存）：不覆盖、回旧值
 //     并置 dirty 下次重试；只有连续空满 3 次且跨度 ≥10 秒才认定真空
-//     配置、接受空结果，避免真空配置永远显示旧组。
+//     配置、接受空结果，避免真空配置永远显示旧组；
+//   - 不完整结果（有组为空：dance-rs 的 http provider 无缓存时先空组、
+//     后台逐个拉取填充，/proxies 逐步补全）：响应带 "incomplete":true，
+//     缓存置 dirty，下次请求同步重抓，前端据此有限次自动续拉，不用
+//     用户手动刷新好几次；比旧缓存缩水（组数/成员数变少）的不完整
+//     结果不覆盖更全的旧缓存，回旧值+incomplete，连续缩水够久才接受
+//     （订阅真变少时不永远显示旧组）。
 //
 // 锁：pgMu 只护缓存字段（短锁）；实际抓取在 pgFetchMu 下单飞进行，
 // 不持有 pgMu，过期回旧值的请求不被抓取（及其中串行的 /configs）挡住。
@@ -61,25 +67,45 @@ func (s *appState) invalidateProxyGroupsCache() {
 }
 
 type pgSnapshot struct {
-	cache  []byte
-	at     time.Time
-	dirty  bool
-	groups int
+	cache      []byte
+	at         time.Time
+	dirty      bool
+	groups     int
+	members    int
+	incomplete bool
+}
+
+// pgStats 统计组成员总数与空组数。空组 = provider 还在后台填充
+// （或配置里真有空组），结果标 incomplete 触发前端有限次续拉。
+func pgStats(groups []proxyGroupItem) (members, emptyGroups int) {
+	for _, g := range groups {
+		members += len(g.All)
+		if len(g.All) == 0 {
+			emptyGroups++
+		}
+	}
+	return members, emptyGroups
 }
 
 func (s *appState) pgSnap() pgSnapshot {
 	s.pgMu.Lock()
 	defer s.pgMu.Unlock()
-	return pgSnapshot{cache: s.pgCache, at: s.pgCacheAt, dirty: s.pgDirty, groups: s.pgCacheGrps}
+	return pgSnapshot{cache: s.pgCache, at: s.pgCacheAt, dirty: s.pgDirty, groups: s.pgCacheGrps, members: s.pgCacheMembers, incomplete: s.pgCacheIncomplete}
 }
 
-// pgServe 回缓存字节；stale 时在 JSON 对象尾注入 "stale":true，
-// 前端据此补拉一次。缓存字节恒为本文件 Marshal 的对象，以 '}' 结尾。
-func pgServe(w http.ResponseWriter, payload []byte, stale bool) {
+// pgServe 回缓存字节；stale/incomplete 时在 JSON 对象尾注入标记，
+// 前端据此有限次自动续拉。缓存字节恒为本文件 Marshal 的对象，以 '}' 结尾。
+func pgServe(w http.ResponseWriter, payload []byte, stale, incomplete bool) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if stale && len(payload) > 1 && payload[len(payload)-1] == '}' {
+	if (stale || incomplete) && len(payload) > 1 && payload[len(payload)-1] == '}' {
 		_, _ = w.Write(payload[:len(payload)-1])
-		_, _ = w.Write([]byte(`,"stale":true}`))
+		if stale {
+			_, _ = w.Write([]byte(`,"stale":true`))
+		}
+		if incomplete {
+			_, _ = w.Write([]byte(`,"incomplete":true`))
+		}
+		_, _ = w.Write([]byte(`}`))
 		return
 	}
 	_, _ = w.Write(payload)
@@ -107,10 +133,10 @@ func (s *appState) pgTriggerRefresh() {
 		s.pgFetchMu.Lock()
 		defer s.pgFetchMu.Unlock()
 		snap := s.pgSnap()
-		if snap.cache != nil && !snap.dirty && time.Since(snap.at) < pgFreshTTL {
+		if snap.cache != nil && !snap.dirty && !snap.incomplete && time.Since(snap.at) < pgFreshTTL {
 			return
 		}
-		_, _ = s.pgFetchAndStore()
+		_, _, _ = s.pgFetchAndStore()
 	}()
 }
 
@@ -118,7 +144,7 @@ func (s *appState) pgTriggerRefresh() {
 // 调用方的值。调用方必须持有 pgFetchMu（同步/后台共用单飞）。
 // 抓取途中被失效（代次变化）的结果不落缓存、dirty 保持，返回值仍是
 // 本次抓到的内容（该请求开始于失效之前）；失效后的新请求会同步重抓。
-func (s *appState) pgFetchAndStore() ([]byte, error) {
+func (s *appState) pgFetchAndStore() ([]byte, bool, error) {
 	s.pgMu.Lock()
 	gen := s.pgGen
 	s.pgMu.Unlock()
@@ -126,24 +152,24 @@ func (s *appState) pgFetchAndStore() ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet,
 		fmt.Sprintf("http://%s:%d/proxies", ctlHost, ctlPort), nil)
 	if err != nil {
-		return nil, fmt.Errorf("内核接口请求失败: %w", err)
+		return nil, false, fmt.Errorf("内核接口请求失败: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+s.secret)
 	resp, err := ctlHTTPClient.Do(req)
 	if err != nil {
 		markCtlDown()
-		return nil, fmt.Errorf("读取代理组超时或失败: %w", err)
+		return nil, false, fmt.Errorf("读取代理组超时或失败: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("内核代理接口返回 %d", resp.StatusCode)
+		return nil, false, fmt.Errorf("内核代理接口返回 %d", resp.StatusCode)
 	}
 	var raw struct {
 		Proxies json.RawMessage `json:"proxies"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		markCtlDown()
-		return nil, fmt.Errorf("解析代理组失败: %w", err)
+		return nil, false, fmt.Errorf("解析代理组失败: %w", err)
 	}
 	markCtlUp()
 	groups, delays := trimProxyGroups(raw.Proxies)
@@ -157,34 +183,44 @@ func (s *appState) pgFetchAndStore() ([]byte, error) {
 		"running": true, "mode": mode, "groups": groups, "delays": delays,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("编码代理组失败")
+		return nil, false, fmt.Errorf("编码代理组失败")
 	}
 
+	members, emptyGroups := pgStats(groups)
+	incomplete := emptyGroups > 0
 	s.pgMu.Lock()
 	defer s.pgMu.Unlock()
 	if gen != s.pgGen {
-		return payload, nil // 失效前在途的结果：不落缓存，dirty 保持
+		return payload, incomplete, nil // 失效前在途的结果：不落缓存，dirty 保持
 	}
-	if len(groups) == 0 && s.pgCache != nil && s.pgCacheGrps > 0 {
-		// 空结果不覆盖非空缓存（重启窗口毒缓存）；连续空够久才接受。
+	// 缩水结果（空组/组变少/成员变少）不覆盖更全的旧缓存：内核重启或
+	// provider 后台填充中途的 /proxies 只是还没补全。连续缩水够久
+	// （pgEmptyAccept 次且跨度 ≥pgEmptySpan）才认定配置真变少、接受。
+	shrink := s.pgCache != nil && s.pgCacheGrps > 0 &&
+		(len(groups) < s.pgCacheGrps || members < s.pgCacheMembers)
+	if shrink {
 		now := time.Now()
 		if s.pgEmptyN == 0 {
 			s.pgEmptySince = now
 		}
 		s.pgEmptyN++
 		if s.pgEmptyN < pgEmptyAccept || now.Sub(s.pgEmptySince) < pgEmptySpan {
-			s.pgDirty = true // 下次请求同步重试，不吃这份空结果
-			return s.pgCache, nil
+			s.pgDirty = true // 下次请求同步重试，不吃这份缩水结果
+			return s.pgCache, true, nil
 		}
-		// 认定真空配置：落空结果（下方统一落缓存并清 streak）
+		// 认定真变少：落新结果（下方统一落缓存并清 streak）
 	}
 	s.pgCache = payload
 	s.pgCacheAt = time.Now()
 	s.pgCacheGrps = len(groups)
-	s.pgDirty = false
+	s.pgCacheMembers = members
+	s.pgCacheIncomplete = incomplete
+	// 不完整结果不算新鲜完整缓存：置 dirty，下次请求同步重抓，
+	// 前端续拉直接拿到 provider 填充后的新值。
+	s.pgDirty = incomplete
 	s.pgEmptyN = 0
 	s.pgEmptySince = time.Time{}
-	return payload, nil
+	return payload, incomplete, nil
 }
 
 func (s *appState) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
@@ -203,20 +239,20 @@ func (s *appState) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
 	if snap.cache != nil && !snap.dirty {
 		age := time.Since(snap.at)
 		if age < pgFreshTTL {
-			pgServe(w, snap.cache, false)
+			pgServe(w, snap.cache, false, snap.incomplete)
 			return
 		}
 		if age <= pgStaleMaxAge {
 			// SWR：先回旧值不等待，后台单飞刷新，前端补拉拿新值
 			s.pgTriggerRefresh()
-			pgServe(w, snap.cache, true)
+			pgServe(w, snap.cache, true, snap.incomplete)
 			return
 		}
 	}
 	if ctlDown() && snap.cache != nil {
 		// 熔断期回旧缓存（哪怕已失效/太旧），页面先显示、稍后重试恢复；
 		// dirty 保持，熔断过后下次请求同步刷新。
-		pgServe(w, snap.cache, true)
+		pgServe(w, snap.cache, true, snap.incomplete)
 		return
 	}
 	// 同步抓取：无缓存 / 已失效 / 缓存太旧。pgFetchMu 单飞，并发请求
@@ -227,27 +263,27 @@ func (s *appState) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
 	if snap.cache != nil && !snap.dirty {
 		age := time.Since(snap.at)
 		if age < pgFreshTTL {
-			pgServe(w, snap.cache, false)
+			pgServe(w, snap.cache, false, snap.incomplete)
 			return
 		}
 		if age <= pgStaleMaxAge {
 			// 等锁期间后台刷新已完成或状态已变：按 SWR 回旧+触发刷新。
 			// 触发的 goroutine 会等本锁释放后复查，不会重复抓。
 			s.pgTriggerRefresh()
-			pgServe(w, snap.cache, true)
+			pgServe(w, snap.cache, true, snap.incomplete)
 			return
 		}
 	}
-	payload, err := s.pgFetchAndStore()
+	payload, incomplete, err := s.pgFetchAndStore()
 	if err != nil {
 		if snap.cache != nil {
-			pgServe(w, snap.cache, true)
+			pgServe(w, snap.cache, true, true)
 			return
 		}
 		writeErr(w, 502, err.Error())
 		return
 	}
-	pgServe(w, payload, false)
+	pgServe(w, payload, false, incomplete)
 }
 
 // trimProxyGroups 把内核 /proxies 的全量对象裁成组列表 + 延迟表，

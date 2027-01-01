@@ -526,15 +526,21 @@ fun AppShell(openPage: String? = null) {
             // 裁剪接口（后端 SWR 缓存）：过期回旧值带 stale 标记并后台
             // 刷新，见 stale 约 0.8 秒补拉一次，缓存才真正是新值。
             var data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
-            if (data.optBoolean("stale")) {
-                delay(800)
+            // stale/incomplete（provider 后台填充未补全）有限次续拉，
+            // 预热就把缓存填全，进代理页一次显示全。前台才跑（外层守卫）。
+            var attempt = 0
+            while ((data.optBoolean("stale") || data.optBoolean("incomplete")) && attempt < 3) {
+                delay(listOf(800L, 1_500L, 2_500L)[attempt])
+                attempt++
                 data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
             }
             // 解析切 Default 后台线程，不在主线程每 15 秒卡一帧
             val (list, delayMap) = withContext(Dispatchers.Default) {
                 parseProxyGroups(data, data.optString("mode", state.mode))
             }
-            if (list.isNotEmpty()) {
+            // 缩水结果（provider 未补全）不覆盖更全的旧缓存
+            val curMembers = NativePageState.proxyGroupsCache?.sumOf { it.all.size } ?: 0
+            if (list.isNotEmpty() && list.sumOf { it.all.size } >= curMembers) {
                 NativePageState.proxyGroupsCache = list
                 // 延迟随组一波预热；本地测速值优先，旧 history 不覆盖
                 // （与代理页 load 合并口径一致：delayMap + 本地）

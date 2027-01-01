@@ -122,25 +122,27 @@ type appState struct {
 
 	// overview 控制接口缓存：/configs、/version 30 秒，/connections 汇总 10 秒，
 	// 避免 UI 轮询每轮都打内核控制接口。PATCH configs 与内核启停时失效。
-	ovMu         sync.Mutex
-	ovConfigs    map[string]any
-	ovConfigsAt  time.Time
-	ovVersion    map[string]any
-	ovVersionAt  time.Time
-	ovConns      connSummary
-	ovConnsAt    time.Time
-	pgMu         sync.Mutex // 代理组缓存字段短锁（不持有抓取，见 proxy_groups.go SWR）
-	pgFetchMu    sync.Mutex // 代理组抓取单飞：同步/后台刷新共用，一次只打一趟内核
-	pgCache      []byte
-	pgCacheAt    time.Time
-	pgCacheGrps  int        // pgCache 里的组数（空结果不覆盖非空缓存的判据）
-	pgDirty      bool       // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
-	pgGen        uint64     // 失效代次：抓取途中被失效的结果不落缓存
-	pgRefreshing bool       // 后台 SWR 刷新进行中（防重复触发）
-	pgEmptyN     int        // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
-	pgEmptySince time.Time  // 本轮连续空组的首次时间
-	tsMu         sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
-	ext          extCoreState
+	ovMu              sync.Mutex
+	ovConfigs         map[string]any
+	ovConfigsAt       time.Time
+	ovVersion         map[string]any
+	ovVersionAt       time.Time
+	ovConns           connSummary
+	ovConnsAt         time.Time
+	pgMu              sync.Mutex // 代理组缓存字段短锁（不持有抓取，见 proxy_groups.go SWR）
+	pgFetchMu         sync.Mutex // 代理组抓取单飞：同步/后台刷新共用，一次只打一趟内核
+	pgCache           []byte
+	pgCacheAt         time.Time
+	pgCacheGrps       int        // pgCache 里的组数（空结果不覆盖非空缓存的判据）
+	pgCacheMembers    int        // pgCache 里各组成员总数（不完整/缩水结果不覆盖更全缓存的判据）
+	pgCacheIncomplete bool       // pgCache 是不完整结果（有组为空，provider 还在后台填充）
+	pgDirty           bool       // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
+	pgGen             uint64     // 失效代次：抓取途中被失效的结果不落缓存
+	pgRefreshing      bool       // 后台 SWR 刷新进行中（防重复触发）
+	pgEmptyN          int        // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
+	pgEmptySince      time.Time  // 本轮连续空组的首次时间
+	tsMu              sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
+	ext               extCoreState
 
 	logMu  sync.Mutex
 	logs   []logEntry

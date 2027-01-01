@@ -566,3 +566,330 @@ func TestStructureLayerFollowsRenameAndDelete(t *testing.T) {
 		t.Fatalf("bak not cleaned on delete: %v", err)
 	}
 }
+
+// isolateResources points the process-wide resources store at this test's
+// config dir (empty) and restores the previous store afterwards, so
+// override/resources fixtures neither leak in nor out.
+func isolateResources(t *testing.T, s *appState) {
+	t.Helper()
+	resMu.Lock()
+	prevPath, prevData := resPath, resData
+	resMu.Unlock()
+	initResources(s.configDir)
+	t.Cleanup(func() {
+		resMu.Lock()
+		resPath, resData = prevPath, prevData
+		resMu.Unlock()
+	})
+}
+
+func effSection(t *testing.T, out map[string]any, key string) map[string]any {
+	t.Helper()
+	eff, _ := out["effective"].(map[string]any)
+	if eff == nil {
+		t.Fatalf("missing effective in %v", out)
+	}
+	section, _ := eff[key].(map[string]any)
+	if section == nil {
+		t.Fatalf("effective.%s missing/not object: %v", key, eff)
+	}
+	return section
+}
+
+func effNames(list []any) []string {
+	names := []string{}
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			names = append(names, m["name"].(string)+"/"+m["type"].(string))
+		}
+	}
+	return names
+}
+
+const structureRawOneNode = `mixed-port: 7890
+mode: rule
+proxies:
+  - name: sub-1
+    type: ss
+    server: 203.0.113.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret-sub
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [sub-1, DIRECT]
+rules:
+  - MATCH,PROXY
+`
+
+const structureFullOverride = `mixed-port: 7890
+mode: rule
+listeners:
+  - name: in-mixed
+    type: mixed
+    port: 7891
+proxies:
+  - name: DNS_Hijack
+    type: dns
+proxy-providers:
+  airport:
+    type: http
+    url: https://example.com/sub?token=secret-token
+    interval: 3600
+proxy-groups:
+  - name: 节点选择
+    type: select
+    include-all: true
+    proxies: [DIRECT]
+  - name: 自动选择
+    type: url-test
+    use: [airport]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+rules:
+  - DOMAIN-SUFFIX,example.com,节点选择
+  - RULE-SET,cn,DIRECT
+  - MATCH,节点选择
+rule-providers:
+  cn:
+    type: http
+    behavior: domain
+    url: https://example.com/cn.yaml
+`
+
+func TestStructureEffectiveFullOverride(t *testing.T) {
+	s, _ := structureTestState(t, structureRawOneNode)
+	isolateResources(t, s)
+	if err := saveGlobalOverride(&GlobalOverride{
+		Name: "我的完整配置", Enabled: true, Kind: "full", Content: structureFullOverride,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 内核运行时缓存（active=sub）：组名本身不算节点
+	s.pgMu.Lock()
+	s.pgCache = []byte(`{"running":true,"mode":"rule","groups":[
+		{"name":"GLOBAL","type":"Selector","now":"节点选择","all":["节点选择","自动选择","DIRECT"]},
+		{"name":"节点选择","type":"Selector","now":"sub-1","all":["sub-1","hk-9","DIRECT"]},
+		{"name":"自动选择","type":"URLTest","now":"hk-9","all":["hk-9","jp-9"]}
+	],"delays":{}}`)
+	s.pgMu.Unlock()
+
+	out := structureGet(t, s)
+	// 原文计数不变：出站1/集合0/组1
+	rawCounts, _ := out["counts"].(map[string]any)
+	if rawCounts["proxies"] != float64(1) || rawCounts["proxy-providers"] != float64(0) ||
+		rawCounts["proxy-groups"] != float64(1) {
+		t.Fatalf("raw counts = %v", rawCounts)
+	}
+	effCounts := effSection(t, out, "counts")
+	wantCounts := map[string]float64{
+		"global": 2, "listeners": 1, "proxies": 2, "proxy-providers": 1,
+		"proxy-groups": 2, "rules": 3, "rule-providers": 1,
+	}
+	for section, n := range wantCounts {
+		if effCounts[section] != n {
+			t.Fatalf("effective counts[%s] = %v, want %v (all: %v)", section, effCounts[section], n, effCounts)
+		}
+	}
+	ov := effSection(t, out, "override")
+	if ov["present"] != true || ov["enabled"] != true || ov["kind"] != "full" || ov["name"] != "我的完整配置" {
+		t.Fatalf("override = %v", ov)
+	}
+	eff, _ := out["effective"].(map[string]any)
+	if eff["resources_present"] != false {
+		t.Fatalf("resources_present = %v", eff["resources_present"])
+	}
+	if warnings, _ := eff["warnings"].([]any); len(warnings) != 0 {
+		t.Fatalf("warnings = %v", warnings)
+	}
+
+	injected := effSection(t, out, "injected")
+	// sub-1 是原文节点（被合并进完整配置），不算注入；只有 DNS_Hijack
+	if got := effNames(injected["proxies"].([]any)); len(got) != 1 || got[0] != "DNS_Hijack/dns" {
+		t.Fatalf("injected proxies = %v", got)
+	}
+	if got := effNames(injected["proxy-providers"].([]any)); len(got) != 1 || got[0] != "airport/http" {
+		t.Fatalf("injected proxy-providers = %v", got)
+	}
+	if got := effNames(injected["rule-providers"].([]any)); len(got) != 1 || got[0] != "cn/http" {
+		t.Fatalf("injected rule-providers = %v", got)
+	}
+	if got := effNames(injected["listeners"].([]any)); len(got) != 1 || got[0] != "in-mixed/mixed" {
+		t.Fatalf("injected listeners = %v", got)
+	}
+	groups, _ := injected["proxy-groups"].([]any)
+	if len(groups) != 2 {
+		t.Fatalf("injected proxy-groups = %v", groups)
+	}
+	g0, _ := groups[0].(map[string]any)
+	g1, _ := groups[1].(map[string]any)
+	if g0["name"] != "节点选择" || g0["type"] != "select" || g0["members"] != float64(1) || g0["include_all"] != true {
+		t.Fatalf("injected group[0] = %v", g0)
+	}
+	if g1["name"] != "自动选择" || g1["type"] != "url-test" || g1["members"] != float64(1) || g1["include_all"] != false {
+		t.Fatalf("injected group[1] = %v", g1)
+	}
+	rules, _ := injected["rules"].(map[string]any)
+	if rules["raw"] != float64(1) || rules["effective"] != float64(3) {
+		t.Fatalf("injected rules = %v", rules)
+	}
+	// 注入项只回 name/type：url/password/token 不得出现
+	effJSON, _ := json.Marshal(eff)
+	for _, secret := range []string{"secret-token", "secret-sub", "example.com", `"url":`, `"password":`} {
+		if strings.Contains(string(effJSON), secret) {
+			t.Fatalf("effective leaked %q: %s", secret, effJSON)
+		}
+	}
+
+	runtime := effSection(t, out, "runtime")
+	if runtime["present"] != true || runtime["node_count"] != float64(4) {
+		t.Fatalf("runtime = %v", runtime)
+	}
+	nodes, _ := runtime["nodes"].([]any)
+	wantNodes := []string{"DIRECT", "sub-1", "hk-9", "jp-9"}
+	if len(nodes) != len(wantNodes) {
+		t.Fatalf("runtime nodes = %v", nodes)
+	}
+	for i, want := range wantNodes {
+		if nodes[i] != want {
+			t.Fatalf("runtime nodes[%d] = %v, want %v (all: %v)", i, nodes[i], want, nodes)
+		}
+	}
+	rtGroups, _ := runtime["groups"].([]any)
+	if len(rtGroups) != 3 {
+		t.Fatalf("runtime groups = %v", rtGroups)
+	}
+	rg0, _ := rtGroups[0].(map[string]any)
+	rg2, _ := rtGroups[2].(map[string]any)
+	if rg0["name"] != "GLOBAL" || rg0["type"] != "Selector" || rg0["members"] != float64(3) ||
+		rg2["name"] != "自动选择" || rg2["type"] != "URLTest" || rg2["members"] != float64(2) {
+		t.Fatalf("runtime groups = %v", rtGroups)
+	}
+}
+
+func TestStructureEffectiveNoOverride(t *testing.T) {
+	s, _ := structureTestState(t, structureSample)
+	isolateResources(t, s)
+	out := structureGet(t, s)
+	rawCounts, _ := out["counts"].(map[string]any)
+	effCounts := effSection(t, out, "counts")
+	if len(effCounts) != len(rawCounts) {
+		t.Fatalf("effective counts = %v, raw = %v", effCounts, rawCounts)
+	}
+	for section, n := range rawCounts {
+		if effCounts[section] != n {
+			t.Fatalf("effective counts[%s] = %v, raw %v", section, effCounts[section], n)
+		}
+	}
+	ov := effSection(t, out, "override")
+	if ov["present"] != false || ov["enabled"] != false || ov["kind"] != "" || ov["name"] != "" {
+		t.Fatalf("override = %v", ov)
+	}
+	eff, _ := out["effective"].(map[string]any)
+	if eff["resources_present"] != false {
+		t.Fatalf("resources_present = %v", eff["resources_present"])
+	}
+	if warnings, _ := eff["warnings"].([]any); len(warnings) != 0 {
+		t.Fatalf("warnings = %v", warnings)
+	}
+	injected := effSection(t, out, "injected")
+	for _, section := range []string{"proxies", "proxy-providers", "proxy-groups", "rule-providers", "listeners"} {
+		if list, _ := injected[section].([]any); len(list) != 0 {
+			t.Fatalf("injected[%s] = %v, want empty", section, list)
+		}
+	}
+	rules, _ := injected["rules"].(map[string]any)
+	if rules["raw"] != float64(3) || rules["effective"] != float64(3) {
+		t.Fatalf("injected rules = %v", rules)
+	}
+	// 无内核缓存：runtime 不 present
+	runtime := effSection(t, out, "runtime")
+	if runtime["present"] != false || runtime["node_count"] != float64(0) {
+		t.Fatalf("runtime = %v", runtime)
+	}
+	if nodes, _ := runtime["nodes"].([]any); len(nodes) != 0 {
+		t.Fatalf("runtime nodes = %v", nodes)
+	}
+
+	// 有 profile resources（加一条规则）：resources_present=true，生效规则+1
+	if err := saveProfileResources("sub", ProfileResources{
+		AddedRules: []AddedRule{{Type: "DOMAIN", Value: "local.example", Target: "DIRECT", Position: "prepend"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = structureGet(t, s)
+	eff, _ = out["effective"].(map[string]any)
+	if eff["resources_present"] != true {
+		t.Fatalf("resources_present after save = %v", eff["resources_present"])
+	}
+	if got := effSection(t, out, "counts")["rules"]; got != float64(4) {
+		t.Fatalf("effective rules count = %v, want 4", got)
+	}
+	rules, _ = effSection(t, out, "injected")["rules"].(map[string]any)
+	if rules["raw"] != float64(3) || rules["effective"] != float64(4) {
+		t.Fatalf("injected rules with resources = %v", rules)
+	}
+}
+
+func TestStructureEffectiveComposeFailureFallsBackToRaw(t *testing.T) {
+	s, _ := structureTestState(t, structureRawOneNode)
+	isolateResources(t, s)
+	if err := saveGlobalOverride(&GlobalOverride{
+		Name: "坏完整配置", Enabled: true, Kind: "full", Content: "proxies: [unclosed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := structureGet(t, s)
+	effCounts := effSection(t, out, "counts")
+	if effCounts["proxies"] != float64(1) || effCounts["proxy-groups"] != float64(1) {
+		t.Fatalf("effective counts on compose failure = %v, want raw counts", effCounts)
+	}
+	eff, _ := out["effective"].(map[string]any)
+	warnings, _ := eff["warnings"].([]any)
+	joined := ""
+	for _, w := range warnings {
+		joined += w.(string) + "\n"
+	}
+	if !strings.Contains(joined, "解析失败") {
+		t.Fatalf("warnings = %v, want parse-failure note", warnings)
+	}
+	injected := effSection(t, out, "injected")
+	if list, _ := injected["proxies"].([]any); len(list) != 0 {
+		t.Fatalf("injected proxies on failure = %v, want empty", list)
+	}
+}
+
+func TestStructureEffectiveRuntimeCapAndInactive(t *testing.T) {
+	s, _ := structureTestState(t, structureRawOneNode)
+	isolateResources(t, s)
+	all := []string{"PROXY"} // 组名本身不算节点
+	for i := 0; i < 350; i++ {
+		all = append(all, "node-"+itoa(i))
+	}
+	cache, _ := json.Marshal(map[string]any{
+		"running": true, "mode": "rule",
+		"groups": []proxyGroupItem{{Name: "PROXY", Type: "Selector", Now: "node-0", All: all}},
+		"delays": map[string]int{},
+	})
+	s.pgMu.Lock()
+	s.pgCache = cache
+	s.pgMu.Unlock()
+
+	runtime := effSection(t, structureGet(t, s), "runtime")
+	if runtime["present"] != true || runtime["node_count"] != float64(350) {
+		t.Fatalf("runtime = present %v node_count %v", runtime["present"], runtime["node_count"])
+	}
+	if nodes, _ := runtime["nodes"].([]any); len(nodes) != 300 {
+		t.Fatalf("runtime nodes len = %d, want cap 300", len(nodes))
+	}
+
+	// 非 active 配置不回运行时（缓存属于当前 active 配置）
+	s.mu.Lock()
+	s.profileState["active"] = "other"
+	s.mu.Unlock()
+	runtime = effSection(t, structureGet(t, s), "runtime")
+	if runtime["present"] != false {
+		t.Fatalf("runtime for inactive profile = %v", runtime)
+	}
+}
