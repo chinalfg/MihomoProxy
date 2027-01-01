@@ -3365,7 +3365,8 @@ private fun CatalogObjFields(
             )
             unknownKeys.forEach { k ->
                 key("unknown-$k") {
-                    val value = obj.get(k) ?: return@key
+                    val value = obj.get(k)
+                    if (value != null) {
                     val isContainer = value is JObj || value is JArr
                     WhiteCard(
                         modifier = Modifier.clickable {
@@ -3417,6 +3418,7 @@ private fun CatalogObjFields(
                                 },
                             )
                         }
+                    }
                     }
                 }
             }
@@ -3967,7 +3969,8 @@ private fun CatalogMapEditor(
         }
         obj.keys().forEach { k ->
             key(k) {
-                val v = obj.get(k) ?: return@key
+                val v = obj.get(k)
+                if (v != null) {
                 WhiteCard(
                     modifier = Modifier.clickable { openValue(k) },
                     contentPadding = 14.dp,
@@ -4001,6 +4004,7 @@ private fun CatalogMapEditor(
                             contentAlignment = Alignment.Center,
                         ) { FormIcon("x", TextSub, 14.dp) }
                     }
+                }
                 }
             }
         }
