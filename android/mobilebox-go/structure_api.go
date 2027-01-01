@@ -2358,6 +2358,11 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		writeErr(w, 500, "序列化配置失败: "+err.Error())
 		return
 	}
+	// 表单保存同样把自定义 Host 套回原文：表单里新增的代理集合
+	// 条目没有 override-expr，不套的话订阅节点没 Host 全超时
+	// （运行时 patch 虽会补，但原文/导出/换内核就丢）。
+	incoming := s.prepareHostIncoming(name, string(out), true)
+	out = []byte(incoming.content)
 	if err := validateYAML(string(out)); err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -2369,6 +2374,12 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 	if err := writeFileAtomicErr(path, out); err != nil {
 		writeErr(w, 500, "写入配置失败: "+err.Error())
 		return
+	}
+	if incoming.store {
+		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
+	}
+	if _, stampedRoot, stampErr := parseProfileDoc(out); stampErr == nil {
+		root = stampedRoot
 	}
 	newSections := extractAllSections(root)
 	// 保存了代理集合区（或只改 provider 名）：订阅链接/配额跟随主
@@ -2384,6 +2395,11 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		}
 	}
 	follow := providerFollowResult{}
+	if providersSubmitted {
+		if _, hostOn, _ := s.hostStateSnapshot(); !hostOn {
+			notes = append(notes, "自定义 Host 未开启：订阅节点若依赖 Host/SNI（如免流节点）会全部超时，去首页快捷入口开启自定义 Host")
+		}
+	}
 	if providersSubmitted || providerRenamed {
 		follow = s.followMainProvider(name, oldSections, newSections, providersSubmitted)
 		notes = append(notes, follow.Notes...)

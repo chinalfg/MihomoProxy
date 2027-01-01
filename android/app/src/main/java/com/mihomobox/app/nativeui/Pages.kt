@@ -67,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -351,7 +352,7 @@ fun ProxiesPage(state: AppState) {
     // 后台刷新替换，不再每次进页转圈等接口。
     var groups by remember { mutableStateOf(NativePageState.proxyGroupsCache) }
     // 延迟：>0 毫秒，-1 测速中，0 超时/失败（与旧版 latency 约定一致）
-    var delays by remember { mutableStateOf(NativePageState.proxyDelays) }
+    val delays = remember { mutableStateMapOf<String, Int>().apply { putAll(NativePageState.proxyDelays) } }
     var error by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf(NativePageState.proxyExpanded) }
     var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -371,9 +372,8 @@ fun ProxiesPage(state: AppState) {
     var menuPage by remember { mutableStateOf<String?>(null) }
     // 测速完成后按延迟排序重排一次的触发计数
     var sortTick by remember { mutableStateOf(0) }
-    var showAllGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val groupVisibleCount = remember { mutableStateMapOf<String, Int>() }
     androidx.compose.runtime.SideEffect {
-        NativePageState.proxyDelays = delays
         NativePageState.proxyExpanded = expanded
         NativePageState.proxyFilterIdx = filterIdx
     }
@@ -408,7 +408,8 @@ fun ProxiesPage(state: AppState) {
             if (list.isNotEmpty() && !shrink) {
                 groups = list
                 NativePageState.proxyGroupsCache = list
-                delays = delayMap + delays
+                delayMap.forEach { (k, v) -> if (k !in delays) delays[k] = v }
+                NativePageState.proxyDelays = delays.toMap()
                 error = null
             } else if (list.isEmpty()) {
                 val hasCache = !groups.isNullOrEmpty() ||
@@ -446,7 +447,7 @@ fun ProxiesPage(state: AppState) {
     // 与旧版 testGroup 一致：逐节点 GET delay，timeout 读设置页延迟超时（默认 5000ms），
     // 测速地址 http://1.1.1.1/generate_204（统一不分国内外，自定义地址由后端改写），4 并发，跳过内置策略。
     suspend fun testNode(node: String): Int {
-        delays = delays + (node to -1)
+        delays[node] = -1
         val timeoutMs = ThemeStore.delayTimeoutMs()
         val delay = try {
             val out = Api.request(
@@ -460,7 +461,8 @@ fun ProxiesPage(state: AppState) {
         } catch (e: Exception) {
             0
         }
-        delays = delays + (node to delay)
+        delays[node] = delay
+        NativePageState.proxyDelays = delays.toMap()
         return delay
     }
 
@@ -722,7 +724,7 @@ fun ProxiesPage(state: AppState) {
                             }
                             LaunchedEffect(
                                 g.name, sortMode, sortTick, filterIdx, filterRegex,
-                                g.all, g.now, hideTimeout, delays,
+                                g.all, g.now, hideTimeout,
                             ) {
                                 visibleNodes = withContext(Dispatchers.Default) {
                                     val activeRegex = filterRegex?.let {
@@ -753,13 +755,9 @@ fun ProxiesPage(state: AppState) {
                             // 大组展开时几百个节点格塞同一 Lazy item 一次全
                             // 组合会冻住页面：首显封顶 100 个，筛选时全组
                             // 同时展开、每组再压到 50，点「显示全部」展开其余。
-                            val showAll = g.name in showAllGroups
-                            val cap = if (filterIdx >= 0) 50 else 100
-                            val cappedNodes = when {
-                                nodes == null -> emptyList()
-                                showAll -> nodes
-                                else -> nodes.take(cap)
-                            }
+                            val cap = groupVisibleCount[g.name]
+                                ?: if (filterIdx >= 0) 30 else 60
+                            val cappedNodes = nodes?.take(cap) ?: emptyList()
                             cappedNodes.chunked(cols).forEach { rowNodes ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -804,10 +802,12 @@ fun ProxiesPage(state: AppState) {
                                     }
                                 }
                             }
-                            if (!showAll && nodes != null && nodes.size > cappedNodes.size) {
-                                TextButton(onClick = { showAllGroups = showAllGroups + g.name }) {
+                            if (nodes != null && nodes.size > cappedNodes.size) {
+                                TextButton(onClick = {
+                                    groupVisibleCount[g.name] = cap + 60
+                                }) {
                                     Text(
-                                        "显示全部 ${nodes.size} 个节点",
+                                        "显示更多（${cappedNodes.size}/${nodes.size}）",
                                         color = TealDark, fontSize = 13.sp,
                                     )
                                 }
@@ -1006,14 +1006,22 @@ internal data class Profile(
     val size: Long = 0L,
 )
 
+// 订阅列表进程内缓存：切 tab 回来先显旧列表秒开，后台刷新替换，
+// 不再每次进页白屏等四串行请求。
+internal object ProfilesCache {
+    var profiles: List<Profile>? = null
+    var quota: JSONObject? = null
+    var hostOverride: JSONObject? = null
+    var overrideLite: JSONObject? = null
+}
+
 @Composable
 fun ProfilesPage(
-    state: AppState,
     onOpenResources: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var profiles by remember { mutableStateOf<List<Profile>?>(null) }
+    var profiles by remember { mutableStateOf(ProfilesCache.profiles) }
     // 首次加载失败的错误态（与「还没有订阅」的空态分开，可重试）；
     // 已有列表时刷新失败只弹提示、保留旧列表。
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -1025,10 +1033,10 @@ fun ProfilesPage(
     var busyName by remember { mutableStateOf<String?>(null) }
     // 通用流量配额：条目自带（导入即存）直接显示在订阅里；/api/quota
     // 只作当前启用配置的兜底（provider 配额）与刷新/手动设置。
-    var quota by remember { mutableStateOf<JSONObject?>(null) }
+    var quota by remember { mutableStateOf(ProfilesCache.quota) }
     var quotaBusy by remember { mutableStateOf(false) }
-    var hostOverride by remember { mutableStateOf<JSONObject?>(null) }
-    var overrideLite by remember { mutableStateOf<JSONObject?>(null) }
+    var hostOverride by remember { mutableStateOf(ProfilesCache.hostOverride) }
+    var overrideLite by remember { mutableStateOf(ProfilesCache.overrideLite) }
     var showImportChoices by remember { mutableStateOf(false) }
     var showDiagnose by remember { mutableStateOf(false) }
     var diagnoseBusy by remember { mutableStateOf(false) }
@@ -1068,51 +1076,58 @@ fun ProfilesPage(
 
     suspend fun load() {
         loadBusy = true
-        try {
-            val data = Api.request("GET", "/api/profiles")
-            val arr = data.optJSONArray("profiles")
-            val list = mutableListOf<Profile>()
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val p = arr.optJSONObject(i) ?: continue
-                    list.add(
-                        Profile(
-                            name = p.optString("name"),
-                            active = p.optBoolean("active"),
-                            sourceUrl = p.optString("source_url", ""),
-                            updatedAt = p.optString("updated_at", ""),
-                            userAgent = p.optString("user_agent", ""),
-                            updateIntervalMin = p.optInt("update_interval_min", 0),
-                            hasLocalEdits = p.optBoolean("has_local_edits"),
-                            structureWarning = p.optString("structure_warning", ""),
-                            quotaUsed = p.optLong("quota_used"),
-                            quotaTotal = p.optLong("quota_total"),
-                            quotaExpire = p.optLong("quota_expire"),
-                            quotaFrom = p.optString("quota_from", ""),
-                            size = p.optLong("size", 0L),
-                        )
-                    )
-                }
+        // 四请求并行：以前串行等 profiles→quota→host→override，
+        // 任一慢整页跟着慢；列表先到先显，其余后台补。
+        coroutineScope {
+            val quotaJob = async { if (profiles?.any { it.active && (it.quotaTotal > 0 || it.quotaExpire > 0) } != true) loadQuota() }
+            val hostJob = async {
+                try {
+                    hostOverride = Api.request("GET", "/api/host-override")
+                    ProfilesCache.hostOverride = hostOverride
+                } catch (e: Exception) { /* Host 行读不到就不显示 */ }
             }
-            profiles = list
-            loadError = null
-        } catch (e: Exception) {
-            // 失败不误判为空列表：没拉到过就进错误态可重试，
-            // 拉到过保留旧列表只弹提示。
-            if (profiles == null) loadError = friendlyError(e) else showErrorToast(context, e)
-        } finally {
-            loadBusy = false
-        }
-        loadQuota()
-        try {
-            hostOverride = Api.request("GET", "/api/host-override")
-        } catch (e: Exception) {
-            // Host 行读不到就不显示
-        }
-        try {
-            overrideLite = Api.request("GET", "/api/override?lite=1")
-        } catch (e: Exception) {
-            // 覆写提示读不到就不显示
+            val overrideJob = async {
+                try {
+                    overrideLite = Api.request("GET", "/api/override?lite=1")
+                    ProfilesCache.overrideLite = overrideLite
+                } catch (e: Exception) { /* 覆写提示读不到就不显示 */ }
+            }
+            try {
+                val data = Api.request("GET", "/api/profiles")
+                val arr = data.optJSONArray("profiles")
+                val list = mutableListOf<Profile>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i) ?: continue
+                        list.add(
+                            Profile(
+                                name = p.optString("name"),
+                                active = p.optBoolean("active"),
+                                sourceUrl = p.optString("source_url", ""),
+                                updatedAt = p.optString("updated_at", ""),
+                                userAgent = p.optString("user_agent", ""),
+                                updateIntervalMin = p.optInt("update_interval_min", 0),
+                                hasLocalEdits = p.optBoolean("has_local_edits"),
+                                structureWarning = p.optString("structure_warning", ""),
+                                quotaUsed = p.optLong("quota_used"),
+                                quotaTotal = p.optLong("quota_total"),
+                                quotaExpire = p.optLong("quota_expire"),
+                                quotaFrom = p.optString("quota_from", ""),
+                                size = p.optLong("size", 0L),
+                            )
+                        )
+                    }
+                }
+                profiles = list
+                ProfilesCache.profiles = list
+                loadError = null
+            } catch (e: Exception) {
+                if (profiles == null) loadError = friendlyError(e) else showErrorToast(context, e)
+            } finally {
+                loadBusy = false
+            }
+            quotaJob.await(); hostJob.await(); overrideJob.await()
+            ProfilesCache.quota = quota
         }
     }
 
@@ -2058,7 +2073,7 @@ fun ProfilesPage(
                 Text("还没有订阅，点右上角 + 从链接导入，或从剪贴板导入。", color = TextSub)
             }
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(profiles!!) { p ->
+                items(profiles!!, key = { it.name }, contentType = { "profile" }) { p ->
                     // 长按坐标：Initial 通道只记录落指位置不消费事件，
                     // 不影响卡内按钮；卡片窗口坐标 + 卡内落点 = 手指坐标。
                     var cardWindowPos by remember(p.name) { mutableStateOf(Offset.Zero) }

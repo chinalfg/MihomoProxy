@@ -67,6 +67,12 @@ func validateSubscriptionURL(raw string) error {
 	return nil
 }
 
+// directHTTPClient 锁死本地直连：显式禁用环境变量代理，
+// 没挂代理时拉订阅/配额/导入不被 HTTP_PROXY 带偏。
+func directHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}}
+}
+
 func (s *appState) fetchWithInfo(rawURL, ua string) (string, *userInfo, error) {
 	if err := validateSubscriptionURL(rawURL); err != nil {
 		return "", nil, err
@@ -79,7 +85,7 @@ func (s *appState) fetchWithInfo(rawURL, ua string) (string, *userInfo, error) {
 		ua = defaultSubUA
 	}
 	req.Header.Set("User-Agent", ua)
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := directHTTPClient(20 * time.Second).Do(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
 	}

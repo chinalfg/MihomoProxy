@@ -342,8 +342,11 @@ class AppState {
     // 切节点/切模式后递增，首页出口/延迟旧结果作废（手动刷新，不自动查）
     var egressTick by mutableStateOf(0)
     val running: Boolean get() = overview?.optBoolean("running") == true
+    // 模式乐观更新：点击立即高亮，不等 overview 轮询回来；失败回滚。
+    var modeOverride by mutableStateOf<String?>(null)
     val mode: String
-        get() = overview?.optJSONObject("configs")?.optString("mode", "rule") ?: "rule"
+        get() = modeOverride
+            ?: overview?.optJSONObject("configs")?.optString("mode", "rule") ?: "rule"
     // 内核名以 overview.core.name 为准（后端 currentCoreInfo），
     // overview 还没拉到时先显示「内核」，不再写死具体内核名
     val coreName: String
@@ -695,7 +698,6 @@ fun AppShell(openPage: String? = null) {
                 )
                 Tab.PROXIES -> ProxiesPage(state)
                 Tab.PROFILES -> ProfilesPage(
-                    state,
                     onOpenResources = { profile, extend ->
                         resProfile = profile
                         resExtend = extend
@@ -806,13 +808,20 @@ private fun HomeSegRow(
                         .weight(1f)
                         .height(38.dp)
                         .clip(RoundedCornerShape(50))
-                        // 透明底、只有白线：选中白边更亮更粗，未选细白边
+                        // 选中填充底色只亮一个，未选透明；避免白边在浅色
+                        // 背景下看不清、像两个同时选中
+                        .background(
+                            if (isSelected) {
+                                if (dark) Color.White.copy(alpha = 0.18f)
+                                else Color.Black.copy(alpha = 0.10f)
+                            } else Color.Transparent
+                        )
                         .border(
                             width = if (isSelected) 1.5.dp else 1.dp,
                             color = if (isSelected) {
                                 Color.White.copy(alpha = if (dark) 0.75f else 0.95f)
                             } else {
-                                GlassBorder
+                                BorderColor
                             },
                             shape = RoundedCornerShape(50),
                         )
@@ -1061,24 +1070,27 @@ private fun HomePage(
 
     fun switchMode(m: String) {
         if (m == state.mode) return
-        AppScope.launch { // 含重启，不随组合取消
+        val prev = state.mode
+        state.modeOverride = m // 立即高亮，不等网络
+        state.egressTick++
+        AppScope.launch {
             try {
+                // 后端存档 + 热转发内核 PATCH /configs，dance-rs 支持
+                // 运行时切 mode，不再重启内核（重启是切换卡半天的主因）。
                 Api.request("PATCH", "/api/mihomo/configs", JSONObject().put("mode", m))
-                if (state.running) {
-                    try {
-                        Api.request("POST", "/api/core/restart", JSONObject())
-                    } catch (e: Exception) {
-                        // 与 旧版界面一致：重启失败忽略，模式已保存
-                    }
-                }
-                state.egressTick++
                 Toast.makeText(context, "代理模式已切换为 ${modeLabel(m)}", Toast.LENGTH_SHORT).show()
                 try {
-                    state.overview = Api.request("GET", "/api/overview")
+                    val ov = Api.request("GET", "/api/overview")
+                    state.overview = ov
+                    // overview 确认新模式才清乐观值，防旧缓存弹回
+                    if (ov.optJSONObject("configs")?.optString("mode") == m) {
+                        state.modeOverride = null
+                    }
                 } catch (e: Exception) {
-                    // 轮询会补上
+                    // 轮询会补上，乐观值先留着
                 }
             } catch (e: Exception) {
+                state.modeOverride = prev
                 showErrorToast(context, e)
             }
         }

@@ -122,7 +122,7 @@ func fetchSubscriptionUserInfo(rawURL, ua string) (*userInfo, error) {
 		ua = defaultSubUA
 	}
 	req.Header.Set("User-Agent", ua)
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := directHTTPClient(20 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
 	}
@@ -537,6 +537,11 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 				s.invalidateOvCache()
 				if modeSet {
 					s.appendLog("info", "proxy mode changed to "+mode)
+					// 热转发内核：dance-rs apply_config_patch 支持运行时
+					// 切 mode，不用重启。失败不回滚存档，下次启动注入。
+					if s.isRunning() {
+						go s.ctlPatchMode(mode)
+					}
 				}
 				if hasCfg {
 					// 运行中重启内核使参数生效；停机只存档，不重启。

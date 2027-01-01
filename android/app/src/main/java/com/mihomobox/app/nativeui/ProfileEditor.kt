@@ -4585,7 +4585,7 @@ private fun MapEntryListEditor(
                         )
                         Text(
                             "订阅直接在这里加：名称随便起，type 选 http，" +
-                                "url 填订阅链接即可。添加后进条目页点保存写回，" +
+                                "url 填订阅链接即可，默认本地直连拉取（proxy: DIRECT），没挂代理也能拉/刷新。添加后进条目页点保存写回，" +
                                 "保存后按提示看配额/拉取结果。",
                             fontSize = 12.sp, color = TextSub,
                         )
@@ -4631,6 +4631,9 @@ private fun MapEntryListEditor(
                         entry.set("type", JStr(type))
                         if (meta.key == "proxy-providers" && url.isNotEmpty()) {
                             entry.set("url", JStr(url))
+                            // 默认本地直连拉订阅，没挂代理也能拉/刷新；
+                            // 条目页 proxy 字段可改回代理组。
+                            entry.set("proxy", JStr("DIRECT"))
                         }
                         obj.set(name, entry)
                     }

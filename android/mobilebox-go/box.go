@@ -1451,8 +1451,15 @@ func validateYAML(text string) error {
 }
 
 func (s *appState) listProfiles() map[string]any {
+	// 只在锁内快照 meta/active，文件读（目录/stat/结构层）在锁外：
+	// 以前整段持锁，模式切换/重启等持锁操作会把订阅页堵住半天。
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	metaSnap := make(map[string]map[string]any, len(s.meta))
+	for k, v := range s.meta {
+		metaSnap[k] = v
+	}
+	activeSnap := s.activeNameLocked()
+	s.mu.Unlock()
 	entries, _ := os.ReadDir(s.profilesDir)
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -1463,10 +1470,10 @@ func (s *appState) listProfiles() map[string]any {
 	sort.Strings(names)
 	items := make([]map[string]any, 0, len(names))
 	for _, name := range names {
-		info := s.meta[name]
+		info := metaSnap[name]
 		item := map[string]any{
 			"name":                name,
-			"active":              s.activeNameLocked() == name,
+			"active":              activeSnap == name,
 			"source_url":          "",
 			"updated_at":          "",
 			"size":                int64(0),
@@ -1512,7 +1519,7 @@ func (s *appState) listProfiles() map[string]any {
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"active": s.activeNameLocked(), "profiles": items}
+	return map[string]any{"active": activeSnap, "profiles": items}
 }
 
 type userInfo struct {

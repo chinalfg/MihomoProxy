@@ -1,9 +1,11 @@
 package mobilebox
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -184,6 +186,27 @@ func (s *appState) ctlGet(path string) map[string]any {
 	}
 	markCtlUp()
 	return out
+}
+
+// ctlPatchMode 热切内核运行模式（PATCH /configs {"mode":...}）。
+// dance-rs 与 mihomo 都支持运行时切 mode；失败静默，存档已落盘，
+// 下次启动 patchConfigWith 注入，不为切模式重启内核。
+func (s *appState) ctlPatchMode(mode string) {
+	body, _ := json.Marshal(map[string]string{"mode": mode})
+	req, err := http.NewRequest(http.MethodPatch,
+		fmt.Sprintf("http://%s:%d/configs", ctlHost, ctlPort), bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ctlHTTPClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	s.invalidateOvCache()
 }
 
 type connSummary struct {
