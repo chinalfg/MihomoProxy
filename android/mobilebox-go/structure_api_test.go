@@ -363,6 +363,21 @@ func subServer(t *testing.T, content string, hits *atomic.Int32, lastUA *atomic.
 	return srv
 }
 
+// pointMainProviderAt 把夹具里主条目 airport 的 url 指向假服务器：
+// 更新订阅以条目 url 为准（meta 兜底），只改 meta 不改条目时
+// 刷新会按条目去拉 example.com，与用例意图不符。
+func pointMainProviderAt(t *testing.T, path, url string) {
+	t.Helper()
+	raw := readProfile(t, path)
+	if !strings.Contains(raw, "https://example.com/sub") {
+		t.Fatalf("fixture has no main provider url to point:\n%s", raw)
+	}
+	raw = strings.Replace(raw, "https://example.com/sub", url, 1)
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStructureLocalEditsSurviveRefresh(t *testing.T) {
 	s, path := structureTestState(t, structureSample)
 	// 本地改三处：DNS 加 nameserver、组里去掉 DIRECT、规则顶部加一条
@@ -379,6 +394,7 @@ func TestStructureLocalEditsSurviveRefresh(t *testing.T) {
 	}
 	var hits atomic.Int32
 	srv := subServer(t, structureSampleV2, &hits, nil)
+	pointMainProviderAt(t, path, srv.URL)
 	s.meta["sub"]["source_url"] = srv.URL
 	_, warnings, err := s.refreshProfileInternal("sub")
 	if err != nil {
@@ -426,6 +442,7 @@ func TestStructureReplayFailureKeepsFreshAndWarns(t *testing.T) {
 		t.Fatalf("PUT -> %d %v", code, out)
 	}
 	srv := subServer(t, structureSampleV2, nil, nil)
+	pointMainProviderAt(t, path, srv.URL)
 	s.meta["sub"]["source_url"] = srv.URL
 	_, warnings, err := s.refreshProfileInternal("sub")
 	if err != nil {
@@ -454,7 +471,7 @@ func TestStructureReplayFailureKeepsFreshAndWarns(t *testing.T) {
 }
 
 func TestProfileMetaUAAndInterval(t *testing.T) {
-	s, _ := structureTestState(t, structureSample)
+	s, path := structureTestState(t, structureSample)
 	ua := "clash-verge/2.0"
 	interval := 5 // 小于下限，应被抬到 15
 	out, err := s.updateProfile("sub", profilePatch{UserAgent: &ua, UpdateIntervalMin: &interval})
@@ -471,6 +488,7 @@ func TestProfileMetaUAAndInterval(t *testing.T) {
 	// 刷新时用 per-profile UA
 	var lastUA atomic.Value
 	srv := subServer(t, structureSampleV2, nil, &lastUA)
+	pointMainProviderAt(t, path, srv.URL)
 	s.meta["sub"]["source_url"] = srv.URL
 	if err := s.refreshProfile("sub"); err != nil {
 		t.Fatal(err)
@@ -498,13 +516,15 @@ func TestProfileMetaUAAndInterval(t *testing.T) {
 }
 
 func TestRefreshAllSummary(t *testing.T) {
-	s, _ := structureTestState(t, structureSample)
-	// 第二个配置没有订阅链接，应被 skipped
-	if err := os.WriteFile(filepath.Join(s.profilesDir, "local.yaml"), []byte(structureSample), 0o600); err != nil {
+	s, path := structureTestState(t, structureSample)
+	// 第二个配置没有订阅链接（无 http 条目、meta 也空），应被 skipped
+	if err := os.WriteFile(filepath.Join(s.profilesDir, "local.yaml"),
+		[]byte("mixed-port: 7890\nproxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [DIRECT]\nrules:\n  - MATCH,PROXY\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s.meta["local"] = map[string]any{"source_url": ""}
 	srv := subServer(t, structureSampleV2, nil, nil)
+	pointMainProviderAt(t, path, srv.URL)
 	s.meta["sub"]["source_url"] = srv.URL
 	req := httptest.NewRequest(http.MethodPost, "/api/profiles/refresh-all", nil)
 	rec := httptest.NewRecorder()
@@ -522,9 +542,10 @@ func TestRefreshAllSummary(t *testing.T) {
 }
 
 func TestAutoRefreshDueAndBackoff(t *testing.T) {
-	s, _ := structureTestState(t, structureSample)
+	s, path := structureTestState(t, structureSample)
 	var hits atomic.Int32
 	srv := subServer(t, structureSampleV2, &hits, nil)
+	pointMainProviderAt(t, path, srv.URL)
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, chinaZone)
 	s.meta["sub"] = map[string]any{
 		"source_url":          srv.URL,

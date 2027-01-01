@@ -3,10 +3,14 @@ package com.mihomobox.app.nativeui
 import android.content.Context
 import android.widget.Toast
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import mobilebox.Mobilebox
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -42,16 +46,65 @@ object Api {
 
     fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    /**
+     * 写操作代次：任一非 GET 请求成功后递增。页面进程缓存
+     * （订阅列表/代理筛选等）记下加载时的代次，代次变了说明
+     * 期间有保存/更新/切换，缓存自动失效重拉；没变且在 TTL 内
+     * 进页直接用缓存，不再同数据多入口各拉一遍。
+     */
+    private val mutationGen = AtomicLong(0)
+    fun generation(): Long = mutationGen.get()
+
+    // GET 在途合并（single-flight）：同 method+path+超时+body 的
+    // 并发 GET 只发一趟，后来者等同一结果（预热与进页 load、
+    // overview 多处轮询、structure 重复打开都靠它去重）。
+    // 只合并在途、不做 TTL 缓存：轮询语义不变，拿到的一定是
+    // 本轮新数据；某个调用方取消不影响共享请求。
+    private val inflightGets = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun execute(
+        method: String,
+        path: String,
+        bodyText: String?,
+        timeoutMs: Int,
+    ): String {
+        if (method != "GET") {
+            val text = withContext(Dispatchers.IO) {
+                rawRequest(method, path, bodyText?.toByteArray(Charsets.UTF_8),
+                    "application/json", timeoutMs)
+            }
+            mutationGen.incrementAndGet()
+            return text
+        }
+        val key = method + "|" + path + "|" + timeoutMs + "|" + (bodyText ?: "")
+        val mine = CompletableDeferred<String>()
+        val existing = inflightGets.putIfAbsent(key, mine)
+        if (existing != null) return existing.await()
+        ioScope.launch {
+            try {
+                mine.complete(
+                    rawRequest(method, path, bodyText?.toByteArray(Charsets.UTF_8),
+                        "application/json", timeoutMs)
+                )
+            } catch (e: Throwable) {
+                mine.completeExceptionally(e)
+            } finally {
+                inflightGets.remove(key, mine)
+            }
+        }
+        return mine.await()
+    }
+
     /** 发起请求并把响应解析为 JSONObject；空响应返回空对象。 */
     suspend fun request(
         method: String,
         path: String,
         body: JSONObject? = null,
         timeoutMs: Int = 10_000,
-    ): JSONObject = withContext(Dispatchers.IO) {
-        val text = rawRequest(method, path, body?.toString()?.toByteArray(Charsets.UTF_8),
-            "application/json", timeoutMs)
-        if (text.isBlank()) JSONObject() else JSONObject(text)
+    ): JSONObject {
+        val text = execute(method, path, body?.toString(), timeoutMs)
+        return if (text.isBlank()) JSONObject() else JSONObject(text)
     }
 
     /**
@@ -64,15 +117,13 @@ object Api {
         path: String,
         bodyText: String? = null,
         timeoutMs: Int = 10_000,
-    ): String = withContext(Dispatchers.IO) {
-        rawRequest(method, path, bodyText?.toByteArray(Charsets.UTF_8),
-            "application/json", timeoutMs)
-    }
+    ): String = execute(method, path, bodyText, timeoutMs)
 
     /** 上传二进制（导入内核文件用）。 */
     suspend fun upload(path: String, bytes: ByteArray, timeoutMs: Int = 60_000): JSONObject =
         withContext(Dispatchers.IO) {
             val text = rawRequest("POST", path, bytes, "application/octet-stream", timeoutMs)
+            mutationGen.incrementAndGet()
             if (text.isBlank()) JSONObject() else JSONObject(text)
         }
 
@@ -122,6 +173,7 @@ object Api {
                 }
                 throw ApiException(detail.ifBlank { "请求失败（$code）" }, errs)
             }
+            mutationGen.incrementAndGet()
             if (text.isBlank()) JSONObject() else JSONObject(text)
         } catch (e: CancellationException) {
             throw e

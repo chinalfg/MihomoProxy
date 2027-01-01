@@ -292,7 +292,11 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 		if warnings == nil {
 			warnings = []string{}
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted, "warnings": warnings})
+		normName, _, _ := s.profilePath(name)
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "restarted": restarted, "warnings": warnings,
+			"active": s.activeName() == normName, "kernel_running": s.isRunning(),
+		})
 	case action == "structure" && r.Method == http.MethodGet:
 		s.handleStructureGet(w, name)
 	case action == "structure" && r.Method == http.MethodPut:
@@ -567,6 +571,10 @@ func (s *appState) refreshProfile(rawName string) error {
 // re-stamps the custom Host, replays the local edit layer on top, and
 // recomposes/restarts when the profile is active. Warnings (replay
 // result, compose problems) go back to the caller, not only the log.
+// The URL comes from the current file's main http provider entry
+// first (meta source_url fallback, synced back when derived), and the
+// fetch itself is always direct (directHTTPClient, no env proxy, no
+// kernel proxy group): updating must work with no proxy running.
 func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error) {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
@@ -574,20 +582,16 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	if err != nil {
 		return false, nil, err
 	}
-	s.mu.Lock()
-	entry := s.meta[name]
-	url := ""
-	if entry != nil {
-		url = strOr(entry["source_url"], "")
-	}
-	s.mu.Unlock()
+	derived := s.derivedSourceURL(name)
+	url := derived.URL
 	if url == "" {
 		return false, nil, errors.New("该配置没有订阅链接（在代理集合里加 http 条目并保存后自动跟随）")
 	}
+	s.syncDerivedSourceURL(name, derived)
 	// UA 以主订阅条目的 header User-Agent 为准，没填才用 profile 的。
 	ua := s.profileUA(name)
-	if main, ok := s.mainProviderForProfile(name); ok && main.UserAgent != "" {
-		ua = main.UserAgent
+	if derived.UserAgent != "" {
+		ua = derived.UserAgent
 	}
 	content, info, err := s.fetchWithInfo(url, ua)
 	if err != nil {
@@ -615,6 +619,7 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	if s.meta[name] == nil {
 		s.meta[name] = map[string]any{}
 	}
+	s.meta[name]["source_url"] = url
 	s.meta[name]["updated_at"] = time.Now().Format(timeFmt)
 	if info != nil {
 		s.meta[name]["subscription"] = userInfoMap(info)
@@ -630,39 +635,45 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 
 // handleRefreshAll refreshes every profile that has a subscription URL,
 // serially, and reports each result. Profiles without a URL are skipped.
+// "Has a URL" uses the same derivation as single refresh (main http
+// provider entry first, meta fallback): a profile whose meta lagged
+// empty is refreshed, not silently skipped.
 func (s *appState) handleRefreshAll(w http.ResponseWriter, r *http.Request) {
 	names := s.profileNames()
 	sort.Strings(names)
 	type result struct {
-		Name      string   `json:"name"`
-		OK        bool     `json:"ok"`
-		Skipped   bool     `json:"skipped,omitempty"`
-		Restarted bool     `json:"restarted,omitempty"`
-		Error     string   `json:"error,omitempty"`
-		Warnings  []string `json:"warnings,omitempty"`
+		Name          string   `json:"name"`
+		OK            bool     `json:"ok"`
+		Skipped       bool     `json:"skipped,omitempty"`
+		Restarted     bool     `json:"restarted,omitempty"`
+		Active        bool     `json:"active,omitempty"`
+		KernelRunning bool     `json:"kernel_running,omitempty"`
+		Error         string   `json:"error,omitempty"`
+		Warnings      []string `json:"warnings,omitempty"`
 	}
 	results := []result{}
 	success, failed, skipped := 0, 0, 0
 	for _, name := range names {
-		s.mu.Lock()
-		url := ""
-		if entry := s.meta[name]; entry != nil {
-			url = strOr(entry["source_url"], "")
-		}
-		s.mu.Unlock()
-		if url == "" {
+		if s.derivedSourceURL(name).URL == "" {
 			skipped++
 			results = append(results, result{Name: name, Skipped: true, Error: "没有订阅链接"})
 			continue
 		}
 		restarted, warnings, err := s.refreshProfileInternal(name)
+		active := s.activeName() == name
 		if err != nil {
 			failed++
-			results = append(results, result{Name: name, Error: err.Error(), Warnings: warnings})
+			results = append(results, result{
+				Name: name, Active: active, KernelRunning: s.isRunning(),
+				Error: err.Error(), Warnings: warnings,
+			})
 			continue
 		}
 		success++
-		results = append(results, result{Name: name, OK: true, Restarted: restarted, Warnings: warnings})
+		results = append(results, result{
+			Name: name, OK: true, Restarted: restarted,
+			Active: active, KernelRunning: s.isRunning(), Warnings: warnings,
+		})
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":      failed == 0,
@@ -692,15 +703,15 @@ func (s *appState) maybeAutoRefreshProfiles(now time.Time) {
 	for _, name := range names {
 		s.mu.Lock()
 		entry := s.meta[name]
-		url, updatedAt := "", ""
+		updatedAt := ""
 		interval := 0
 		if entry != nil {
-			url = strOr(entry["source_url"], "")
 			updatedAt = strOr(entry["updated_at"], "")
 			interval = clampUpdateIntervalMin(int(int64Or(entry["update_interval_min"], 0)))
 		}
 		s.mu.Unlock()
-		if url == "" || interval == 0 {
+		// 门控与手动更新同口径：条目有链接、meta 滞后为空也要自动更新。
+		if interval == 0 || s.derivedSourceURL(name).URL == "" {
 			continue
 		}
 		if last, ok := s.autoRefreshAttempt[name]; ok && now.Sub(last) < minUpdateIntervalMin*time.Minute {
@@ -761,6 +772,9 @@ func syncedProviderDefault(url string) *orderedMap {
 	entry.set("url", url)
 	entry.set("path", syncedProviderPath)
 	entry.set("interval", int64(3600))
+	// 内核拉这个集合也走本地直连：没挂代理时经代理组拉不下，
+	// 与表单新增条目的默认一致；用户可在条目里改回代理组。
+	entry.set("proxy", "DIRECT")
 	entry.set("health-check", health)
 	return entry
 }
@@ -1095,6 +1109,7 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 	notes = append(notes, follow.Notes...)
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "restarted": restarted,
+		"active": s.activeName() == name, "kernel_running": s.isRunning(),
 		"notes": notes, "warnings": warnings, "source_url": follow.SourceURL,
 		"has_quota": follow.HasQuota, "quota_provider": follow.ProviderName,
 	})

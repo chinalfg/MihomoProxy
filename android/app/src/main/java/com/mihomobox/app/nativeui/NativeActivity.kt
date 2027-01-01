@@ -319,9 +319,25 @@ object NativePageState {
     var proxyExpanded: Set<String> = emptySet()
     var proxyFilterIdx: Int = -1
     var proxyDelays: Map<String, Int> = emptyMap()
-    // 代理组/筛选缓存：进代理页秒开显示，后台刷新替换（同 旧版界面）
+    // 代理组/筛选缓存：进代理页秒开显示，后台刷新替换（同 旧版界面）。
+    // 时间戳+写操作代次判新鲜：组 5 秒、筛选 60 秒内且无写操作
+    // 不再重复拉（预热与进页 load 以前同数据各拉一遍）。
     var proxyGroupsCache: List<ProxyGroup>? = null
+    var proxyGroupsAt: Long = 0L
+    var proxyGroupsGen: Long = -1L
     var proxyFiltersCache: List<Pair<String, String>> = emptyList()
+    var proxyFiltersAt: Long = 0L
+    var proxyFiltersGen: Long = -1L
+
+    fun proxyGroupsFresh(): Boolean =
+        !proxyGroupsCache.isNullOrEmpty() && proxyGroupsAt > 0 &&
+            System.currentTimeMillis() - proxyGroupsAt < 5_000 &&
+            proxyGroupsGen == Api.generation()
+
+    fun proxyFiltersFresh(): Boolean =
+        proxyFiltersAt > 0 &&
+            System.currentTimeMillis() - proxyFiltersAt < 60_000 &&
+            proxyFiltersGen == Api.generation()
     var connExpandedId: String? = null
     var connShowAll: Boolean = false
     var connAuto: Boolean = true
@@ -557,6 +573,8 @@ fun AppShell(openPage: String? = null) {
             val curMembers = NativePageState.proxyGroupsCache?.sumOf { it.all.size } ?: 0
             if (list.isNotEmpty() && list.sumOf { it.all.size } >= curMembers) {
                 NativePageState.proxyGroupsCache = list
+                NativePageState.proxyGroupsAt = System.currentTimeMillis()
+                NativePageState.proxyGroupsGen = Api.generation()
                 // 延迟随组一波预热；本地测速值优先，旧 history 不覆盖
                 // （与代理页 load 合并口径一致：delayMap + 本地）
                 NativePageState.proxyDelays = delayMap + NativePageState.proxyDelays
@@ -565,10 +583,14 @@ fun AppShell(openPage: String? = null) {
                 ?: "未选择"
         }
         suspend fun prewarmFilters() {
+            // 筛选 chips 60 秒内且无写操作不重复拉 resources 全量
+            if (NativePageState.proxyFiltersFresh()) return
             val res = Api.request("GET", "/api/resources")
             NativePageState.proxyFiltersCache = withContext(Dispatchers.Default) {
                 parseProxyFilters(res)
             }
+            NativePageState.proxyFiltersAt = System.currentTimeMillis()
+            NativePageState.proxyFiltersGen = Api.generation()
         }
         while (true) {
             // 组与筛选并行预热，任一失败不拖累另一个

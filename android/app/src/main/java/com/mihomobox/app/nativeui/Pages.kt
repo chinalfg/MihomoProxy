@@ -383,10 +383,20 @@ fun ProxiesPage(state: AppState) {
     // 4 次，进页一次显示全，不用手动刷新好几次。页面离开即取消
     // （协程随组合销毁），后台不续拉、省电。续拉期间保住已显示的更全
     // 数据，缩水结果不覆盖。
-    suspend fun load(attempt: Int = 0) {
+    suspend fun load(attempt: Int = 0, force: Boolean = false) {
+        // 预热刚填的缓存还新鲜（5 秒内无写操作）：进页直接显示，
+        // 不再与预热同数据各拉一遍；手动刷新 force 真拉。
+        if (attempt == 0 && !force && NativePageState.proxyGroupsFresh()) {
+            groups = NativePageState.proxyGroupsCache
+            filters = NativePageState.proxyFiltersCache
+            return
+        }
         // 筛选 chips 与代理组并行拉，不再串行排队；筛选拿不到不影响列表。
+        // 筛选 60 秒内且无写操作用缓存，不重复拉 resources 全量。
         val filtersJob = scope.async {
-            try {
+            if (!force && NativePageState.proxyFiltersFresh()) {
+                NativePageState.proxyFiltersCache
+            } else try {
                 parseProxyFilters(Api.request("GET", "/api/resources"))
             } catch (e: Exception) {
                 null
@@ -408,6 +418,8 @@ fun ProxiesPage(state: AppState) {
             if (list.isNotEmpty() && !shrink) {
                 groups = list
                 NativePageState.proxyGroupsCache = list
+                NativePageState.proxyGroupsAt = System.currentTimeMillis()
+                NativePageState.proxyGroupsGen = Api.generation()
                 delayMap.forEach { (k, v) -> if (k !in delays) delays[k] = v }
                 NativePageState.proxyDelays = delays.toMap()
                 error = null
@@ -437,6 +449,8 @@ fun ProxiesPage(state: AppState) {
         filtersJob.await()?.let {
             filters = it
             NativePageState.proxyFiltersCache = it
+            NativePageState.proxyFiltersAt = System.currentTimeMillis()
+            NativePageState.proxyFiltersGen = Api.generation()
         }
         if (needFollowUp) {
             delay(listOf(800L, 1_500L, 2_500L, 4_000L)[attempt])
@@ -513,7 +527,7 @@ fun ProxiesPage(state: AppState) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("代理", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { scope.launch { load() } }) { Text("刷新", color = TealDark) }
+            TextButton(onClick = { scope.launch { load(force = true) } }) { Text("刷新", color = TealDark) }
             Box {
                 Text(
                     "⋮", fontSize = 22.sp, color = TextMain,
@@ -1006,13 +1020,88 @@ internal data class Profile(
     val size: Long = 0L,
 )
 
-// 订阅列表进程内缓存：切 tab 回来先显旧列表秒开，后台刷新替换，
-// 不再每次进页白屏等四串行请求。
+// 订阅列表缓存：进程内切 tab 秒开 + 磁盘冷启动秒显，后台刷新替换
+// （stale-while-revalidate）。30 秒内且期间无写操作（Api 代次没变）
+// 进页直接用缓存，不再四请求各拉一遍；保存/更新/切换后代次变化
+// 自动失效重拉，不用手动刷新。磁盘版不存订阅链接（sourceUrl 置空，
+// 后台刷新回来补全），只存展示字段与配额。
 internal object ProfilesCache {
     var profiles: List<Profile>? = null
     var quota: JSONObject? = null
     var hostOverride: JSONObject? = null
     var overrideLite: JSONObject? = null
+    var loadedAt: Long = 0L
+    var loadedGen: Long = -1L
+
+    fun fresh(): Boolean =
+        profiles != null && loadedAt > 0 &&
+            System.currentTimeMillis() - loadedAt < 30_000 &&
+            loadedGen == Api.generation()
+
+    fun loadDisk(context: Context) {
+        if (profiles != null) return
+        try {
+            val prefs = context.getSharedPreferences("ui-cache", Context.MODE_PRIVATE)
+            val raw = prefs.getString("profiles", null) ?: return
+            val arr = JSONArray(raw)
+            val list = mutableListOf<Profile>()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                list.add(
+                    Profile(
+                        name = p.optString("name"),
+                        active = p.optBoolean("active"),
+                        sourceUrl = "",
+                        updatedAt = p.optString("updated_at", ""),
+                        userAgent = p.optString("user_agent", ""),
+                        updateIntervalMin = p.optInt("update_interval_min", 0),
+                        hasLocalEdits = p.optBoolean("has_local_edits"),
+                        structureWarning = p.optString("structure_warning", ""),
+                        quotaUsed = p.optLong("quota_used"),
+                        quotaTotal = p.optLong("quota_total"),
+                        quotaExpire = p.optLong("quota_expire"),
+                        quotaFrom = p.optString("quota_from", ""),
+                        size = p.optLong("size", 0L),
+                    )
+                )
+            }
+            if (list.isNotEmpty()) profiles = list
+            prefs.getString("quota", null)?.let { quota = JSONObject(it) }
+        } catch (e: Exception) {
+            // 磁盘缓存坏了就当没有，后台 load 会重拉
+        }
+    }
+
+    fun saveDisk(context: Context) {
+        val list = profiles ?: return
+        try {
+            val arr = JSONArray()
+            for (p in list) {
+                arr.put(
+                    JSONObject()
+                        .put("name", p.name)
+                        .put("active", p.active)
+                        .put("updated_at", p.updatedAt)
+                        .put("user_agent", p.userAgent)
+                        .put("update_interval_min", p.updateIntervalMin)
+                        .put("has_local_edits", p.hasLocalEdits)
+                        .put("structure_warning", p.structureWarning)
+                        .put("quota_used", p.quotaUsed)
+                        .put("quota_total", p.quotaTotal)
+                        .put("quota_expire", p.quotaExpire)
+                        .put("quota_from", p.quotaFrom)
+                        .put("size", p.size)
+                )
+            }
+            context.getSharedPreferences("ui-cache", Context.MODE_PRIVATE)
+                .edit()
+                .putString("profiles", arr.toString())
+                .putString("quota", quota?.toString())
+                .apply()
+        } catch (e: Exception) {
+            // 写盘失败不影响页面，进程缓存还在
+        }
+    }
 }
 
 @Composable
@@ -1021,7 +1110,11 @@ fun ProfilesPage(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var profiles by remember { mutableStateOf(ProfilesCache.profiles) }
+    // 冷启动先显磁盘缓存（订阅链接后台刷新补全），不再白屏等接口
+    var profiles by remember {
+        ProfilesCache.loadDisk(context)
+        mutableStateOf(ProfilesCache.profiles)
+    }
     // 首次加载失败的错误态（与「还没有订阅」的空态分开，可重试）；
     // 已有列表时刷新失败只弹提示、保留旧列表。
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -1075,6 +1168,15 @@ fun ProfilesPage(
     }
 
     suspend fun load() {
+        // 30 秒内且期间无写操作：缓存就是新值，进页不再四请求重拉。
+        // 保存/更新/切换后 Api 代次变化，这里自动失效重拉。
+        if (ProfilesCache.fresh()) {
+            profiles = ProfilesCache.profiles
+            quota = ProfilesCache.quota
+            hostOverride = ProfilesCache.hostOverride
+            overrideLite = ProfilesCache.overrideLite
+            return
+        }
         loadBusy = true
         // 四请求并行：以前串行等 profiles→quota→host→override，
         // 任一慢整页跟着慢；列表先到先显，其余后台补。
@@ -1128,6 +1230,11 @@ fun ProfilesPage(
             }
             quotaJob.await(); hostJob.await(); overrideJob.await()
             ProfilesCache.quota = quota
+            if (loadError == null && profiles != null) {
+                ProfilesCache.loadedAt = System.currentTimeMillis()
+                ProfilesCache.loadedGen = Api.generation()
+                ProfilesCache.saveDisk(context)
+            }
         }
     }
 
@@ -1325,6 +1432,7 @@ fun ProfilesPage(
                         scope.launch {
                             try {
                                 Api.request("DELETE", "/api/profiles/" + Api.enc(p.name))
+                                StructureCache.invalidate(p.name)
                                 Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
                                 deleting = null
                                 load()
@@ -1734,6 +1842,8 @@ fun ProfilesPage(
                                     "PUT",
                                     "/api/profiles/" + Api.enc(p.name) + "/raw",
                                     JSONObject().put("content", yamlText),
+                                    // 后端等内核重启完成才回报，超时给足
+                                    60_000,
                                 )
                                 // notes（配额等提示）+ warnings 逐条展示，
                                 // 疑似链接替换掉、不进提示。
@@ -2310,6 +2420,9 @@ fun ProfilesPage(
                                 "more",
                                 enabled = busyName == null,
                             ) { editingProfile = p }
+                            // sourceUrl 由后端按代理集合主 http 条目派生
+                            // （meta 兜底），条目有链接按钮就可用；
+                            // 更新走后端本地直连，不用先挂代理。
                             cardIconBtn(
                                 "refresh",
                                 enabled = p.sourceUrl.isNotBlank() &&
@@ -2324,14 +2437,32 @@ fun ProfilesPage(
                                             JSONObject(), 60_000,
                                         )
                                         val warns = out.optJSONArray("warnings")
-                                        val firstWarn = if (warns != null && warns.length() > 0)
-                                            warns.optString(0) else ""
+                                        val warnList = if (warns == null) emptyList()
+                                        else (0 until warns.length())
+                                            .map { warns.optString(it) }
+                                            .filter { it.isNotBlank() }
+                                        // 生效状态优先展示：没重启/没生效
+                                        // 的原因不能被重放等提示盖住。
+                                        val keyWarn = warnList.firstOrNull {
+                                            it.contains("内核未运行") ||
+                                                it.contains("不是当前使用配置") ||
+                                                it.contains("重启失败")
+                                        } ?: warnList.firstOrNull() ?: ""
+                                        val msg = when {
+                                            out.optBoolean("restarted") ->
+                                                "订阅已更新并重启内核，新节点已生效"
+                                            keyWarn.isNotBlank() ->
+                                                "订阅已更新，$keyWarn"
+                                            !out.optBoolean("active") ->
+                                                "订阅已更新（非当前配置，启用后生效）"
+                                            !out.optBoolean("kernel_running") ->
+                                                "订阅已更新，内核未运行，启动后生效"
+                                            else -> "订阅已更新"
+                                        }.replace(
+                                            Regex("""https?://\S+"""), "「订阅链接」",
+                                        )
                                         Toast.makeText(
-                                            context,
-                                            if (firstWarn.isNotBlank()) "订阅已更新，$firstWarn"
-                                            else "订阅已更新",
-                                            if (firstWarn.isNotBlank()) Toast.LENGTH_LONG
-                                            else Toast.LENGTH_SHORT,
+                                            context, msg, Toast.LENGTH_LONG,
                                         ).show()
                                         load()
                                     } catch (e: Exception) {

@@ -1,6 +1,8 @@
 package mobilebox
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -653,7 +655,59 @@ func mergeSubscriptionNodes(full string, raw []byte) ([]byte, []string) {
 	return out, nil
 }
 
+// compose 缓存：structure GET 的 effective、保存/更新后 recompose、
+// 启用配置都会 compose 同一份原文+resources+override，以前每回
+// 全量 YAML 解析/合并/序列化。确定性输入（无 JS 覆写）按内容哈希
+// 缓存结果（进程内至多 8 份，满了清空），单飞合并并发相同请求；
+// JS 覆写可能用 Date/随机，不缓存、每次真跑。返回副本防调用方改坏。
+var composeCacheMu sync.Mutex
+var composeCache = map[string]struct {
+	out      []byte
+	warnings []string
+}{}
+
 func composeConfig(profileName string, raw []byte) ([]byte, []string) {
+	override := loadGlobalOverride()
+	if override != nil && override.Enabled &&
+		strings.TrimSpace(override.Content) != "" &&
+		!strings.EqualFold(override.Kind, "full") &&
+		!strings.EqualFold(override.Kind, "yaml") {
+		return composeConfigUncached(profileName, raw)
+	}
+	res := loadProfileResources(profileName)
+	h := sha256.New()
+	h.Write([]byte(profileName))
+	h.Write([]byte{0})
+	h.Write(raw)
+	for _, v := range []any{res, loadGlobalRules(), override} {
+		rawJSON, _ := json.Marshal(v)
+		h.Write([]byte{0})
+		h.Write(rawJSON)
+	}
+	key := hex.EncodeToString(h.Sum(nil))
+	composeCacheMu.Lock()
+	defer composeCacheMu.Unlock()
+	if hit, ok := composeCache[key]; ok {
+		return append([]byte(nil), hit.out...),
+			append([]string(nil), hit.warnings...)
+	}
+	out, warnings := composeConfigUncached(profileName, raw)
+	if len(composeCache) >= 8 {
+		composeCache = map[string]struct {
+			out      []byte
+			warnings []string
+		}{}
+	}
+	composeCache[key] = struct {
+		out      []byte
+		warnings []string
+	}{append([]byte(nil), out...), append([]string(nil), warnings...)}
+	// 返回副本：无 resources 时 uncached 直接回 raw 切片，
+	// 调用方改返回值不能连带改输入/缓存。
+	return append([]byte(nil), out...), append([]string(nil), warnings...)
+}
+
+func composeConfigUncached(profileName string, raw []byte) ([]byte, []string) {
 	res := loadProfileResources(profileName)
 	globalActive := enabledGlobalRules(res.DisabledGlobalRules)
 	override := loadGlobalOverride()

@@ -2,9 +2,13 @@ package mobilebox
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -60,6 +64,7 @@ const (
 func (s *appState) invalidateProxyGroupsCache() {
 	s.pgMu.Lock()
 	s.pgDirty = true
+	s.pgDiskStale = false // 明确失效（选节点/切模式/启停）后不回磁盘旧值，走同步刷新
 	s.pgGen++
 	s.pgEmptyN = 0
 	s.pgEmptySince = time.Time{}
@@ -91,6 +96,92 @@ func (s *appState) pgSnap() pgSnapshot {
 	s.pgMu.Lock()
 	defer s.pgMu.Unlock()
 	return pgSnapshot{cache: s.pgCache, at: s.pgCacheAt, dirty: s.pgDirty, groups: s.pgCacheGrps, members: s.pgCacheMembers, incomplete: s.pgCacheIncomplete}
+}
+
+// 代理组磁盘缓存：进程重启后首进代理页先显上次组/节点/延迟
+// （stale 标记），后台单飞刷新替换，不再白屏等内核 /proxies 全量。
+// 只存裁剪后的组名/成员名/延迟（无节点凭据），按 active 配置校验，
+// 超过 24 小时不用；明确失效（选节点/切模式/启停）后不回磁盘旧值。
+type pgDiskCache struct {
+	Active     string          `json:"active"`
+	AtUnix     int64           `json:"at_unix"`
+	Groups     int             `json:"groups"`
+	Members    int             `json:"members"`
+	Incomplete bool            `json:"incomplete"`
+	Payload    json.RawMessage `json:"payload"`
+}
+
+func (s *appState) pgDiskPath() string {
+	if s.configDir == "" {
+		return ""
+	}
+	return filepath.Join(s.configDir, "proxy-groups-cache.json")
+}
+
+func (s *appState) pgPersistDisk() {
+	path := s.pgDiskPath()
+	if path == "" {
+		return
+	}
+	s.pgMu.Lock()
+	if s.pgCache == nil || s.pgDiskStale {
+		s.pgMu.Unlock()
+		return
+	}
+	payload := append([]byte(nil), s.pgCache...)
+	at, groups, members, incomplete := s.pgCacheAt, s.pgCacheGrps, s.pgCacheMembers, s.pgCacheIncomplete
+	s.pgMu.Unlock()
+	sum := sha256.Sum256(payload)
+	hash := hex.EncodeToString(sum[:])
+	s.pgMu.Lock()
+	if hash == s.pgDiskHash {
+		s.pgMu.Unlock()
+		return
+	}
+	s.pgDiskHash = hash
+	s.pgMu.Unlock()
+	raw, err := json.Marshal(pgDiskCache{
+		Active: s.activeName(), AtUnix: at.Unix(), Groups: groups,
+		Members: members, Incomplete: incomplete, Payload: payload,
+	})
+	if err != nil {
+		return
+	}
+	_ = writeFileAtomicErr(path, raw)
+}
+
+func (s *appState) pgLoadDisk() {
+	path := s.pgDiskPath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var disk pgDiskCache
+	if json.Unmarshal(raw, &disk) != nil || len(disk.Payload) == 0 ||
+		disk.Active != s.activeName() {
+		return
+	}
+	at := time.Unix(disk.AtUnix, 0)
+	if time.Since(at) > 24*time.Hour || disk.Groups <= 0 {
+		return
+	}
+	sum := sha256.Sum256(disk.Payload)
+	s.pgMu.Lock()
+	defer s.pgMu.Unlock()
+	if s.pgCache != nil {
+		return
+	}
+	s.pgCache = append([]byte(nil), disk.Payload...)
+	s.pgCacheAt = at
+	s.pgCacheGrps = disk.Groups
+	s.pgCacheMembers = disk.Members
+	s.pgCacheIncomplete = disk.Incomplete
+	s.pgDirty = true
+	s.pgDiskStale = true
+	s.pgDiskHash = hex.EncodeToString(sum[:])
 }
 
 // pgServe 回缓存字节；stale/incomplete 时在 JSON 对象尾注入标记，
@@ -137,6 +228,7 @@ func (s *appState) pgTriggerRefresh() {
 			return
 		}
 		_, _, _ = s.pgFetchAndStore()
+		s.pgPersistDisk()
 	}()
 }
 
@@ -215,6 +307,7 @@ func (s *appState) pgFetchAndStore() ([]byte, bool, error) {
 	s.pgCacheGrps = len(groups)
 	s.pgCacheMembers = members
 	s.pgCacheIncomplete = incomplete
+	s.pgDiskStale = false
 	// 不完整结果不算新鲜完整缓存：置 dirty，下次请求同步重抓，
 	// 前端续拉直接拿到 provider 填充后的新值。
 	s.pgDirty = incomplete
@@ -236,6 +329,19 @@ func (s *appState) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := s.pgSnap()
+	if snap.cache == nil {
+		// 进程重启后首请求：载入磁盘缓存先显旧组，后台刷新替换。
+		s.pgLoadDisk()
+		snap = s.pgSnap()
+	}
+	s.pgMu.Lock()
+	diskStale := s.pgDiskStale
+	s.pgMu.Unlock()
+	if diskStale && snap.cache != nil {
+		s.pgTriggerRefresh()
+		pgServe(w, snap.cache, true, snap.incomplete)
+		return
+	}
 	if snap.cache != nil && !snap.dirty {
 		age := time.Since(snap.at)
 		if age < pgFreshTTL {
@@ -283,6 +389,7 @@ func (s *appState) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, err.Error())
 		return
 	}
+	s.pgPersistDisk()
 	pgServe(w, payload, false, incomplete)
 }
 

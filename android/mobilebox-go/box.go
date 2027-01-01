@@ -8,6 +8,7 @@ package mobilebox
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -134,16 +135,28 @@ type appState struct {
 	pgFetchMu         sync.Mutex // 代理组抓取单飞：同步/后台刷新共用，一次只打一趟内核
 	pgCache           []byte
 	pgCacheAt         time.Time
-	pgCacheGrps       int        // pgCache 里的组数（空结果不覆盖非空缓存的判据）
-	pgCacheMembers    int        // pgCache 里各组成员总数（不完整/缩水结果不覆盖更全缓存的判据）
-	pgCacheIncomplete bool       // pgCache 是不完整结果（有组为空，provider 还在后台填充）
-	pgDirty           bool       // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
-	pgGen             uint64     // 失效代次：抓取途中被失效的结果不落缓存
-	pgRefreshing      bool       // 后台 SWR 刷新进行中（防重复触发）
-	pgEmptyN          int        // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
-	pgEmptySince      time.Time  // 本轮连续空组的首次时间
-	tsMu              sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
-	ext               extCoreState
+	pgCacheGrps       int       // pgCache 里的组数（空结果不覆盖非空缓存的判据）
+	pgCacheMembers    int       // pgCache 里各组成员总数（不完整/缩水结果不覆盖更全缓存的判据）
+	pgCacheIncomplete bool      // pgCache 是不完整结果（有组为空，provider 还在后台填充）
+	pgDirty           bool      // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
+	pgGen             uint64    // 失效代次：抓取途中被失效的结果不落缓存
+	pgRefreshing      bool      // 后台 SWR 刷新进行中（防重复触发）
+	pgEmptyN          int       // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
+	pgEmptySince      time.Time // 本轮连续空组的首次时间
+	pgDiskStale       bool      // pgCache 来自磁盘（进程重启后首显）：先回旧值+后台刷新
+	pgDiskHash        string    // 已落盘 payload 的哈希（没变不重复写盘）
+	// 订阅列表指纹缓存：文件/meta/active 指纹不变直接回副本，
+	// 不再每回解析全部配置找主条目+读修改层（见 listProfiles）。
+	listMu    sync.Mutex
+	listFP    string
+	listCache map[string]any
+	// provider 配额缓存：/providers/proxies 30 秒单飞，避免配额
+	// 兜底每回打内核；invalidateOvCache（启停/重启/切模式）失效。
+	pqMu    sync.Mutex
+	pqCache map[string]int64
+	pqAt    time.Time
+	tsMu    sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
+	ext     extCoreState
 
 	logMu  sync.Mutex
 	logs   []logEntry
@@ -1450,16 +1463,88 @@ func validateYAML(text string) error {
 	return nil
 }
 
-func (s *appState) listProfiles() map[string]any {
-	// 只在锁内快照 meta/active，文件读（目录/stat/结构层）在锁外：
-	// 以前整段持锁，模式切换/重启等持锁操作会把订阅页堵住半天。
-	s.mu.Lock()
-	metaSnap := make(map[string]map[string]any, len(s.meta))
-	for k, v := range s.meta {
-		metaSnap[k] = v
+// listFingerprint 是订阅列表缓存的失效指纹：配置/修改层文件
+// size+mtime、meta 内容哈希、active。保存/更新/改名/删/配额变化
+// 任一发生指纹必变，下次列表自动重建，不用各保存路径手动失效，
+// 也不会保存后还要手动刷新才看到新值。
+func (s *appState) listFingerprint(metaSnap map[string]map[string]any, active string) string {
+	h := sha256.New()
+	metaJSON, _ := json.Marshal(metaSnap)
+	h.Write(metaJSON)
+	h.Write([]byte{0})
+	h.Write([]byte(active))
+	entries, _ := os.ReadDir(s.profilesDir)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".yaml") {
+			names = append(names, strings.TrimSuffix(e.Name(), ".yaml"))
+		}
 	}
-	activeSnap := s.activeNameLocked()
-	s.mu.Unlock()
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Fprintf(h, "\x00%s", name)
+		for _, p := range []string{
+			filepath.Join(s.profilesDir, name+".yaml"),
+			s.structureLayerPath(name),
+		} {
+			if st, err := os.Stat(p); err == nil {
+				fmt.Fprintf(h, ":%d:%d", st.Size(), st.ModTime().UnixNano())
+			} else {
+				h.Write([]byte(":-"))
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func copyListProfiles(payload map[string]any) map[string]any {
+	out := make(map[string]any, len(payload))
+	for k, v := range payload {
+		out[k] = v
+	}
+	if items, ok := payload["profiles"].([]map[string]any); ok {
+		cp := make([]map[string]any, len(items))
+		for i, item := range items {
+			m := make(map[string]any, len(item))
+			for k, v := range item {
+				m[k] = v
+			}
+			cp[i] = m
+		}
+		out["profiles"] = cp
+	}
+	return out
+}
+
+func (s *appState) listProfiles() map[string]any {
+	// 指纹缓存 + 单飞：并发/重复进订阅页只建一次列表（建列表要
+	// 解析全部配置找主条目+读修改层）；指纹不变回副本。
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	snapshot := func() (map[string]map[string]any, string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		metaSnap := make(map[string]map[string]any, len(s.meta))
+		for k, v := range s.meta {
+			metaSnap[k] = v
+		}
+		return metaSnap, s.activeNameLocked()
+	}
+	metaSnap, activeSnap := snapshot()
+	if s.listCache != nil &&
+		s.listFingerprint(metaSnap, activeSnap) == s.listFP {
+		return copyListProfiles(s.listCache)
+	}
+	payload := s.buildListProfiles(metaSnap, activeSnap)
+	// 构建中派生同步可能改了 meta：按构建后的 meta 存指纹，
+	// 下一回直接命中，不多重建一轮。
+	metaAfter, activeAfter := snapshot()
+	s.listFP = s.listFingerprint(metaAfter, activeAfter)
+	s.listCache = copyListProfiles(payload)
+	return payload
+}
+
+func (s *appState) buildListProfiles(metaSnap map[string]map[string]any, activeSnap string) map[string]any {
 	entries, _ := os.ReadDir(s.profilesDir)
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -1487,10 +1572,19 @@ func (s *appState) listProfiles() map[string]any {
 		if st, err := os.Stat(filepath.Join(s.profilesDir, name+".yaml")); err == nil {
 			item["size"] = st.Size()
 		}
-		if info != nil {
+		// 卡片订阅链接与更新同口径：主 http 条目优先派生，meta 兜底，
+		// 并把派生值同步回 meta 自愈。meta 滞后为空时卡片更新按钮
+		// 不再被禁用、复制链接也不再是空的。
+		derived := s.derivedSourceURL(name)
+		if derived.URL != "" {
+			item["source_url"] = derived.URL
+			s.syncDerivedSourceURL(name, derived)
+		} else if info != nil {
 			if v, ok := info["source_url"].(string); ok {
 				item["source_url"] = v
 			}
+		}
+		if info != nil {
 			if v, ok := info["updated_at"].(string); ok {
 				item["updated_at"] = v
 			}

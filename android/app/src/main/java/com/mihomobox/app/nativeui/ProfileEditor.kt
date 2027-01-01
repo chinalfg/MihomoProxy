@@ -597,21 +597,21 @@ private fun NoticeBox(lines: List<String>, danger: Boolean) {
 }
 
 /** 覆写注入条目（只读展示，不进草稿）。members 后端可能给计数或名字列表，两种都收。 */
-private class InjectedItem(
+internal class InjectedItem(
     val name: String,
     val type: String,
     val memberCount: Int = -1,
     val includeAll: Boolean = false,
 )
 
-private class RuntimeGroup(val name: String, val type: String, val memberCount: Int = -1)
+internal class RuntimeGroup(val name: String, val type: String, val memberCount: Int = -1)
 
 /**
  * effective：覆写/resources 注入后的生效视图（后端新增字段，旧后端
  * 缺失时全默认空，界面退回原文计数）。只读展示，绝不写进草稿——
  * 用户节点由覆写注入时，原文计数为 0 也能看到生效数与注入清单。
  */
-private class EffectiveData(
+internal class EffectiveData(
     val counts: Map<String, Int> = emptyMap(),
     val overridePresent: Boolean = false,
     val overrideEnabled: Boolean = false,
@@ -646,7 +646,7 @@ private class EffectiveData(
 }
 
 /** structure GET 的解析结果。 */
-private class StructureData(
+internal class StructureData(
     val active: Boolean,
     val counts: Map<String, Int>,
     val sections: JObj,
@@ -657,6 +657,39 @@ private class StructureData(
     val undoAvailable: Boolean,
     val effective: EffectiveData,
 )
+
+/**
+ * 配置表单结构进程缓存（SWR）：再进编辑页先显上次十区计数/生效
+ * 视图，后台 loadStructure 刷新替换，不再白屏等 structure 接口。
+ * 旧结构只作展示：60 秒内且期间无写操作才可直接进分区编辑，
+ * 否则等刷新完成（structureFresh）才放行，防旧草稿保存覆盖新值。
+ * 保存/更新/undo 后 loadStructure 自动更新缓存；删除配置失效。
+ */
+internal object StructureCache {
+    class Entry(val data: StructureData, val at: Long, val gen: Long)
+
+    private val map = mutableMapOf<String, Entry>()
+
+    fun get(name: String): Entry? = map[name]
+
+    fun put(name: String, data: StructureData) {
+        map[name] = Entry(data, System.currentTimeMillis(), Api.generation())
+    }
+
+    fun invalidate(name: String) {
+        map.remove(name)
+    }
+
+    fun rename(old: String, new: String) {
+        map.remove(old)?.let { map[new] = it }
+    }
+
+    fun fresh(name: String): Boolean {
+        val e = map[name] ?: return false
+        return System.currentTimeMillis() - e.at < 60_000 &&
+            e.gen == Api.generation()
+    }
+}
 
 private fun parseStructure(root: JObj): StructureData {
     val countsObj = root.get("counts") as? JObj
@@ -700,11 +733,14 @@ private fun parseSaveNotes(out: JObj): List<String> {
     for (key in listOf("notes", "note", "sync_notes", "sync_note", "sync")) {
         if (out.has(key)) collect(out.get(key))
     }
-    val urlLike = Regex("""https?://\S+""")
-    return lines.map { it.replace(urlLike, "「订阅链接」") }
+    return lines.map { redactUrls(it) }
         .filter { it.isNotBlank() }
         .distinct()
 }
+
+/** 提示/错误文案展示前替换疑似链接，订阅链接不进弹窗/toast。 */
+private fun redactUrls(text: String): String =
+    text.replace(Regex("""https?://\S+"""), "「订阅链接」")
 
 private fun jInt(v: JVal?): Int? = (v as? JNum)?.toLongOrNull()?.toInt()
 
@@ -854,9 +890,16 @@ internal fun ProfileEditPage(
     var renameText by remember { mutableStateOf(profile.name) }
     var renameBusy by remember { mutableStateOf(false) }
     var refreshAllBusy by remember { mutableStateOf(false) }
+    var refreshBusy by remember { mutableStateOf(false) }
     var overrideBusy by remember { mutableStateOf(false) }
 
-    var structure by remember { mutableStateOf<StructureData?>(null) }
+    // SWR：先显进程缓存的旧结构，后台 loadStructure 刷新替换
+    var structure by remember {
+        mutableStateOf(StructureCache.get(profile.name)?.data)
+    }
+    var structureFresh by remember {
+        mutableStateOf(StructureCache.fresh(profile.name))
+    }
     var structureError by remember { mutableStateOf<String?>(null) }
     var structureBusy by remember { mutableStateOf(false) }
     var openSection by remember { mutableStateOf<SectionMeta?>(null) }
@@ -871,13 +914,19 @@ internal fun ProfileEditPage(
     var catalogEpoch by remember { mutableIntStateOf(0) }
 
     suspend fun loadStructure() {
+        // 缓存过期或期间有写操作（保存/更新后）：刷新完成前不放行
+        // 进分区编辑，防拿旧草稿保存覆盖新值；展示仍用旧结构秒显。
+        if (!StructureCache.fresh(currentName)) structureFresh = false
         structureBusy = true
         try {
             val text = Api.requestText(
                 "GET", "/api/profiles/" + Api.enc(currentName) + "/structure",
                 timeoutMs = 15_000,
             )
-            structure = parseStructure(parseJVal(text) as JObj)
+            val parsed = parseStructure(parseJVal(text) as JObj)
+            structure = parsed
+            StructureCache.put(currentName, parsed)
+            structureFresh = true
             structureError = null
         } catch (e: Exception) {
             if (structure == null) structureError = friendlyError(e)
@@ -937,7 +986,8 @@ internal fun ProfileEditPage(
                 val text = Api.requestText(
                     "POST",
                     "/api/profiles/" + Api.enc(currentName) + "/structure/undo",
-                    "{}", 30_000,
+                    // 后端等内核重启完成才回报，超时给足 60s
+                    "{}", 60_000,
                 )
                 val out = parseJVal(text) as JObj
                 val warnings = ((out.get("warnings") as? JArr)?.items
@@ -981,7 +1031,9 @@ internal fun ProfileEditPage(
                     payload.toJson(), 30_000,
                 )
                 val out = parseJVal(text) as JObj
-                currentName = out.str("name").ifBlank { name }
+                val newName = out.str("name").ifBlank { name }
+                StructureCache.rename(currentName, newName)
+                currentName = newName
                 showRename = false
                 Toast.makeText(
                     context,
@@ -1115,8 +1167,57 @@ internal fun ProfileEditPage(
         onOpenYaml(profile.copy(name = currentName))
     }
 
+    // 右上刷新 = 真更新本条订阅：后端按代理集合主 http 条目链接
+    // 本地直连拉取（不经任何代理、不用先挂代理），更新后重读表单。
+    // 以前这里只是 loadStructure 重读表单，用户误认已更新。
+    fun refreshSubscription() {
+        if (refreshBusy || refreshAllBusy) return
+        refreshBusy = true
+        scope.launch {
+            try {
+                val text = Api.requestText(
+                    "POST",
+                    "/api/profiles/" + Api.enc(currentName) + "/refresh",
+                    // 直连拉取 20s + 等内核重启 30s，超时给足 60s
+                    "{}", 60_000,
+                )
+                val out = parseJVal(text) as? JObj
+                val warnings = jStrList(out?.get("warnings"))
+                    .map { redactUrls(it) }.filter { it.isNotBlank() }
+                val msg = when {
+                    out?.bool("restarted") == true -> "订阅已更新并重启内核，新节点已生效"
+                    out?.bool("active") != true ->
+                        "订阅已更新（非当前配置，启用后生效）"
+                    out?.bool("kernel_running") != true ->
+                        "订阅已更新，内核未运行，启动后生效"
+                    else -> "订阅已更新"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                if (warnings.isNotEmpty()) {
+                    resultTitle = "订阅已更新，有提示"
+                    resultWarnings = warnings
+                }
+                reloadEpoch++
+                loadStructure()
+            } catch (e: Exception) {
+                val errs = (e as? Api.ApiException)?.errors ?: emptyList()
+                if (errs.isNotEmpty()) {
+                    resultTitle = "更新订阅失败"
+                    resultWarnings = errs.map { redactUrls(it) }
+                } else {
+                    showErrorToast(
+                        context,
+                        Exception(redactUrls(friendlyError(e))),
+                    )
+                }
+            } finally {
+                refreshBusy = false
+            }
+        }
+    }
+
     fun refreshAll() {
-        if (refreshAllBusy) return
+        if (refreshAllBusy || refreshBusy) return
         refreshAllBusy = true
         scope.launch {
             try {
@@ -1129,10 +1230,31 @@ internal fun ProfileEditPage(
                 val success = (out?.get("success") as? JNum)?.toLongOrNull() ?: 0
                 val failed = (out?.get("failed") as? JNum)?.toLongOrNull() ?: 0
                 val skipped = (out?.get("skipped") as? JNum)?.toLongOrNull() ?: 0
+                // 逐条结果明示：哪条失败/跳过、哪条更新了但没生效
+                // （内核未运行/非当前配置在 warnings 里），不再只报总数。
+                val lines = mutableListOf(
+                    "共 $total 条：成功 $success，失败 $failed，跳过 $skipped" +
+                        "（全部本地直连拉取，不经代理）"
+                )
+                val results = (out?.get("results") as? JArr)?.items ?: emptyList()
+                for (item in results) {
+                    val r = item as? JObj ?: continue
+                    val name = r.str("name").ifBlank { "（未命名）" }
+                    when {
+                        r.bool("skipped") ->
+                            lines.add("「$name」跳过：${redactUrls(r.str("error").ifBlank { "没有订阅链接" })}")
+                        r.str("error").isNotBlank() ->
+                            lines.add("「$name」失败：${redactUrls(r.str("error"))}")
+                        r.bool("restarted") ->
+                            lines.add("「$name」已更新并重启内核，新节点已生效")
+                        else -> lines.add("「$name」已更新")
+                    }
+                    jStrList(r.get("warnings")).forEach { w ->
+                        if (w.isNotBlank()) lines.add("「$name」${redactUrls(w)}")
+                    }
+                }
                 resultTitle = "全部更新完成"
-                resultWarnings = listOf(
-                    "共 $total 条：成功 $success，失败 $failed，跳过 $skipped"
-                ) + (out?.let { parseSaveNotes(it) } ?: emptyList())
+                resultWarnings = lines.distinct()
                 reloadEpoch++
                 loadStructure()
             } catch (e: Exception) {
@@ -1178,17 +1300,18 @@ internal fun ProfileEditPage(
                 showRename = true
             },
         ) {
+            // 右上刷新 = 更新本条订阅（直连），不是重读表单；
+            // 更新完自动 loadStructure。副标题/下方说明写明区别。
             Box(
                 Modifier.size(38.dp).clip(RoundedCornerShape(50))
                     .background(SoftColor.copy(alpha = 0.55f))
-                    .alpha(if (structureBusy) 0.5f else 1f)
-                    .clickable(enabled = !structureBusy) {
-                        reloadEpoch++
-                        scope.launch { loadStructure() }
+                    .alpha(if (structureBusy || refreshBusy || refreshAllBusy) 0.5f else 1f)
+                    .clickable(enabled = !structureBusy && !refreshBusy && !refreshAllBusy) {
+                        refreshSubscription()
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                if (structureBusy) {
+                if (structureBusy || refreshBusy) {
                     CircularProgressIndicator(color = Teal, modifier = Modifier.size(17.dp))
                 } else {
                     LineIcon("refresh", TextMain, 18.dp)
@@ -1327,8 +1450,10 @@ internal fun ProfileEditPage(
                     ) { refreshAll() }
                 }
                 Text(
-                    "订阅链接去「代理集合」区新增条目、url 填订阅链接即可；" +
-                        "覆写作用域为本配置的配置资源，全部更新逐条刷新含配额。",
+                    "订阅链接去「代理集合」区新增条目、url 填订阅链接即可" +
+                        "（proxy 没填保存时自动写 DIRECT 直连）；" +
+                        "右上刷新=更新本条订阅、全部更新=更新所有配置，" +
+                        "都是本地直连拉取，不用先挂代理。",
                     fontSize = 12.sp, color = TextSub,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -1382,7 +1507,10 @@ internal fun ProfileEditPage(
                         }
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { openSection = meta }
+                                .alpha(if (structureFresh) 1f else 0.55f)
+                                .clickable(enabled = structureFresh) {
+                                    openSection = meta
+                                }
                                 .padding(vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

@@ -1931,12 +1931,63 @@ func writeFileAtomicErr(path string, raw []byte) error {
 	return nil
 }
 
+// normalizeProviderProxyDirect 规范化保存的代理集合区：http 条目
+// proxy 缺失/为空自动写 DIRECT（内核拉集合走本地直连，没挂代理也
+// 能拉下新节点）；显式写了非 DIRECT（代理组/节点）保留原样，但
+// notes 明示经它拉取、没代理可能拉不下。只动本次提交的
+// proxy-providers 区，file 条目与非映射条目不碰（后者语义校验管）。
+// 返回的 notes 随保存响应展示，用户当场知道拉取路径。
+func normalizeProviderProxyDirect(sections *orderedMap) []string {
+	raw, submitted := sections.get("proxy-providers")
+	if !submitted {
+		return nil
+	}
+	providers, ok := toOrdered(raw)
+	if !ok {
+		return nil
+	}
+	var notes []string
+	for _, name := range providers.keys {
+		entry, ok := toOrdered(providers.vals[name])
+		if !ok {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(strValue(entry.vals["type"])), "http") {
+			continue
+		}
+		proxyRaw, present := entry.get("proxy")
+		if present && proxyRaw != nil {
+			if _, isStr := proxyRaw.(string); !isStr {
+				notes = append(notes, "代理集合「"+name+"」的 proxy 格式异常（应为 DIRECT 或代理组名），已原样保留，请检查")
+				continue
+			}
+		}
+		proxy := strings.TrimSpace(strValue(proxyRaw))
+		switch {
+		case proxy == "":
+			entry.set("proxy", "DIRECT")
+			notes = append(notes, "代理集合「"+name+"」未填 proxy，已自动写 DIRECT（本地直连拉取，没挂代理也能拉）")
+		case strings.EqualFold(proxy, "DIRECT"):
+			entry.set("proxy", "DIRECT")
+		default:
+			notes = append(notes, "代理集合「"+name+"」经「"+proxy+"」拉取（proxy: "+proxy+"），没代理可能拉不下；要直连把 proxy 改为 DIRECT")
+		}
+		providers.set(name, entry)
+	}
+	sections.set("proxy-providers", providers)
+	return notes
+}
+
 // recomposeIfActive mirrors the raw-PUT chain: when the edited profile is
 // the active one, compose + write active.yaml + restart, and hand the
 // compose warnings back to the caller instead of only logging them.
+// 生效状态必须明示，不再静默：非当前配置说明启用后生效；当前配置
+// 但内核未运行说明需启动；运行中则等重启完成（同 activateProfile
+// 先例，调用方超时都已抬到 60s），重启失败/超时进 warnings，
+// 不假装新节点已生效。
 func (s *appState) recomposeIfActive(name string, content []byte) (bool, []string) {
 	if s.activeName() != name {
-		return false, nil
+		return false, []string{"该配置不是当前使用配置：已保存/更新，但未重启内核，启用该配置后生效"}
 	}
 	merged, warnings := composeConfig(name, content)
 	for _, wmsg := range warnings {
@@ -1945,7 +1996,14 @@ func (s *appState) recomposeIfActive(name string, content []byte) (bool, []strin
 	if err := writeFileAtomicErr(s.activePath, merged); err != nil {
 		return false, append(warnings, "写入生效配置失败: "+err.Error())
 	}
-	return s.triggerRestart(), warnings
+	if !s.isRunning() {
+		return false, append(warnings, "内核未运行：配置已更新，但新节点需启动内核后才生效（回首页点电源启动）")
+	}
+	restarted, err := s.triggerRestartAndWait(30 * time.Second)
+	if err != nil {
+		return restarted, append(warnings, "内核重启失败，新节点可能未生效："+err.Error())
+	}
+	return restarted, warnings
 }
 
 func (s *appState) localEditsPayload(name string) map[string]any {
@@ -2340,11 +2398,16 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 	}
 	oldSections := extractAllSections(root)
 	before := validateStructure(root)
+	// 保存代理集合区先规范化 http 条目 proxy（缺失/空写 DIRECT，
+	// 显式代理组保留+提示），再落草稿：写回原文与本地修改层
+	// desired 都带 DIRECT，更新订阅重放后仍直连拉取。
+	proxyNotes := normalizeProviderProxyDirect(sections)
 	notes, err := applyStructureDraft(root, sections, renames)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	notes = append(proxyNotes, notes...)
 	introduced, preexisting := introducedProblems(before, validateStructure(root))
 	if len(introduced) > 0 {
 		writeJSON(w, 400, map[string]any{
@@ -2405,13 +2468,17 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		notes = append(notes, follow.Notes...)
 	} else {
 		// 没碰代理集合：has_quota/source_url/quota_provider 按现状回，
-		// 前端不用分情况读字段。
+		// 前端不用分情况读字段。source_url 与更新同口径派生，
+		// meta 滞后时不回空链接。
 		if main, ok := mainHTTPProvider(newSections); ok {
 			follow.ProviderName = main.Name
+			follow.SourceURL = main.URL
 		}
 		s.mu.Lock()
 		if entry := s.meta[name]; entry != nil {
-			follow.SourceURL = strOr(entry["source_url"], "")
+			if follow.SourceURL == "" {
+				follow.SourceURL = strOr(entry["source_url"], "")
+			}
 			if sub, _ := entry["subscription"].(map[string]any); sub != nil &&
 				(int64Or(sub["total"], 0) > 0 || int64Or(sub["expire"], 0) > 0) {
 				follow.HasQuota = true
@@ -2466,6 +2533,7 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		"name":                  name,
 		"active":                s.activeName() == name,
 		"restarted":             restarted,
+		"kernel_running":        s.isRunning(),
 		"warnings":              warnings,
 		"notes":                 notes,
 		"counts":                sectionCounts(newSections),
@@ -2525,11 +2593,12 @@ func (s *appState) handleStructureUndo(w http.ResponseWriter, rawName string) {
 		warnings = []string{}
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok":          true,
-		"name":        name,
-		"active":      s.activeName() == name,
-		"restarted":   restarted,
-		"warnings":    warnings,
-		"local_edits": s.localEditsPayload(name),
+		"ok":             true,
+		"name":           name,
+		"active":         s.activeName() == name,
+		"restarted":      restarted,
+		"kernel_running": s.isRunning(),
+		"warnings":       warnings,
+		"local_edits":    s.localEditsPayload(name),
 	})
 }

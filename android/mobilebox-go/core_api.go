@@ -364,6 +364,10 @@ func (s *appState) handleConnections(w http.ResponseWriter, r *http.Request) {
 // next overview poll reads fresh values instead of waiting out the TTL.
 func (s *appState) invalidateOvCache() {
 	s.invalidateProxyGroupsCache()
+	s.pqMu.Lock()
+	s.pqCache = nil
+	s.pqAt = time.Time{}
+	s.pqMu.Unlock()
 	s.ovMu.Lock()
 	s.ovConfigs = nil
 	s.ovConfigsAt = time.Time{}

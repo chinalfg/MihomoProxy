@@ -107,6 +107,58 @@ func (s *appState) mainProviderForProfile(name string) (mainProvider, bool) {
 	return mainHTTPProvider(extractAllSections(root))
 }
 
+// derivedSource is the subscription URL a profile refresh/quota/card
+// should use right now. The proxy-providers main http entry in the
+// current profile file is authoritative; meta source_url is only a
+// fallback for profiles with no http provider entry (imported by link
+// before the entry existed, or the entry was removed). Meta can lag
+// behind the entry (entry added/edited outside a structure save, old
+// meta from before followMainProvider existed): trusting meta alone
+// made single-card refresh disabled/failing while the entry visibly
+// had a URL, and refresh-all silently skipped the profile.
+type derivedSource struct {
+	URL          string
+	ProviderName string
+	UserAgent    string
+	FromProvider bool
+}
+
+func (s *appState) derivedSourceURL(name string) derivedSource {
+	if main, ok := s.mainProviderForProfile(name); ok && main.URL != "" {
+		return derivedSource{
+			URL: main.URL, ProviderName: main.Name,
+			UserAgent: main.UserAgent, FromProvider: true,
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry := s.meta[name]; entry != nil {
+		return derivedSource{URL: strOr(entry["source_url"], "")}
+	}
+	return derivedSource{}
+}
+
+// syncDerivedSourceURL writes a provider-derived URL back to meta so
+// every meta reader (auto-update gate, quota, old clients) converges
+// on the entry. A changed URL invalidates stored quota from the old
+// source, same as followMainProvider. No-op for meta fallback.
+func (s *appState) syncDerivedSourceURL(name string, d derivedSource) {
+	if !d.FromProvider || d.URL == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta[name] == nil {
+		s.meta[name] = map[string]any{}
+	}
+	if strOr(s.meta[name]["source_url"], "") == d.URL {
+		return
+	}
+	s.meta[name]["source_url"] = d.URL
+	delete(s.meta[name], "subscription")
+	s.saveMeta()
+}
+
 // fetchSubscriptionUserInfo GETs the subscription url and parses the
 // subscription-userinfo header. The body is discarded (only the header
 // matters); a missing header is an explicit error, not empty quota.
@@ -241,7 +293,34 @@ func (s *appState) followMainProvider(name string, oldSections, newSections *ord
 	return result
 }
 
+// providerQuota 是配额兜底（内核 provider 的 subscriptionInfo）：
+// 30 秒进程缓存 + 单飞（pqMu 持有抓取，并发调用等同一份结果），
+// 不再每回 /api/quota 都打内核 /providers/proxies 全量。启停/重启/
+// 切模式经 invalidateOvCache 失效；抓不到回旧缓存（可能为 nil）。
 func (s *appState) providerQuota() map[string]int64 {
+	s.pqMu.Lock()
+	defer s.pqMu.Unlock()
+	if s.pqCache != nil && time.Since(s.pqAt) < 30*time.Second {
+		out := make(map[string]int64, len(s.pqCache))
+		for k, v := range s.pqCache {
+			out[k] = v
+		}
+		return out
+	}
+	fresh := s.providerQuotaUncached()
+	if fresh == nil {
+		return s.pqCache
+	}
+	s.pqCache = fresh
+	s.pqAt = time.Now()
+	out := make(map[string]int64, len(fresh))
+	for k, v := range fresh {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *appState) providerQuotaUncached() map[string]int64 {
 	data := s.ctlGet("/providers/proxies")
 	if data == nil {
 		return nil
@@ -280,6 +359,10 @@ func (s *appState) quotaPayload() map[string]any {
 		sub, _ = entry["subscription"].(map[string]any)
 	}
 	s.mu.Unlock()
+	// 与卡片/更新同口径派生显示（主条目优先），meta 滞后不回空。
+	if derived := s.derivedSourceURL(active); derived.URL != "" {
+		sourceURL = derived.URL
+	}
 
 	base := map[string]any{
 		"active":     active,
@@ -352,20 +435,17 @@ func (s *appState) refreshQuota(rawName string) (*userInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	entry := s.meta[name]
-	url := ""
-	if entry != nil {
-		url = strOr(entry["source_url"], "")
-	}
-	s.mu.Unlock()
+	// 与更新订阅同口径：主 http 条目优先，meta 兜底并同步回 meta。
+	derived := s.derivedSourceURL(name)
+	url := derived.URL
 	if url == "" {
 		return nil, errors.New("该配置没有订阅链接（在代理集合里加 http 条目并保存后自动跟随）")
 	}
+	s.syncDerivedSourceURL(name, derived)
 	// UA 以主订阅条目的 header User-Agent 为准，没填才用 profile 的。
 	ua := s.profileUA(name)
-	if main, ok := s.mainProviderForProfile(name); ok && main.UserAgent != "" {
-		ua = main.UserAgent
+	if derived.UserAgent != "" {
+		ua = derived.UserAgent
 	}
 	info, err := s.fetchQuota(url, ua)
 	if err != nil {
@@ -383,14 +463,7 @@ func (s *appState) refreshQuota(rawName string) (*userInfo, error) {
 
 func (s *appState) handleQuotaRefresh(w http.ResponseWriter) {
 	active := s.activeName()
-	s.mu.Lock()
-	entry := s.meta[active]
-	hasURL := false
-	if entry != nil {
-		hasURL = strOr(entry["source_url"], "") != ""
-	}
-	s.mu.Unlock()
-	if hasURL {
+	if s.derivedSourceURL(active).URL != "" {
 		if _, err := s.refreshQuota(active); err != nil {
 			writeErr(w, 400, err.Error())
 			return
