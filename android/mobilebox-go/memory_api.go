@@ -89,6 +89,9 @@ func (s *appState) startMemoryJanitor() {
 				if s.memoryMode() == memModeLow && s.isRunning() {
 					releaseOSMemory()
 				}
+				// 订阅自动更新搭这个现成的 2 分钟 ticker，不新增轮询；
+				// 到期判断与失败退避在 maybeAutoRefreshProfiles 里。
+				s.maybeAutoRefreshProfiles(time.Now())
 			}
 		}()
 	})

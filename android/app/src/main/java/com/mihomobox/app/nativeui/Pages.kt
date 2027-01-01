@@ -101,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitAll
@@ -152,6 +153,15 @@ fun parseProxyGroups(data: JSONObject, mode: String): Pair<List<ProxyGroup>, Map
     return list to delays
 }
 
+/** 解析 /api/resources 的筛选 chips（label to regex），代理页与预热共用。 */
+fun parseProxyFilters(res: JSONObject): List<Pair<String, String>> {
+    val arr = res.optJSONObject("resources")?.optJSONArray("filters") ?: return emptyList()
+    return (0 until arr.length()).mapNotNull {
+        val f = arr.optJSONObject(it) ?: return@mapNotNull null
+        f.optString("label") to f.optString("regex")
+    }
+}
+
 private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Smart", "Relay")
 
 /** 延迟标签：>0 显示毫秒，-1 测速中，0 超时，未测不显示。 */
@@ -192,8 +202,9 @@ private fun DelayDots(all: List<String>, now: String, delays: Map<String, Int>) 
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        // 大组节点成百上千时圆点全画会拖慢首帧，封顶 80 个（纯装饰）
-        all.take(80).forEach { node ->
+        // 大组节点成百上千时圆点全画会拖慢首帧，封顶 40 个（纯装饰，
+        // 每组少一半 Box 组合；点阵只表意延迟分布，不逐节点对应）
+        all.take(40).forEach { node ->
             val lat = delays[node]
             val color = when {
                 lat != null && lat > 0 && lat < 500 -> Color(0xFF35D07F)
@@ -365,43 +376,77 @@ fun ProxiesPage(state: AppState) {
         NativePageState.proxyFilterIdx = filterIdx
     }
 
-    suspend fun load() {
+    // retry：空结果/失败且内核应运行时 1.5 秒后自动重试一次（防重启窗口
+    // 空页毒缓存），只重试一轮不无限刷。staleFollowUp：后端 SWR 回旧值
+    // （stale:true）时 0.8 秒补拉一次拿后台刷新后的新值，也只补一轮。
+    suspend fun load(retry: Boolean = false, staleFollowUp: Boolean = false) {
         // 筛选 chips 与代理组并行拉，不再串行排队；筛选拿不到不影响列表。
         val filtersJob = scope.async {
             try {
-                val res = Api.request("GET", "/api/resources")
-                val arr = res.optJSONObject("resources")?.optJSONArray("filters")
-                if (arr == null) emptyList() else (0 until arr.length()).mapNotNull {
-                    val f = arr.optJSONObject(it) ?: return@mapNotNull null
-                    f.optString("label") to f.optString("regex")
-                }
+                parseProxyFilters(Api.request("GET", "/api/resources"))
             } catch (e: Exception) {
                 null
             }
         }
+        var needRetry = false
+        var needStaleFollowUp = false
         try {
-            // 裁剪接口：后端只回组+延迟表并带 2 秒缓存/单飞，不再全量
-            // 转发 /proxies；模式随响应回来，不用先串行等一趟 overview。
+            // 裁剪接口：后端只回组+延迟表，SWR 缓存（过期回旧+后台刷新，
+            // 失效后同步刷新），不再全量转发 /proxies；模式随响应回来，
+            // 不用先串行等一趟 overview。
             val data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
             val mode = data.optString("mode", state.mode)
             val (list, delayMap) = withContext(Dispatchers.Default) {
                 parseProxyGroups(data, mode)
             }
-            groups = list
-            NativePageState.proxyGroupsCache = list
-            // 保留本次测速结果（含超时 0），history 只补没有测过的值
-            delays = delayMap + delays
-            error = null
+            val runningResp = data.optBoolean("running")
+            if (list.isNotEmpty()) {
+                groups = list
+                NativePageState.proxyGroupsCache = list
+                // 保留本次测速结果（含超时 0），history 只补没有测过的值
+                delays = delayMap + delays
+                error = null
+                needStaleFollowUp = data.optBoolean("stale") && !staleFollowUp
+            } else {
+                // 空结果不覆盖非空缓存：内核重启窗口回空（running:false 或
+                // 组为空）时保住上次显示，不把缓存毒成空页。唯一例外是
+                // 重试后仍空且内核确认在运行——后端已连续空够久认定真空
+                // 配置（见后端 pgEmptyAccept/pgEmptySpan），此时接受空。
+                val hasCache = !groups.isNullOrEmpty() ||
+                    !NativePageState.proxyGroupsCache.isNullOrEmpty()
+                if (!hasCache || (runningResp && retry)) {
+                    // 无缓存且还要重试时保持 null 显示转圈，不先闪空页文案
+                    if (groups != null || retry || !state.running) {
+                        groups = emptyList()
+                    }
+                    if (runningResp) NativePageState.proxyGroupsCache = emptyList()
+                    error = null
+                }
+                // 内核应运行（overview 在运行或响应说在运行）却回空：
+                // 大概率重启窗口，1.5 秒后自动重试一次。
+                needRetry = !retry && (state.running || runningResp)
+            }
         } catch (e: Exception) {
-            // 有缓存时刷新失败不清空页面，只在无缓存时显示错误
-            if (groups == null) {
+            // 有缓存时刷新失败不清空页面，只在无缓存时显示错误；
+            // 还要自动重试时保持 null 转圈，不先闪错误文案
+            if (groups == null && (retry || !state.running)) {
                 error = friendlyError(e)
                 groups = emptyList()
             }
+            // 重启窗口后端可能直接 502（无缓存+控制接口未就绪），
+            // 内核应运行且页面还空着时同样自动重试一次。
+            needRetry = !retry && state.running && groups.isNullOrEmpty()
         }
         filtersJob.await()?.let {
             filters = it
             NativePageState.proxyFiltersCache = it
+        }
+        if (needRetry) {
+            delay(1_500)
+            load(retry = true, staleFollowUp = staleFollowUp)
+        } else if (needStaleFollowUp) {
+            delay(800)
+            load(retry = retry, staleFollowUp = true)
         }
     }
 
@@ -604,7 +649,12 @@ fun ProxiesPage(state: AppState) {
                 )
             }
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(groups!!) { g ->
+                items(groups!!, key = { it.name }) { g ->
+                    // 展开节点列表（后台过滤+排序的结果）：状态放 item 层，
+                    // 折叠再展开保留上次列表，不闪空重算
+                    var visibleNodes by remember(g.name) {
+                        mutableStateOf<List<String>?>(null)
+                    }
                     WhiteCard {
                         Row(
                             Modifier
@@ -669,36 +719,54 @@ fun ProxiesPage(state: AppState) {
                         }
                         if (g.name in expanded || filterIdx >= 0) {
                             Spacer(Modifier.height(8.dp))
-                            val activeRegex = if (filterIdx >= 0) {
-                                try {
-                                    Regex(filters.getOrNull(filterIdx)?.second ?: "", RegexOption.IGNORE_CASE)
-                                } catch (e: Exception) {
-                                    null
-                                }
+                            // 过滤+排序移出组合期到 Default 后台算：大组排序
+                            // （尤其名称 Collator）不再卡主线程首帧；计算期间
+                            // 保留上次列表不闪空，首次为 null 只占位不报空。
+                            val filterRegex = if (filterIdx >= 0) {
+                                filters.getOrNull(filterIdx)?.second ?: ""
                             } else {
                                 null
                             }
-                            val visibleNodes = remember(g.name, sortMode, sortTick, filterIdx, g.all, hideTimeout, delays) {
-                                val filtered = if (activeRegex != null) {
-                                    g.all.filter { activeRegex.containsMatchIn(it) }
-                                } else {
-                                    g.all
+                            LaunchedEffect(
+                                g.name, sortMode, sortTick, filterIdx, filterRegex,
+                                g.all, g.now, hideTimeout, delays,
+                            ) {
+                                visibleNodes = withContext(Dispatchers.Default) {
+                                    val activeRegex = filterRegex?.let {
+                                        try {
+                                            Regex(it, RegexOption.IGNORE_CASE)
+                                        } catch (e: Exception) {
+                                            null
+                                        }
+                                    }
+                                    val filtered = if (activeRegex != null) {
+                                        g.all.filter { activeRegex.containsMatchIn(it) }
+                                    } else {
+                                        g.all
+                                    }
+                                    val shown = if (hideTimeout) {
+                                        filtered.filter { it == g.now || delays[it] != 0 }
+                                    } else {
+                                        filtered
+                                    }
+                                    sortNodes(shown, sortMode, delays)
                                 }
-                                val shown = if (hideTimeout) {
-                                    filtered.filter { it == g.now || delays[it] != 0 }
-                                } else {
-                                    filtered
-                                }
-                                sortNodes(shown, sortMode, delays)
                             }
-                            if (visibleNodes.isEmpty()) {
+                            val nodes = visibleNodes
+                            if (nodes != null && nodes.isEmpty()) {
                                 Text("没有匹配的节点", color = TextSub, fontSize = 13.sp)
                             }
                             val cols = viewLayout.toIntOrNull()?.coerceIn(1, 3) ?: 1
-                            // 大组展开时几百个节点格一次全组合会冻住页面，
-                            // 先显示前 300 个，点「显示全部」再展开其余。
+                            // 大组展开时几百个节点格塞同一 Lazy item 一次全
+                            // 组合会冻住页面：首显封顶 100 个，筛选时全组
+                            // 同时展开、每组再压到 50，点「显示全部」展开其余。
                             val showAll = g.name in showAllGroups
-                            val cappedNodes = if (showAll) visibleNodes else visibleNodes.take(300)
+                            val cap = if (filterIdx >= 0) 50 else 100
+                            val cappedNodes = when {
+                                nodes == null -> emptyList()
+                                showAll -> nodes
+                                else -> nodes.take(cap)
+                            }
                             cappedNodes.chunked(cols).forEach { rowNodes ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -743,10 +811,10 @@ fun ProxiesPage(state: AppState) {
                                     }
                                 }
                             }
-                            if (!showAll && visibleNodes.size > cappedNodes.size) {
+                            if (!showAll && nodes != null && nodes.size > cappedNodes.size) {
                                 TextButton(onClick = { showAllGroups = showAllGroups + g.name }) {
                                     Text(
-                                        "显示全部 ${visibleNodes.size} 个节点",
+                                        "显示全部 ${nodes.size} 个节点",
                                         color = TealDark, fontSize = 13.sp,
                                     )
                                 }
@@ -764,7 +832,7 @@ fun ProxiesPage(state: AppState) {
 // 线性图标：照 Web 壳 ICONS 的 24 网格描边路径用 Canvas 自绘，
 // 替代设置行/长按菜单里的文字符号（⚙ ◎ ▽ 等各机型字形不一致）。
 @Composable
-private fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
+internal fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
     Canvas(Modifier.size(size)) {
         val u = this.size.minDimension / 24f
         val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round)
@@ -867,7 +935,7 @@ private fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
 
 /** Web 壳 .switch：44x26 轨道、20 白圆钮、开=主题色（theme.css）。 */
 @Composable
-private fun WebSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+internal fun WebSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Box(
         Modifier.size(width = 44.dp, height = 26.dp)
             .alpha(if (enabled) 1f else 0.45f)
@@ -926,11 +994,16 @@ private fun WebSegmented(
 
 // ---------------------------------------------------------------- 订阅页
 
-private data class Profile(
+internal data class Profile(
     val name: String,
     val active: Boolean,
     val sourceUrl: String,
     val updatedAt: String,
+    // 基本信息表单字段与本地修改状态（GET /api/profiles 下发）
+    val userAgent: String = "",
+    val updateIntervalMin: Int = 0,
+    val hasLocalEdits: Boolean = false,
+    val structureWarning: String = "",
     // 配额随条目下发（导入时存的 subscription-userinfo / 手动值），
     // 直接显示在该条订阅里，不单独成框；total=0 表示没获取到。
     val quotaUsed: Long = 0L,
@@ -976,9 +1049,10 @@ fun ProfilesPage(
     var editYamlProfile by remember { mutableStateOf<Profile?>(null) }
     var yamlText by remember { mutableStateOf("") }
     var yamlBusy by remember { mutableStateOf(false) }
-    var editProfile by remember { mutableStateOf<Profile?>(null) }
-    var editName by remember { mutableStateOf("") }
-    var editUrl by remember { mutableStateOf("") }
+    // 编辑整页（基本信息 + 十区表单），非空时整页替换订阅列表
+    var editingProfile by remember { mutableStateOf<Profile?>(null) }
+    var refreshAllBusy by remember { mutableStateOf(false) }
+    var refreshAllSummary by remember { mutableStateOf<String?>(null) }
     var infoProfile by remember { mutableStateOf<Profile?>(null) }
     val clipboard = LocalClipboardManager.current
     var showQuotaManual by remember { mutableStateOf(false) }
@@ -1010,6 +1084,10 @@ fun ProfilesPage(
                             active = p.optBoolean("active"),
                             sourceUrl = p.optString("source_url", ""),
                             updatedAt = p.optString("updated_at", ""),
+                            userAgent = p.optString("user_agent", ""),
+                            updateIntervalMin = p.optInt("update_interval_min", 0),
+                            hasLocalEdits = p.optBoolean("has_local_edits"),
+                            structureWarning = p.optString("structure_warning", ""),
                             quotaUsed = p.optLong("quota_used"),
                             quotaTotal = p.optLong("quota_total"),
                             quotaExpire = p.optLong("quota_expire"),
@@ -1212,6 +1290,57 @@ fun ProfilesPage(
                 showErrorToast(context, e)
             } finally {
                 importing = false
+            }
+        }
+    }
+
+    // 全部更新：后端逐条刷新有链接的订阅，无链接跳过；汇总弹窗展示
+    fun refreshAll() {
+        if (refreshAllBusy || busyName != null || importing) return
+        refreshAllBusy = true
+        scope.launch {
+            try {
+                val out = Api.request(
+                    "POST", "/api/profiles/refresh-all", JSONObject(), 180_000,
+                )
+                val total = out.optInt("total")
+                val success = out.optInt("success")
+                val failed = out.optInt("failed")
+                val skipped = out.optInt("skipped")
+                val lines = mutableListOf(
+                    "共 $total 条：成功 $success，失败 $failed，跳过 $skipped（无订阅链接）"
+                )
+                val results = out.optJSONArray("results")
+                if (results != null) {
+                    for (i in 0 until results.length()) {
+                        val r = results.optJSONObject(i) ?: continue
+                        val rName = r.optString("name")
+                        when {
+                            r.optBoolean("skipped") -> lines.add("· $rName：跳过（无订阅链接）")
+                            r.optBoolean("ok") -> {
+                                lines.add(
+                                    "· $rName：已更新" +
+                                        if (r.optBoolean("restarted")) "（已重启内核）" else ""
+                                )
+                                val warns = r.optJSONArray("warnings")
+                                if (warns != null) {
+                                    for (j in 0 until warns.length()) {
+                                        lines.add("    " + warns.optString(j))
+                                    }
+                                }
+                            }
+                            else -> lines.add(
+                                "· $rName：失败 " + r.optString("error", "未知错误")
+                            )
+                        }
+                    }
+                }
+                refreshAllSummary = lines.joinToString("\n")
+                load()
+            } catch (e: Exception) {
+                showErrorToast(context, e)
+            } finally {
+                refreshAllBusy = false
             }
         }
     }
@@ -1709,7 +1838,7 @@ fun ProfilesPage(
                 if (!menuMore) {
                     menuRow("edit", "编辑") {
                         menuProfile = null
-                        editName = p.name; editUrl = p.sourceUrl; editProfile = p
+                        editingProfile = p
                     }
                     menuRow("resource", "扩展") {
                         menuProfile = null
@@ -1815,76 +1944,6 @@ fun ProfilesPage(
         }
     }
 
-    editProfile?.let { p ->
-        AlertDialog(
-            onDismissRequest = { if (busyName == null) editProfile = null },
-            title = { Text("编辑配置") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = editName, onValueChange = { editName = it },
-                        label = { Text("配置名称") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = editUrl, onValueChange = { editUrl = it },
-                        label = { Text("订阅链接（URL，留空表示手动配置）") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = { editProfile = null; openEditYaml(p) }) {
-                        Text("编辑 YAML 内容", color = TealDark)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = busyName == null,
-                    onClick = {
-                        val name = editName.trim()
-                        val url = editUrl.trim()
-                        if (name.isEmpty()) {
-                            Toast.makeText(context, "配置名称不能为空", Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        val payload = JSONObject()
-                        if (name != p.name) payload.put("name", name)
-                        if (url != p.sourceUrl) payload.put("source_url", url)
-                        if (payload.length() == 0) {
-                            editProfile = null
-                            return@TextButton
-                        }
-                        busyName = p.name
-                        scope.launch {
-                            try {
-                                val out = Api.request(
-                                    "PATCH", "/api/profiles/" + Api.enc(p.name), payload,
-                                )
-                                editProfile = null
-                                Toast.makeText(
-                                    context,
-                                    if (out.optBoolean("restarted")) "已保存并重启内核" else "已保存",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                                load()
-                            } catch (e: Exception) {
-                                showErrorToast(context, e)
-                            } finally {
-                                busyName = null
-                            }
-                        }
-                    },
-                ) { Text(if (busyName == p.name) "保存中…" else "保存", color = TealDark) }
-            },
-            dismissButton = {
-                TextButton(enabled = busyName == null, onClick = { editProfile = null }) {
-                    Text("取消", color = TextSub)
-                }
-            },
-        )
-    }
-
     infoProfile?.let { p ->
         AlertDialog(
             onDismissRequest = { infoProfile = null },
@@ -1911,8 +1970,40 @@ fun ProfilesPage(
         )
     }
 
+    refreshAllSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { refreshAllSummary = null },
+            title = { Text("全部更新完成") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(summary, fontSize = 13.sp, color = TextMain)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { refreshAllSummary = null }) {
+                    Text("知道了", color = TealDark)
+                }
+            },
+        )
+    }
+
+    // 编辑整页（子页路由）：覆盖订阅列表，返回时刷新列表
+    editingProfile?.let { p ->
+        ProfileEditPage(
+            profile = p,
+            onBack = {
+                editingProfile = null
+                scope.launch { load() }
+            },
+            onOpenYaml = { openEditYaml(it) },
+            onOpenResources = onOpenResources,
+            onOpenHost = onOpenHost,
+        )
+        return
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
-        // 页头同 Web 壳：标题 + 右上 覆写 / 配置节点诊断 / 导入订阅 圆按钮
+        // 页头：标题 + 右上 覆写 / 配置节点诊断 / 全部更新 / 导入订阅 圆按钮
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("订阅", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
@@ -1933,6 +2024,21 @@ fun ProfilesPage(
                 onOpenResources(profiles?.firstOrNull { it.active }?.name ?: "", false)
             }
             headRound("diag", "配置节点诊断") { openDiagnose() }
+            // 全部更新（refresh-all）：busy 时转圈并禁用，与单条操作互斥
+            Box(
+                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(SoftColor.copy(alpha = 0.55f))
+                    .alpha(if (refreshAllBusy) 0.5f else 1f)
+                    .clickable(enabled = !refreshAllBusy) { refreshAll() },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (refreshAllBusy) {
+                    CircularProgressIndicator(color = Teal, modifier = Modifier.size(17.dp))
+                } else {
+                    LineIcon("refresh", TextMain, 18.dp)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
                     .background(SoftColor.copy(alpha = 0.55f))
@@ -2085,7 +2191,31 @@ fun ProfilesPage(
                                 }
                             }
                             .combinedClickable(
-                                onClick = {},
+                                onClick = {
+                                    // Mishka 版式：点卡启用，使用中点击无操作；
+                                    // 卡内图标钮各自 clickable 消费事件，不穿透。
+                                    if (!p.active && busyName == null && !refreshAllBusy) {
+                                        busyName = p.name
+                                        scope.launch {
+                                            try {
+                                                Api.request(
+                                                    "POST",
+                                                    "/api/profiles/" + Api.enc(p.name) + "/activate",
+                                                    JSONObject(),
+                                                )
+                                                Toast.makeText(
+                                                    context, "已启用 ${p.name}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                load()
+                                            } catch (e: Exception) {
+                                                showErrorToast(context, e)
+                                            } finally {
+                                                busyName = null
+                                            }
+                                        }
+                                    }
+                                },
                                 onLongClick = {
                                     menuAnchor = IntOffset(
                                         (cardWindowPos.x + touchInCard.x).toInt(),
@@ -2098,17 +2228,34 @@ fun ProfilesPage(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                                    p.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
-                                val sub = listOf(p.updatedAt, p.sourceUrl)
-                                    .filter { it.isNotBlank() }.joinToString(" · ")
-                                if (sub.isNotBlank()) {
+                                if (p.sourceUrl.isNotBlank()) {
                                     Text(
-                                        sub, fontSize = 12.sp, color = TextSub, maxLines = 1,
+                                        p.sourceUrl, fontSize = 12.sp, color = TextSub, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
+                            }
+                            @Composable
+                            fun cardBadge(text: String, warn: Boolean = false) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (warn) Color(0xFFB26A00).copy(alpha = 0.14f)
+                                            else SoftColor
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text, fontSize = 12.sp,
+                                        color = if (warn) Color(0xFFB26A00) else TealDark,
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
                             }
                             // 完整配置标签（同 Web 壳：覆写 kind=full 且来源是本条）
                             val ovFull = overrideLite?.optJSONObject("override")
@@ -2118,26 +2265,21 @@ fun ProfilesPage(
                                 ovFull.optString("kind") == "full" &&
                                 ovFull.optString("source") == "profile:" + p.name
                             ) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(SoftColor)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text("完整配置", fontSize = 12.sp, color = TealDark)
-                                }
-                                Spacer(Modifier.width(6.dp))
+                                cardBadge("完整配置")
+                            }
+                            if (p.hasLocalEdits) {
+                                cardBadge("本地修改", warn = true)
                             }
                             if (p.active) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(SoftColor)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text("使用中", fontSize = 12.sp, color = TealDark)
-                                }
+                                cardBadge("使用中")
                             }
+                        }
+                        if (p.structureWarning.isNotBlank()) {
+                            Text(
+                                p.structureWarning,
+                                fontSize = 12.sp, color = Color(0xFFC62828),
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
                         }
                         // 配额直接显示在本条订阅里（导入后即有），不单独成框；
                         // 条目没存到时，启用中的用 /api/quota 兜底（provider）。
@@ -2209,84 +2351,90 @@ fun ProfilesPage(
                                 fontSize = 12.sp, color = TextSub,
                             )
                         }
-                        // 一行搞定：启动 / 更新订阅 / 编辑 YAML / 删除（同 Web 壳）；
-                        // 刷新配额/手动设置在长按卡片「更多」里。
+                        // Mishka 底行：更新时间（左）+ 三图标钮（编辑/更新/删除）；
+                        // 点卡启用，编辑 YAML/配额等在长按菜单与编辑整页里。
                         Row(
-                            Modifier.padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            Modifier.padding(top = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!p.active) {
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(50))
-                                        .background(if (busyName == null) Teal else Teal.copy(alpha = 0.5f))
-                                        .clickable(enabled = busyName == null) {
-                                            busyName = p.name
-                                            scope.launch {
-                                                try {
-                                                    Api.request(
-                                                        "POST",
-                                                        "/api/profiles/" + Api.enc(p.name) + "/activate",
-                                                        JSONObject(),
-                                                    )
-                                                    Toast.makeText(
-                                                        context, "已启用 ${p.name}", Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                    load()
-                                                } catch (e: Exception) {
-                                                    showErrorToast(context, e)
-                                                } finally {
-                                                    busyName = null
-                                                }
-                                            }
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                                ) {
+                            Column(Modifier.weight(1f)) {
+                                if (p.updatedAt.isNotBlank()) {
                                     Text(
-                                        if (busyName == p.name) "处理中…" else "启动",
-                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                                        color = Color.White, maxLines = 1,
+                                        "更新于 " + p.updatedAt,
+                                        fontSize = 12.sp, color = TextSub,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (p.updateIntervalMin > 0) {
+                                    Text(
+                                        "自动更新：每 " + p.updateIntervalMin + " 分钟",
+                                        fontSize = 12.sp, color = TextSub,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (busyName == p.name) {
+                                    Text(
+                                        "处理中…", fontSize = 12.sp, color = TealDark,
                                     )
                                 }
                             }
-                            if (p.sourceUrl.isNotBlank()) {
-                                TextButton(
-                                    enabled = busyName == null,
-                                    onClick = {
-                                        busyName = p.name
-                                        scope.launch {
-                                            try {
-                                                Api.request(
-                                                    "POST",
-                                                    "/api/profiles/" + Api.enc(p.name) + "/refresh",
-                                                    JSONObject(), 60_000,
-                                                )
-                                                Toast.makeText(
-                                                    context, "订阅已更新", Toast.LENGTH_SHORT,
-                                                ).show()
-                                                load()
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            } finally {
-                                                busyName = null
-                                            }
-                                        }
-                                    },
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                ) { Text("更新订阅", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                            @Composable
+                            fun cardIconBtn(
+                                icon: String,
+                                enabled: Boolean,
+                                danger: Boolean = false,
+                                act: () -> Unit,
+                            ) {
+                                Box(
+                                    Modifier.size(40.dp)
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(SoftColor.copy(alpha = 0.55f))
+                                        .alpha(if (enabled) 1f else 0.35f)
+                                        .clickable(enabled = enabled) { act() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    LineIcon(
+                                        icon,
+                                        if (danger) Color(0xFFC62828) else TextMain,
+                                        19.dp,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
                             }
-                            TextButton(
-                                enabled = busyName == null,
-                                onClick = { openEditYaml(p) },
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            ) { Text("编辑 YAML", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
-                            if (!p.active) {
-                                TextButton(
-                                    enabled = busyName == null,
-                                    onClick = { deleting = p },
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                ) { Text("删除", color = Color(0xFFC24141), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                            cardIconBtn(
+                                "more",
+                                enabled = busyName == null && !refreshAllBusy,
+                            ) { editingProfile = p }
+                            cardIconBtn(
+                                "refresh",
+                                enabled = p.sourceUrl.isNotBlank() &&
+                                    busyName == null && !refreshAllBusy,
+                            ) {
+                                busyName = p.name
+                                scope.launch {
+                                    try {
+                                        Api.request(
+                                            "POST",
+                                            "/api/profiles/" + Api.enc(p.name) + "/refresh",
+                                            JSONObject(), 60_000,
+                                        )
+                                        Toast.makeText(
+                                            context, "订阅已更新", Toast.LENGTH_SHORT,
+                                        ).show()
+                                        load()
+                                    } catch (e: Exception) {
+                                        showErrorToast(context, e)
+                                    } finally {
+                                        busyName = null
+                                    }
+                                }
                             }
+                            // 删除：使用中禁用（先切到别的配置再删）
+                            cardIconBtn(
+                                "trash",
+                                enabled = !p.active && busyName == null && !refreshAllBusy,
+                                danger = true,
+                            ) { deleting = p }
                         }
                     }
                 }

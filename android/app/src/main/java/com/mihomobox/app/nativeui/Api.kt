@@ -24,7 +24,12 @@ import java.net.URLEncoder
  */
 object Api {
 
-    class ApiException(message: String) : Exception(message)
+    /**
+     * [errors] 是后端 400 校验失败时逐条给出的原因（如 structure 保存的
+     * errors[]），表单页逐条展示；普通错误为空列表，只看 message。
+     */
+    class ApiException(message: String, val errors: List<String> = emptyList()) :
+        Exception(message)
 
     private fun base(): String {
         val port = try {
@@ -47,6 +52,21 @@ object Api {
         val text = rawRequest(method, path, body?.toString()?.toByteArray(Charsets.UTF_8),
             "application/json", timeoutMs)
         if (text.isBlank()) JSONObject() else JSONObject(text)
+    }
+
+    /**
+     * 原始文本版请求：body 与响应都不经 org.json。配置表单（structure）
+     * 的键序有意义，org.json 解析/序列化会洗掉顺序，所以表单走
+     * OrderedJson 的保序解析 + 这里的原始文本通道。
+     */
+    suspend fun requestText(
+        method: String,
+        path: String,
+        bodyText: String? = null,
+        timeoutMs: Int = 10_000,
+    ): String = withContext(Dispatchers.IO) {
+        rawRequest(method, path, bodyText?.toByteArray(Charsets.UTF_8),
+            "application/json", timeoutMs)
     }
 
     /** 上传二进制（导入内核文件用）。 */
@@ -87,12 +107,20 @@ object Api {
             val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.let { readAll(it) } ?: ""
             if (code !in 200..299) {
-                val detail = try {
-                    JSONObject(text).optString("detail")
+                var detail = ""
+                var errs = emptyList<String>()
+                try {
+                    val obj = JSONObject(text)
+                    detail = obj.optString("detail")
+                    val arr = obj.optJSONArray("errors")
+                    if (arr != null) {
+                        errs = (0 until arr.length()).map { arr.optString(it) }
+                            .filter { it.isNotBlank() }
+                    }
                 } catch (e: Exception) {
-                    ""
+                    // 非 JSON 错误体，只报状态码
                 }
-                throw ApiException(detail.ifBlank { "请求失败（$code）" })
+                throw ApiException(detail.ifBlank { "请求失败（$code）" }, errs)
             }
             if (text.isBlank()) JSONObject() else JSONObject(text)
         } catch (e: CancellationException) {
@@ -135,12 +163,20 @@ object Api {
             val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.let { readAll(it) } ?: ""
             if (code !in 200..299) {
-                val detail = try {
-                    JSONObject(text).optString("detail")
+                var detail = ""
+                var errs = emptyList<String>()
+                try {
+                    val obj = JSONObject(text)
+                    detail = obj.optString("detail")
+                    val arr = obj.optJSONArray("errors")
+                    if (arr != null) {
+                        errs = (0 until arr.length()).map { arr.optString(it) }
+                            .filter { it.isNotBlank() }
+                    }
                 } catch (e: Exception) {
-                    ""
+                    // 非 JSON 错误体，只报状态码
                 }
-                throw ApiException(detail.ifBlank { "请求失败（$code）" })
+                throw ApiException(detail.ifBlank { "请求失败（$code）" }, errs)
             }
             return text
         } catch (e: CancellationException) {

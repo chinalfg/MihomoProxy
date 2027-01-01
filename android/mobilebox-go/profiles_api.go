@@ -8,11 +8,53 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
 
-func (s *appState) fetchWithInfo(rawURL string) (string, *userInfo, error) {
+// defaultSubUA is sent when a profile has no custom user_agent.
+const defaultSubUA = "mihomo/1.19"
+
+// minUpdateIntervalMin floors per-profile auto-update intervals so a
+// mis-typed small value cannot hammer the subscription server.
+const minUpdateIntervalMin = 15
+
+func clampUpdateIntervalMin(v int) int {
+	if v <= 0 {
+		return 0
+	}
+	if v < minUpdateIntervalMin {
+		return minUpdateIntervalMin
+	}
+	return v
+}
+
+func validateUserAgent(ua string) error {
+	if len(ua) > 256 {
+		return errors.New("User-Agent 太长（最多 256 字符）")
+	}
+	for _, c := range ua {
+		if c < 0x20 || c == 0x7f {
+			return errors.New("User-Agent 含非法字符")
+		}
+	}
+	return nil
+}
+
+// profileUA returns the profile's custom UA or the default.
+func (s *appState) profileUA(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry := s.meta[name]; entry != nil {
+		if ua := strings.TrimSpace(strOr(entry["user_agent"], "")); ua != "" {
+			return ua
+		}
+	}
+	return defaultSubUA
+}
+
+func (s *appState) fetchWithInfo(rawURL, ua string) (string, *userInfo, error) {
 	if u, err := url.Parse(rawURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", nil, errors.New("订阅链接仅支持 http/https")
 	}
@@ -20,7 +62,10 @@ func (s *appState) fetchWithInfo(rawURL string) (string, *userInfo, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
 	}
-	req.Header.Set("User-Agent", "mihomo/1.19")
+	if strings.TrimSpace(ua) == "" {
+		ua = defaultSubUA
+	}
+	req.Header.Set("User-Agent", ua)
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
@@ -45,18 +90,25 @@ func userInfoMap(u *userInfo) map[string]any {
 
 func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name    string `json:"name"`
-		URL     string `json:"url"`
-		Content string `json:"content"`
+		Name              string `json:"name"`
+		URL               string `json:"url"`
+		Content           string `json:"content"`
+		UserAgent         string `json:"user_agent"`
+		UpdateIntervalMin int    `json:"update_interval_min"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&body); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
+	body.UserAgent = strings.TrimSpace(body.UserAgent)
+	if err := validateUserAgent(body.UserAgent); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	content := body.Content
 	var info *userInfo
 	if body.URL != "" {
-		fetched, gotInfo, err := s.fetchWithInfo(body.URL)
+		fetched, gotInfo, err := s.fetchWithInfo(body.URL, body.UserAgent)
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -67,7 +119,7 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请提供订阅链接或 YAML 内容")
 		return
 	}
-	name, err := s.addProfile(body.Name, content, body.URL, info)
+	name, err := s.addProfile(body.Name, content, body.URL, info, body.UserAgent, body.UpdateIntervalMin)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -75,7 +127,7 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "name": name, "has_quota": info != nil})
 }
 
-func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (string, error) {
+func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, ua string, updateIntervalMin int) (string, error) {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
 	if strings.TrimSpace(rawName) == "" {
@@ -95,6 +147,9 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (
 			return "", err
 		}
 	}
+	// 全新配置不继承同名残留的本地修改层/撤销备份。
+	_ = os.Remove(s.structureLayerPath(name))
+	_ = os.Remove(s.structureBakPath(name))
 	// 自定义 Host 启用中：新订阅原文直接带上 Host 再落盘。
 	incoming := s.prepareHostIncoming(name, content, false)
 	content = incoming.content
@@ -106,6 +161,12 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo) (
 	}
 	s.mu.Lock()
 	entry := map[string]any{"source_url": rawURL, "updated_at": time.Now().Format(timeFmt)}
+	if ua = strings.TrimSpace(ua); ua != "" {
+		entry["user_agent"] = ua
+	}
+	if iv := clampUpdateIntervalMin(updateIntervalMin); iv > 0 {
+		entry["update_interval_min"] = iv
+	}
 	if info != nil {
 		entry["subscription"] = userInfoMap(info)
 	}
@@ -148,15 +209,12 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	case action == "" && r.Method == http.MethodPatch:
-		var body struct {
-			Name      *string `json:"name"`
-			SourceURL *string `json:"source_url"`
-		}
+		var body profilePatch
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			writeErr(w, 400, "请求格式错误")
 			return
 		}
-		out, err := s.updateProfile(name, body.Name, body.SourceURL)
+		out, err := s.updateProfile(name, body)
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -169,11 +227,21 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "active": s.activeName()})
 	case action == "refresh" && r.Method == http.MethodPost:
-		if err := s.refreshProfile(name); err != nil {
+		restarted, warnings, err := s.refreshProfileInternal(name)
+		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		if warnings == nil {
+			warnings = []string{}
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "restarted": restarted, "warnings": warnings})
+	case action == "structure" && r.Method == http.MethodGet:
+		s.handleStructureGet(w, name)
+	case action == "structure" && r.Method == http.MethodPut:
+		s.handleStructurePut(w, r, name)
+	case action == "structure/undo" && r.Method == http.MethodPost:
+		s.handleStructureUndo(w, name)
 	case action == "raw" && r.Method == http.MethodGet:
 		s.handleRawGet(w, name)
 	case action == "raw" && r.Method == http.MethodPut:
@@ -183,9 +251,26 @@ func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// updateProfile renames a profile and/or updates its subscription URL. Renaming
-// carries over metadata, per-profile resources and the active selection.
-func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (map[string]any, error) {
+// profilePatch is the PATCH /api/profiles/{name} body. Pointer fields
+// distinguish "not sent" from "set to empty/zero" (clear UA, disable
+// auto-update).
+type profilePatch struct {
+	Name              *string `json:"name"`
+	SourceURL         *string `json:"source_url"`
+	UserAgent         *string `json:"user_agent"`
+	UpdateIntervalMin *int    `json:"update_interval_min"`
+}
+
+// updateProfile renames a profile and/or updates its subscription URL,
+// custom UA and auto-update interval. Renaming carries over metadata,
+// per-profile resources, the local edit layer and the active selection.
+func (s *appState) updateProfile(rawName string, patch profilePatch) (map[string]any, error) {
+	newNamePtr, urlPtr := patch.Name, patch.SourceURL
+	if patch.UserAgent != nil {
+		if err := validateUserAgent(strings.TrimSpace(*patch.UserAgent)); err != nil {
+			return nil, err
+		}
+	}
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
@@ -237,6 +322,9 @@ func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (ma
 			s.saveMeta()
 			s.mu.Unlock()
 			renameProfileResources(name, target)
+			// 本地修改层与 structure 撤销备份跟着改名走。
+			_ = os.Rename(s.structureLayerPath(name), s.structureLayerPath(target))
+			_ = os.Rename(s.structureBakPath(name), s.structureBakPath(target))
 			finalName = target
 			renamed = wasActive
 		}
@@ -258,12 +346,47 @@ func (s *appState) updateProfile(rawName string, newNamePtr, urlPtr *string) (ma
 		s.saveMeta()
 		s.mu.Unlock()
 	}
+	if patch.UserAgent != nil || patch.UpdateIntervalMin != nil {
+		s.mu.Lock()
+		entry := s.meta[finalName]
+		if entry == nil {
+			entry = map[string]any{}
+			s.meta[finalName] = entry
+		}
+		if patch.UserAgent != nil {
+			if ua := strings.TrimSpace(*patch.UserAgent); ua == "" {
+				delete(entry, "user_agent")
+			} else {
+				entry["user_agent"] = ua
+			}
+		}
+		if patch.UpdateIntervalMin != nil {
+			if iv := clampUpdateIntervalMin(*patch.UpdateIntervalMin); iv == 0 {
+				delete(entry, "update_interval_min")
+			} else {
+				entry["update_interval_min"] = iv
+			}
+		}
+		s.saveMeta()
+		s.mu.Unlock()
+	}
 	active := s.activeName() == finalName
 	restarted := false
 	if active && renamed {
 		restarted, _ = s.recomposeActive(finalName)
 	}
-	return map[string]any{"ok": true, "name": finalName, "active": active, "restarted": restarted}, nil
+	s.mu.Lock()
+	entry := s.meta[finalName]
+	ua, interval := "", 0
+	if entry != nil {
+		ua = strOr(entry["user_agent"], "")
+		interval = int(int64Or(entry["update_interval_min"], 0))
+	}
+	s.mu.Unlock()
+	return map[string]any{
+		"ok": true, "name": finalName, "active": active, "restarted": restarted,
+		"user_agent": ua, "update_interval_min": interval,
+	}, nil
 }
 
 func (s *appState) removeProfile(rawName string) error {
@@ -293,6 +416,8 @@ func (s *appState) removeProfile(rawName string) error {
 		}
 	}
 	forgetProfileResources(name)
+	_ = os.Remove(s.structureLayerPath(name))
+	_ = os.Remove(s.structureBakPath(name))
 	s.saveMeta()
 	return nil
 }
@@ -327,11 +452,20 @@ func (s *appState) activateProfile(rawName string) error {
 }
 
 func (s *appState) refreshProfile(rawName string) error {
+	_, _, err := s.refreshProfileInternal(rawName)
+	return err
+}
+
+// refreshProfileInternal fetches the subscription with the profile's UA,
+// re-stamps the custom Host, replays the local edit layer on top, and
+// recomposes/restarts when the profile is active. Warnings (replay
+// result, compose problems) go back to the caller, not only the log.
+func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error) {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	s.mu.Lock()
 	entry := s.meta[name]
@@ -341,22 +475,24 @@ func (s *appState) refreshProfile(rawName string) error {
 	}
 	s.mu.Unlock()
 	if url == "" {
-		return errors.New("该配置没有订阅链接")
+		return false, nil, errors.New("该配置没有订阅链接")
 	}
-	content, info, err := s.fetchWithInfo(url)
+	content, info, err := s.fetchWithInfo(url, s.profileUA(name))
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	content = normalizeSubscription(content)
 	if err := validateYAML(content); err != nil {
-		return err
+		return false, nil, err
 	}
 	// 更新拿到的是新原文：自定义 Host 启用中就重新写进去，
-	// 备份按新原文刷新，取消时恢复新原文的原值。
+	// 备份按新原文刷新，取消时恢复新原文的原值。本地修改层在
+	// Host 重套之后重放，失败则保留新原文并记录 warning。
 	incoming := s.prepareHostIncoming(name, content, false)
 	content = incoming.content
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return err
+	content, warnings := s.replayStructureLayer(name, content)
+	if err := writeFileAtomicErr(path, []byte(content)); err != nil {
+		return false, warnings, err
 	}
 	if incoming.store {
 		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
@@ -370,19 +506,111 @@ func (s *appState) refreshProfile(rawName string) error {
 		s.meta[name]["subscription"] = userInfoMap(info)
 	}
 	s.saveMeta()
-	active := s.activeNameLocked() == name
 	s.mu.Unlock()
-	if active {
-		merged, warnings := composeConfig(name, []byte(content))
-		if err := os.WriteFile(s.activePath, merged, 0o600); err != nil {
-			return err
-		}
-		for _, wmsg := range warnings {
-			s.appendLog("warning", wmsg)
-		}
-		s.triggerRestart()
+	restarted, composeWarnings := s.recomposeIfActive(name, []byte(content))
+	warnings = append(warnings, composeWarnings...)
+	return restarted, warnings, nil
+}
+
+// handleRefreshAll refreshes every profile that has a subscription URL,
+// serially, and reports each result. Profiles without a URL are skipped.
+func (s *appState) handleRefreshAll(w http.ResponseWriter, r *http.Request) {
+	names := s.profileNames()
+	sort.Strings(names)
+	type result struct {
+		Name      string   `json:"name"`
+		OK        bool     `json:"ok"`
+		Skipped   bool     `json:"skipped,omitempty"`
+		Restarted bool     `json:"restarted,omitempty"`
+		Error     string   `json:"error,omitempty"`
+		Warnings  []string `json:"warnings,omitempty"`
 	}
-	return nil
+	results := []result{}
+	success, failed, skipped := 0, 0, 0
+	for _, name := range names {
+		s.mu.Lock()
+		url := ""
+		if entry := s.meta[name]; entry != nil {
+			url = strOr(entry["source_url"], "")
+		}
+		s.mu.Unlock()
+		if url == "" {
+			skipped++
+			results = append(results, result{Name: name, Skipped: true, Error: "没有订阅链接"})
+			continue
+		}
+		restarted, warnings, err := s.refreshProfileInternal(name)
+		if err != nil {
+			failed++
+			results = append(results, result{Name: name, Error: err.Error(), Warnings: warnings})
+			continue
+		}
+		success++
+		results = append(results, result{Name: name, OK: true, Restarted: restarted, Warnings: warnings})
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":      failed == 0,
+		"total":   len(names),
+		"success": success,
+		"failed":  failed,
+		"skipped": skipped,
+		"results": results,
+	})
+}
+
+// maybeAutoRefreshProfiles runs on the existing 2-minute janitor ticker
+// (no new polling loop): profiles whose update_interval_min has elapsed
+// since updated_at refresh serially. A failed attempt backs off at
+// least minUpdateIntervalMin before retrying. Only the scheduler
+// goroutine touches autoRefreshAttempt.
+func (s *appState) maybeAutoRefreshProfiles(now time.Time) {
+	if !s.autoRefreshBusy.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.autoRefreshBusy.Store(false)
+	if s.autoRefreshAttempt == nil {
+		s.autoRefreshAttempt = map[string]time.Time{}
+	}
+	names := s.profileNames()
+	sort.Strings(names)
+	for _, name := range names {
+		s.mu.Lock()
+		entry := s.meta[name]
+		url, updatedAt := "", ""
+		interval := 0
+		if entry != nil {
+			url = strOr(entry["source_url"], "")
+			updatedAt = strOr(entry["updated_at"], "")
+			interval = clampUpdateIntervalMin(int(int64Or(entry["update_interval_min"], 0)))
+		}
+		s.mu.Unlock()
+		if url == "" || interval == 0 {
+			continue
+		}
+		if last, ok := s.autoRefreshAttempt[name]; ok && now.Sub(last) < minUpdateIntervalMin*time.Minute {
+			continue
+		}
+		if updated, err := time.ParseInLocation(timeFmt, updatedAt, chinaZone); err == nil {
+			if now.Before(updated.Add(time.Duration(interval) * time.Minute)) {
+				continue
+			}
+		}
+		s.autoRefreshAttempt[name] = now
+		s.appendLog("info", "[app] 自动更新订阅「"+name+"」（间隔 "+fmt.Sprint(interval)+" 分钟）")
+		restarted, warnings, err := s.refreshProfileInternal(name)
+		for _, wmsg := range warnings {
+			s.appendLog("warning", "[app] 自动更新订阅「"+name+"」: "+wmsg)
+		}
+		if err != nil {
+			s.appendLog("warning", "[app] 自动更新订阅「"+name+"」失败: "+err.Error())
+			continue
+		}
+		if restarted {
+			s.appendLog("info", "[app] 自动更新订阅「"+name+"」完成，已重启内核")
+		} else {
+			s.appendLog("info", "[app] 自动更新订阅「"+name+"」完成")
+		}
+	}
 }
 
 func (s *appState) handleRawGet(w http.ResponseWriter, rawName string) {
@@ -432,6 +660,8 @@ func (s *appState) handleRawPut(w http.ResponseWriter, r *http.Request, rawName 
 	if incoming.store {
 		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
 	}
+	// 已跟踪分区的原文手改同步进本地修改层，免得下次更新重放时被回滚。
+	s.syncLayerDesiredFromContent(name, body.Content)
 	restarted := false
 	if s.activeName() == name {
 		merged, warnings := composeConfig(name, []byte(body.Content))

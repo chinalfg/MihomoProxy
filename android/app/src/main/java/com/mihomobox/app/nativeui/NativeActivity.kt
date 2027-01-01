@@ -74,8 +74,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** 全局当前 palette，由 AppShell 根部从 ThemeStore 同步；颜色常量 getter 读它，
@@ -514,20 +518,60 @@ fun AppShell(openPage: String? = null) {
         }
     }
     // 当前节点名来自代理组（与旧版 currentNodeName 同逻辑），15 秒低频刷新，
-    // 仅内核运行且在前台时跑（全量 /proxies 不便宜）。
+    // 仅内核运行且在前台时跑。顺手预热代理页缓存：组列表 + 延迟表 +
+    // 筛选 chips 一并填好，用户点进代理页首帧即全，不再等延迟/chips 后到。
     LaunchedEffect(foreground, state.running) {
         if (!foreground || !state.running) return@LaunchedEffect
+        suspend fun prewarmGroups() {
+            // 裁剪接口（后端 SWR 缓存）：过期回旧值带 stale 标记并后台
+            // 刷新，见 stale 约 0.8 秒补拉一次，缓存才真正是新值。
+            var data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
+            if (data.optBoolean("stale")) {
+                delay(800)
+                data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
+            }
+            // 解析切 Default 后台线程，不在主线程每 15 秒卡一帧
+            val (list, delayMap) = withContext(Dispatchers.Default) {
+                parseProxyGroups(data, data.optString("mode", state.mode))
+            }
+            if (list.isNotEmpty()) {
+                NativePageState.proxyGroupsCache = list
+                // 延迟随组一波预热；本地测速值优先，旧 history 不覆盖
+                // （与代理页 load 合并口径一致：delayMap + 本地）
+                NativePageState.proxyDelays = delayMap + NativePageState.proxyDelays
+            }
+            state.nodeName = pickNodeName(list) ?: state.overview?.optString("active", "未选择")
+                ?: "未选择"
+        }
+        suspend fun prewarmFilters() {
+            val res = Api.request("GET", "/api/resources")
+            NativePageState.proxyFiltersCache = withContext(Dispatchers.Default) {
+                parseProxyFilters(res)
+            }
+        }
         while (true) {
-            try {
-                // 裁剪接口（后端 2 秒缓存/单飞），顺手把组列表填进
-                // 代理页缓存，用户点进代理页直接显示、不用等加载。
-                val data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
-                val (list, _) = parseProxyGroups(data, data.optString("mode", state.mode))
-                if (list.isNotEmpty()) NativePageState.proxyGroupsCache = list
-                state.nodeName = pickNodeName(list) ?: state.overview?.optString("active", "未选择")
-                    ?: "未选择"
-            } catch (e: Exception) {
-                // 内核未运行时接口不可用，保持上次显示
+            // 组与筛选并行预热，任一失败不拖累另一个
+            coroutineScope {
+                val groupsJob = async {
+                    try {
+                        prewarmGroups()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 内核未运行时接口不可用，保持上次显示
+                    }
+                }
+                val filtersJob = async {
+                    try {
+                        prewarmFilters()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 筛选预热失败保持旧 chips，进页 load 会再拉
+                    }
+                }
+                groupsJob.await()
+                filtersJob.await()
             }
             delay(15000)
         }

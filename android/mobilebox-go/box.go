@@ -71,22 +71,26 @@ type logEntry struct {
 }
 
 type appState struct {
-	mu          sync.Mutex
-	initMu      sync.Mutex // 串行化 Init，避免并发重复初始化/起第二个 server
-	profileMu   sync.Mutex // 串行化配置文件操作（activate/remove/rename/refresh/raw）
-	initialized bool
-	dataDir     string
-	configDir   string
-	profilesDir string
-	activePath  string
-	statePath   string
-	indexPath   string
-	coresDir    string
-	coreIndex   string
-	cores       []coreEntry
-	presetMu    sync.Mutex
-	unicomMu    sync.Mutex
-	overlayMu   sync.Mutex
+	mu        sync.Mutex
+	initMu    sync.Mutex // 串行化 Init，避免并发重复初始化/起第二个 server
+	profileMu sync.Mutex // 串行化配置文件操作（activate/remove/rename/refresh/raw）
+	// 订阅自动更新（maybeAutoRefreshProfiles，挂 2 分钟 janitor ticker）：
+	// busy 防重入，attempt 记录上次尝试时间做失败退避，仅调度 goroutine 访问。
+	autoRefreshBusy    atomic.Bool
+	autoRefreshAttempt map[string]time.Time
+	initialized        bool
+	dataDir            string
+	configDir          string
+	profilesDir        string
+	activePath         string
+	statePath          string
+	indexPath          string
+	coresDir           string
+	coreIndex          string
+	cores              []coreEntry
+	presetMu           sync.Mutex
+	unicomMu           sync.Mutex
+	overlayMu          sync.Mutex
 	// 流量通知原版更新状态（overlayMu 保护）：安卓每 15 秒刷新
 	// 通知文字，后端按 interval_min（默认 5 分钟）决定是否重查
 	// 运营商；失败后最快 60 秒重试，重启流量通知强制查一次。
@@ -118,18 +122,25 @@ type appState struct {
 
 	// overview 控制接口缓存：/configs、/version 30 秒，/connections 汇总 10 秒，
 	// 避免 UI 轮询每轮都打内核控制接口。PATCH configs 与内核启停时失效。
-	ovMu        sync.Mutex
-	ovConfigs   map[string]any
-	ovConfigsAt time.Time
-	ovVersion   map[string]any
-	ovVersionAt time.Time
-	ovConns     connSummary
-	ovConnsAt   time.Time
-	pgMu        sync.Mutex // 代理组裁剪接口缓存+单飞
-	pgCache     []byte
-	pgCacheAt   time.Time
-	tsMu        sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
-	ext         extCoreState
+	ovMu         sync.Mutex
+	ovConfigs    map[string]any
+	ovConfigsAt  time.Time
+	ovVersion    map[string]any
+	ovVersionAt  time.Time
+	ovConns      connSummary
+	ovConnsAt    time.Time
+	pgMu         sync.Mutex // 代理组缓存字段短锁（不持有抓取，见 proxy_groups.go SWR）
+	pgFetchMu    sync.Mutex // 代理组抓取单飞：同步/后台刷新共用，一次只打一趟内核
+	pgCache      []byte
+	pgCacheAt    time.Time
+	pgCacheGrps  int        // pgCache 里的组数（空结果不覆盖非空缓存的判据）
+	pgDirty      bool       // 已失效（选节点/切模式/启停）：下次请求同步刷新，不回旧值
+	pgGen        uint64     // 失效代次：抓取途中被失效的结果不落缓存
+	pgRefreshing bool       // 后台 SWR 刷新进行中（防重复触发）
+	pgEmptyN     int        // 连续抓到空组次数（真空配置的接受判据，见 proxy_groups.go）
+	pgEmptySince time.Time  // 本轮连续空组的首次时间
+	tsMu         sync.Mutex // 首页实时流量单飞（缓存复用 ovConns，见 trafficSummary）
+	ext          extCoreState
 
 	logMu  sync.Mutex
 	logs   []logEntry
@@ -1408,11 +1419,17 @@ func (s *appState) listProfiles() map[string]any {
 	for _, name := range names {
 		info := s.meta[name]
 		item := map[string]any{
-			"name":       name,
-			"active":     s.activeNameLocked() == name,
-			"source_url": "",
-			"updated_at": "",
-			"size":       int64(0),
+			"name":                name,
+			"active":              s.activeNameLocked() == name,
+			"source_url":          "",
+			"updated_at":          "",
+			"size":                int64(0),
+			"user_agent":          "",
+			"update_interval_min": 0,
+			"has_local_edits":     false,
+		}
+		if len(s.loadStructureLayer(name).Sections) > 0 {
+			item["has_local_edits"] = true
 		}
 		if st, err := os.Stat(filepath.Join(s.profilesDir, name+".yaml")); err == nil {
 			item["size"] = st.Size()
@@ -1423,6 +1440,13 @@ func (s *appState) listProfiles() map[string]any {
 			}
 			if v, ok := info["updated_at"].(string); ok {
 				item["updated_at"] = v
+			}
+			if v, ok := info["user_agent"].(string); ok {
+				item["user_agent"] = v
+			}
+			item["update_interval_min"] = int(int64Or(info["update_interval_min"], 0))
+			if v, ok := info["structure_warning"].(string); ok && v != "" {
+				item["structure_warning"] = v
 			}
 			// 配额随订阅条目一起下发（导入时已存 subscription-userinfo），
 			// 前端直接显示在该条订阅里，不再单独成卡。手动配额优先。

@@ -109,6 +109,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.listProfiles())
 	case path == "/api/profiles/import" && method == http.MethodPost:
 		s.handleImport(w, r)
+	case path == "/api/profiles/refresh-all" && method == http.MethodPost:
+		s.handleRefreshAll(w, r)
 	case path == "/api/override" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleOverride(w, r)
 	case path == "/api/global-rules" && (method == http.MethodGet || method == http.MethodPut):

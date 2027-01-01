@@ -136,7 +136,7 @@ func (s *appState) refreshQuota(rawName string) (*userInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
 	}
-	req.Header.Set("User-Agent", "mihomo/1.19")
+	req.Header.Set("User-Agent", s.profileUA(name))
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
