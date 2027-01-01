@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +65,9 @@ import kotlinx.coroutines.launch
 // 本地草稿，顶栏「保存」才 PUT 整区提交；校验失败后端 400 带
 // errors[] 逐条展示、草稿不丢；成功 warnings 展示；undo 一步撤销
 // 上一次 structure 保存。所有控件都真改草稿真保存，没有假开关。
+// 字段渲染优先按后端 /api/field-catalog 目录逐字段卡片（中文名+
+// 说明+右侧控件，未设置不写键）；目录拉取失败/缺区回退通用表单
+// 并明示。
 
 private enum class SectionKind { OBJ, LIST_OBJ, MAP_OBJ, MAP_RULES, RULES }
 
@@ -74,25 +78,57 @@ private data class SectionMeta(
     val commonKeys: List<String> = emptyList(),
 )
 
+/**
+ * 出站代理常用字段（跨协议合集）：proxies 区与 proxy-providers 的
+ * inline payload 条目共用同一份清单。只是快捷添加候选，已有字段
+ * 不在此列也照常可改可删，任意键仍可手动新增。
+ */
+private val PROXY_COMMON_KEYS = listOf(
+    "name", "type", "server", "port", "uuid", "password", "cipher",
+    "username", "alterId", "network", "tls", "sni", "servername",
+    "flow", "encryption", "packet-encoding", "client-fingerprint",
+    "public-key", "short-id", "reality-opts", "ws-opts", "grpc-opts",
+    "h2-opts", "http-opts", "xhttp-opts", "plugin", "plugin-opts",
+    "udp", "udp-over-tcp", "skip-cert-verify", "name-cert-verify",
+    "disable-sni", "alpn", "fingerprint", "congestion-controller",
+    "up", "down", "ports", "hop-interval", "auth-str", "obfs",
+    "obfs-password", "reduce-rtt", "dialer-proxy", "interface-name",
+    "routing-mark", "ip-version", "tfo", "mptcp",
+)
+
 private val SECTION_METAS = listOf(
     SectionMeta(
         "global", "全局", SectionKind.OBJ,
+        // global 区是全部非分区顶层键，含 tun/profile/hosts 等
+        // 非标量键（后端读/写/删都按整区草稿走）。
         listOf(
             "mixed-port", "port", "socks-port", "redir-port", "tproxy-port",
-            "allow-lan", "bind-address", "mode", "log-level", "ipv6",
-            "external-controller", "secret", "unified-delay", "tcp-concurrent",
-            "find-process-mode", "global-client-fingerprint",
+            "allow-lan", "bind-address", "lan-allowed-ips",
+            "lan-disallowed-ips", "authentication", "skip-auth-prefixes",
+            "mode", "log-level", "ipv6",
+            "external-controller", "external-controller-tls",
+            "external-controller-cors", "secret",
+            "external-ui", "external-ui-url", "external-ui-name",
+            "interface-name", "routing-mark", "global-ua",
+            "unified-delay", "tcp-concurrent", "find-process-mode",
+            "global-client-fingerprint", "inbound-tfo", "inbound-mptcp",
             "keep-alive-interval", "keep-alive-idle", "disable-keep-alive",
+            "geodata-mode", "geodata-loader", "geo-auto-update",
+            "geo-update-interval", "geox-url",
+            "tun", "profile", "ntp", "tls", "hosts",
         ),
     ),
     SectionMeta(
         "dns", "DNS", SectionKind.OBJ,
         listOf(
             "enable", "listen", "ipv6", "enhanced-mode", "fake-ip-range",
-            "use-hosts", "use-system-hosts", "respect-rules",
-            "default-nameserver", "nameserver", "fallback",
-            "proxy-server-nameserver", "direct-nameserver",
-            "fake-ip-filter", "nameserver-policy",
+            "fake-ip-filter", "fake-ip-filter-mode", "use-hosts",
+            "use-system-hosts", "respect-rules", "prefer-h3", "h3",
+            "cache-algorithm", "cache-max-size", "default-nameserver",
+            "nameserver", "fallback", "fallback-filter",
+            "proxy-server-nameserver", "proxy-server-nameserver-policy",
+            "direct-nameserver", "direct-nameserver-follow-policy",
+            "nameserver-policy",
         ),
     ),
     SectionMeta(
@@ -100,38 +136,354 @@ private val SECTION_METAS = listOf(
         listOf(
             "enable", "force-dns-mapping", "parse-pure-ip",
             "override-destination", "sniff", "force-domain", "skip-domain",
+            "skip-src-address", "skip-dst-address",
         ),
     ),
     SectionMeta(
         "listeners", "入站", SectionKind.LIST_OBJ,
-        listOf("name", "type", "listen", "port", "proxy", "udp"),
-    ),
-    SectionMeta(
-        "proxies", "出站代理", SectionKind.LIST_OBJ,
         listOf(
-            "name", "type", "server", "port", "uuid", "password", "cipher",
-            "username", "network", "tls", "sni", "servername", "udp",
-            "skip-cert-verify", "dialer-proxy",
+            "name", "type", "listen", "port", "proxy", "rule", "udp",
+            "users", "allow-lan", "routing-mark", "cipher", "password",
+            "certificate", "private-key", "ws-path", "grpc-service-name",
+            "alpn", "reality-config",
         ),
     ),
     SectionMeta(
+        "proxies", "出站代理", SectionKind.LIST_OBJ,
+        PROXY_COMMON_KEYS,
+    ),
+    SectionMeta(
         "proxy-providers", "代理集合", SectionKind.MAP_OBJ,
-        listOf("type", "url", "path", "interval", "proxy", "health-check", "filter"),
+        listOf(
+            "type", "url", "path", "interval", "proxy", "health-check",
+            "override", "filter", "exclude-filter", "exclude-type",
+            "header", "size-limit", "age-secret-key", "payload",
+        ),
     ),
     SectionMeta(
         "proxy-groups", "代理组", SectionKind.LIST_OBJ,
         listOf(
-            "name", "type", "proxies", "use", "url", "interval", "tolerance",
-            "lazy", "filter", "exclude-filter", "exclude-type", "icon",
+            "name", "type", "proxies", "use", "url", "interval",
+            "tolerance", "lazy", "filter", "exclude-filter", "exclude-type",
+            "icon", "include-all", "include-all-proxies",
+            "include-all-providers", "empty-fallback", "disable-udp",
+            "hidden", "expected-status", "max-failed-times", "timeout",
         ),
     ),
     SectionMeta("rules", "路由规则", SectionKind.RULES),
     SectionMeta(
         "rule-providers", "规则集合", SectionKind.MAP_OBJ,
-        listOf("type", "behavior", "format", "url", "path", "interval", "proxy"),
+        listOf(
+            "type", "behavior", "format", "url", "path", "interval",
+            "proxy", "header", "size-limit", "payload",
+        ),
     ),
     SectionMeta("sub-rules", "子规则", SectionKind.MAP_RULES),
 )
+
+// ---------------------------------------------------------------- 字段目录
+//
+// 后端 GET /api/field-catalog 下发字段目录（中文名/说明/类型/选项），
+// 表单按目录逐字段渲染：未设置不写键，点选才写入草稿，清除删键回
+// 默认。目录拉取失败或某区缺失时回退通用表单（ObjFields）并明示，
+// 不假装有目录。目录外未知键进「其他字段」保留可编辑可删，不丢。
+// Schema：{version, sections:{global:{groups:[{title,fields:[{key,
+// label,desc,type,options:[{value,label}]}]}]}, dns/sniffer/listeners/
+// proxy-providers/proxy-groups/rule-providers 同 global,
+// proxies:{common:{groups},protocols:{ss:{label,groups},..}},
+// rules:{types:[{value,label,desc,needsValue}],options:[..]},
+// sub-rules:{ref:"rules"}}}
+// 字段 type：bool3/bool/text/number/select/list/object(带 groups
+// 嵌套)/map/payload。解析容错：多余字段忽略，缺字段给默认值，
+// list/map 若带 groups 则条目/值按嵌套对象编辑，list 若带
+// itemType=number 则条目按数字写，带 options 则多选勾选。
+
+private class CatOption(val value: String, val label: String, val desc: String = "")
+
+private class CatField(
+    val key: String,
+    val label: String,
+    val desc: String,
+    val type: String,
+    val options: List<CatOption> = emptyList(),
+    val groups: List<CatGroup> = emptyList(),
+    val itemType: String = "",
+    val placeholder: String = "",
+)
+
+private class CatGroup(val title: String, val fields: List<CatField>)
+
+private class CatProtocol(val label: String, val groups: List<CatGroup>)
+
+private class CatRuleType(
+    val value: String,
+    val label: String,
+    val desc: String = "",
+    val needsValue: Boolean = true,
+    val needsTarget: Boolean = true,
+)
+
+private class CatSection(
+    val groups: List<CatGroup> = emptyList(),
+    val commonGroups: List<CatGroup> = emptyList(),
+    val protocols: Map<String, CatProtocol> = emptyMap(),
+    val ruleTypes: List<CatRuleType> = emptyList(),
+    val ruleOptions: List<CatOption> = emptyList(),
+    val ref: String = "",
+)
+
+private class FieldCatalog(val sections: Map<String, CatSection>) {
+    /** 取区目录，sub-rules 这类 ref 区跟随指向的区。 */
+    fun section(key: String): CatSection? {
+        val sec = sections[key] ?: return null
+        if (sec.ref.isNotBlank()) return sections[sec.ref] ?: sec
+        return sec
+    }
+
+    fun protocolLabel(type: String): String =
+        sections["proxies"]?.protocols?.get(type)?.label?.ifBlank { type } ?: type
+
+    fun protocolOptions(): List<CatOption> =
+        sections["proxies"]?.protocols?.map { (k, v) ->
+            CatOption(k, v.label.ifBlank { k })
+        } ?: emptyList()
+
+    /**
+     * proxies 条目字段组：common 通用组在前（name/server/port 等
+     * 要紧字段先看到），协议组在后，同键只留先出现的一份；
+     * 未知协议只有 common，其余键进「其他字段」。
+     */
+    fun proxyGroups(type: String): List<CatGroup> {
+        val sec = sections["proxies"] ?: return emptyList()
+        val proto = sec.protocols[type]?.groups ?: emptyList()
+        val seen = mutableSetOf<String>()
+        return (sec.commonGroups + proto).mapNotNull { group ->
+            val fields = group.fields.filter { seen.add(it.key) }
+            if (fields.isEmpty()) null else CatGroup(group.title, fields)
+        }
+    }
+
+    /** rules/sub-rules 的类型与选项目录；缺失返回 null 走原文编辑。 */
+    fun ruleSection(): CatSection? {
+        val sec = section("rules") ?: return null
+        return if (sec.ruleTypes.isEmpty()) null else sec
+    }
+}
+
+/** 字段目录内存缓存一份：进编辑页拉一次，后续分区共用。 */
+private object FieldCatalogCache {
+    var catalog: FieldCatalog? = null
+    var error: String? = null
+    var loaded: Boolean = false
+}
+
+private fun catBool(v: JVal?, default: Boolean): Boolean = when (v) {
+    is JBool -> v.value
+    is JStr -> v.value.equals("true", ignoreCase = true)
+    else -> default
+}
+
+private fun parseCatOptions(v: JVal?): List<CatOption> =
+    ((v as? JArr)?.items ?: emptyList()).mapNotNull { item ->
+        when (item) {
+            is JStr -> CatOption(item.value, item.value)
+            is JObj -> {
+                val value = when (val raw = item.get("value")) {
+                    is JStr -> raw.value
+                    is JNum -> raw.raw
+                    is JBool -> raw.value.toString()
+                    else -> item.str("key")
+                }
+                if (value.isBlank()) null
+                else CatOption(
+                    value,
+                    item.str("label").ifBlank { value },
+                    item.str("desc"),
+                )
+            }
+            else -> null
+        }
+    }
+
+private fun parseCatField(o: JObj): CatField? {
+    val key = o.str("key").ifBlank { o.str("name") }
+    if (key.isBlank()) return null
+    return CatField(
+        key = key,
+        label = o.str("label").ifBlank { key },
+        desc = o.str("desc").ifBlank { o.str("description") },
+        type = o.str("type").ifBlank { "text" }.lowercase(),
+        options = parseCatOptions(o.get("options")),
+        groups = parseCatGroups(o.get("groups")),
+        itemType = o.str("itemType").ifBlank { o.str("item_type") }.lowercase(),
+        placeholder = o.str("placeholder"),
+    )
+}
+
+private fun parseCatGroups(v: JVal?): List<CatGroup> =
+    ((v as? JArr)?.items ?: emptyList()).mapNotNull { item ->
+        val o = item as? JObj ?: return@mapNotNull null
+        val fields = ((o.get("fields") as? JArr)?.items ?: emptyList())
+            .mapNotNull { (it as? JObj)?.let(::parseCatField) }
+        if (fields.isEmpty()) null
+        else CatGroup(o.str("title").ifBlank { o.str("label") }, fields)
+    }
+
+/** 区对象取 groups：{groups:[..]} 或直接 {fields:[..]}（无分组）。 */
+private fun catGroupsOf(o: JObj?): List<CatGroup> {
+    if (o == null) return emptyList()
+    val groups = parseCatGroups(o.get("groups"))
+    if (groups.isNotEmpty()) return groups
+    val fields = ((o.get("fields") as? JArr)?.items ?: emptyList())
+        .mapNotNull { (it as? JObj)?.let(::parseCatField) }
+    return if (fields.isEmpty()) emptyList() else listOf(CatGroup("", fields))
+}
+
+private fun parseCatSection(o: JObj): CatSection {
+    val protocolsObj = o.get("protocols") as? JObj
+    val protocols = protocolsObj?.entries?.mapNotNull { (k, v) ->
+        val po = v as? JObj ?: return@mapNotNull null
+        k to CatProtocol(po.str("label").ifBlank { k }, catGroupsOf(po))
+    }?.toMap() ?: emptyMap()
+    val ruleTypes = ((o.get("types") as? JArr)?.items ?: emptyList())
+        .mapNotNull { item ->
+            val to = item as? JObj ?: return@mapNotNull null
+            val value = to.str("value").ifBlank { to.str("key") }
+            if (value.isBlank()) null
+            else CatRuleType(
+                value = value,
+                label = to.str("label").ifBlank { value },
+                desc = to.str("desc"),
+                needsValue = catBool(
+                    to.get("needsValue") ?: to.get("needs_value"), true,
+                ),
+                needsTarget = catBool(
+                    to.get("needsTarget") ?: to.get("needs_target"), true,
+                ),
+            )
+        }
+    return CatSection(
+        groups = catGroupsOf(o),
+        commonGroups = catGroupsOf(o.get("common") as? JObj),
+        protocols = protocols,
+        ruleTypes = ruleTypes,
+        ruleOptions = parseCatOptions(o.get("options")),
+        ref = o.str("ref"),
+    )
+}
+
+/** 解析字段目录；形态不对/无区返回 null，调用方回退通用表单并明示。 */
+private fun parseFieldCatalog(root: JObj): FieldCatalog? {
+    // 容忍后端多包一层 {catalog:{...}} / {data:{...}}
+    val holder = if (root.get("sections") is JObj) root
+    else listOf("catalog", "data").firstNotNullOfOrNull { k ->
+        (root.get(k) as? JObj)?.takeIf { it.get("sections") is JObj }
+    } ?: root
+    val sectionsObj = holder.get("sections") as? JObj ?: return null
+    val sections = sectionsObj.entries.mapNotNull { (k, v) ->
+        (v as? JObj)?.let { k to parseCatSection(it) }
+    }.toMap()
+    return if (sections.isEmpty()) null else FieldCatalog(sections)
+}
+
+/** 标量值转展示/比对文本（select 选项 value 都是字符串）。 */
+private fun scalarText(v: JVal?): String = when (v) {
+    is JStr -> v.value
+    is JNum -> v.raw
+    is JBool -> v.value.toString()
+    else -> ""
+}
+
+/** 目录字段当前值的一行摘要（未设置由调用方单独显示）。 */
+private fun catValueSummary(field: CatField, value: JVal): String = when (value) {
+    is JBool -> if (value.value) "开启" else "关闭"
+    is JStr -> field.options.firstOrNull { it.value == value.value }?.label
+        ?: value.value.ifBlank { "（空）" }
+    is JNum -> field.options.firstOrNull { it.value == value.raw }?.label ?: value.raw
+    is JArr -> when {
+        value.items.isEmpty() -> "空列表"
+        field.type == "payload" -> "${value.items.size} 个条目"
+        else -> "${value.items.size} 项"
+    }
+    is JObj -> if (value.entries.isEmpty()) "未设置任何字段"
+    else "已设置 ${value.entries.size} 个字段"
+    JNull -> "null"
+}
+
+/** 未知键值的一行摘要。 */
+private fun genericValueSummary(value: JVal): String = when (value) {
+    is JStr -> value.value.ifBlank { "（空）" }
+    is JNum -> value.raw
+    is JBool -> if (value.value) "开启" else "关闭"
+    is JArr -> "${value.items.size} 项列表"
+    is JObj -> "${value.entries.size} 个字段的对象"
+    JNull -> "null"
+}
+
+/**
+ * 目录表单子页栈帧：object 嵌套/list/map/payload 都进子页，
+ * 顶栏保存按钮全程保留。cleanupIfEmpty 在返回时调用——字段原本
+ * 未设置、点进来才建的空容器，什么都没填就返回则删键回未设置，
+ * 不把空对象/空列表写进草稿。
+ */
+private sealed class CatFrame {
+    abstract val title: String
+    abstract val cleanupIfEmpty: (() -> Unit)?
+}
+
+private class CatObjFrame(
+    override val title: String,
+    val obj: JObj,
+    val groups: List<CatGroup>,
+    val sectionKey: String?,
+    val lockedType: Boolean = false,
+    val protectName: Boolean = false,
+    val onNameRenamed: ((String, String) -> Unit)? = null,
+    override val cleanupIfEmpty: (() -> Unit)? = null,
+) : CatFrame()
+
+private class CatListFrame(
+    override val title: String,
+    val arr: JArr,
+    val field: CatField?,
+    val sectionKey: String? = null,
+    override val cleanupIfEmpty: (() -> Unit)? = null,
+) : CatFrame()
+
+private class CatMapFrame(
+    override val title: String,
+    val obj: JObj,
+    val field: CatField?,
+    val sectionKey: String?,
+    override val cleanupIfEmpty: (() -> Unit)? = null,
+) : CatFrame()
+
+private class CatPayloadFrame(
+    override val title: String,
+    val arr: JArr,
+    val sectionKey: String?,
+    val fieldKey: String = "payload",
+    override val cleanupIfEmpty: (() -> Unit)? = null,
+) : CatFrame()
+
+/** 未知键的容器值子页：走通用 ValueEditor，不丢数据。 */
+private class CatGenericFrame(
+    override val title: String,
+    val value: JVal,
+    val keyName: String?,
+    override val cleanupIfEmpty: (() -> Unit)? = null,
+) : CatFrame()
+
+/** 条目新增时 type 的目录选项：proxies 用协议清单，其余区用 type 字段选项。 */
+private fun catalogTypeOptions(catalog: FieldCatalog?, meta: SectionMeta): List<CatOption>? {
+    if (catalog == null) return null
+    if (meta.key == "proxies") {
+        return catalog.protocolOptions().takeIf { it.isNotEmpty() }
+    }
+    val groups = catalog.section(meta.key)?.groups ?: return null
+    val typeField = groups.flatMap { it.fields }.firstOrNull { it.key == "type" }
+    return typeField?.options?.takeIf { it.isNotEmpty() }
+}
 
 /** 表单专用小图标（Pages 的 LineIcon 没有上/下/加/搜索）。 */
 @Composable
@@ -233,12 +585,24 @@ private fun NoticeBox(lines: List<String>, danger: Boolean) {
     }
 }
 
+/**
+ * 基本信息订阅链接同步到代理集合的固定条目名（后端写进原文
+ * proxy-providers）。判定同步条目时后端标记优先（见
+ * [EffectiveData.syncedProviderNames]），后端没给标记才按
+ * 「条目名 == 此名 且基本信息链接非空」兜底。
+ */
+private const val SYNCED_PROVIDER_NAME = "订阅链接"
+
 /** 覆写注入条目（只读展示，不进草稿）。members 后端可能给计数或名字列表，两种都收。 */
 private class InjectedItem(
     val name: String,
     val type: String,
     val memberCount: Int = -1,
     val includeAll: Boolean = false,
+    /** 后端来源标注：该条目是否同步自订阅链接（字段名未定，多种都认）。 */
+    val synced: Boolean = false,
+    /** 后端是否给了来源标注字段（给了就以标注为准，不走名字兜底）。 */
+    val syncedMarkerPresent: Boolean = false,
 )
 
 private class RuntimeGroup(val name: String, val type: String, val memberCount: Int = -1)
@@ -263,6 +627,13 @@ private class EffectiveData(
     val runtimeNodeCount: Int = 0,
     val runtimeNodes: List<String> = emptyList(),
     val runtimeGroups: List<RuntimeGroup> = emptyList(),
+    val dnsSource: String = "config",
+    val dnsEnableForced: Boolean = false,
+    val snifferSource: String = "config",
+    /** 后端标注的同步自订阅链接的代理集合条目名（字段名未定，多种都认）。 */
+    val syncedProviderNames: Set<String> = emptySet(),
+    /** 后端是否给了同步标注（给了就以标注为准，哪怕集合为空）。 */
+    val syncedInfoPresent: Boolean = false,
 ) {
     /** 某区覆写注入数；rules 没有条目清单，用生效-原文差。 */
     fun injectedCount(key: String): Int =
@@ -290,6 +661,8 @@ private class StructureData(
     val localEditsWarning: String,
     val undoAvailable: Boolean,
     val effective: EffectiveData,
+    /** 后端若在 structure 里回了当前订阅链接则在此（null = 没给，不猜）。 */
+    val sourceUrl: String? = null,
 )
 
 private fun parseStructure(root: JObj): StructureData {
@@ -313,7 +686,163 @@ private fun parseStructure(root: JObj): StructureData {
         localEditsWarning = le?.str("warning") ?: "",
         undoAvailable = le?.bool("undo_available") ?: false,
         effective = parseEffective(root, counts),
+        sourceUrl = parseSourceUrl(root),
     )
+}
+
+/**
+ * 后端若在 structure 响应里回当前订阅链接（顶层 / effective /
+ * profile 对象里的 source_url 等），取出来供基本信息框跟随
+ * 反向同步；没给返回 null，前端不猜、更不把链接写进任何提示。
+ */
+private fun parseSourceUrl(root: JObj): String? {
+    val holders = listOfNotNull(
+        root,
+        root.get("effective") as? JObj,
+        root.get("profile") as? JObj,
+    )
+    for (holder in holders) {
+        for (key in listOf("source_url", "subscription_url", "profile_source_url")) {
+            (holder.get(key) as? JStr)?.let { return it.value }
+        }
+    }
+    return null
+}
+
+/** 同步标注里表示「来自订阅链接」的来源值。 */
+private val SYNCED_SOURCE_VALUES = setOf(
+    "subscription", "subscription-url", "subscription_url", "source-url",
+    "source_url", "profile", "synced", "sync",
+)
+
+/** 单个条目对象上的同步标注：(是否同步, 是否给了标注字段)。 */
+private fun syncedMarkerOf(o: JObj): Pair<Boolean, Boolean> {
+    var present = false
+    var synced = false
+    for (key in listOf("synced", "is_synced", "is-synced", "sync")) {
+        (o.get(key) as? JBool)?.let {
+            present = true
+            if (it.value) synced = true
+        }
+    }
+    for (key in listOf("source", "origin", "from")) {
+        (o.get(key) as? JStr)?.let {
+            present = true
+            if (it.value.lowercase() in SYNCED_SOURCE_VALUES) synced = true
+        }
+    }
+    return synced to present
+}
+
+/**
+ * 从 structure 响应收集后端标注的同步条目名。后端字段名未定，
+ * 顶层与 effective 里的 synced / synced_providers /
+ * subscription_provider 等多种形态都认（布尔、名字、名字列表、
+ * 条目对象列表、名字到布尔的映射）；注入清单里带标注的
+ * proxy-providers 条目也算。返回 (条目名集合, 是否给了标注)。
+ */
+private fun parseSyncedProviders(root: JObj, eff: JObj?): Pair<Set<String>, Boolean> {
+    val names = mutableSetOf<String>()
+    var present = false
+    fun collect(v: JVal?) {
+        when (v) {
+            is JBool -> if (v.value) names.add(SYNCED_PROVIDER_NAME)
+            is JStr -> if (v.value.isNotBlank()) names.add(v.value)
+            is JArr -> v.items.forEach { item ->
+                when (item) {
+                    is JStr -> if (item.value.isNotBlank()) names.add(item.value)
+                    is JObj -> {
+                        val (synced, marker) = syncedMarkerOf(item)
+                        val name = item.str("name")
+                        if (name.isNotBlank() && (!marker || synced)) names.add(name)
+                    }
+                    else -> Unit
+                }
+            }
+            is JObj -> {
+                // {name/provider: 条目名, synced: ...} 形态
+                val name = listOf("name", "provider", "provider_name", "provider-name")
+                    .firstNotNullOfOrNull { v.str(it).takeIf { s -> s.isNotBlank() } }
+                if (name != null) {
+                    val (synced, marker) = syncedMarkerOf(v)
+                    if (!marker || synced) names.add(name)
+                } else {
+                    // {条目名: true / {synced:..} / "subscription"} 映射形态
+                    v.entries.forEach { (k, value) ->
+                        val on = when (value) {
+                            is JBool -> value.value
+                            is JObj -> syncedMarkerOf(value).let { !it.second || it.first }
+                            is JStr -> value.value.lowercase() in SYNCED_SOURCE_VALUES
+                            else -> false
+                        }
+                        if (on) names.add(k)
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+    val keys = listOf(
+        "synced_providers", "synced-providers", "synced_provider",
+        "synced-provider", "subscription_provider", "subscription-provider",
+        "sync_provider", "provider_sync", "synced",
+    )
+    for (holder in listOfNotNull(root, eff)) {
+        for (key in keys) {
+            if (holder.has(key)) {
+                present = true
+                collect(holder.get(key))
+            }
+        }
+    }
+    return names to present
+}
+
+/**
+ * 判定代理集合条目是否同步自订阅链接：后端给了标注就以标注为准
+ * （集合为空也算数，不走兜底）；没给标注才按固定名 + 基本信息
+ * 链接非空兜底。
+ */
+private fun isSyncedProviderEntry(
+    name: String,
+    effective: EffectiveData,
+    savedSourceUrl: String,
+    entry: JObj? = null,
+): Boolean {
+    // 条目对象自身带标注时以它为准
+    if (entry != null) {
+        val (synced, markerPresent) = syncedMarkerOf(entry)
+        if (markerPresent) return synced
+    }
+    return if (effective.syncedInfoPresent) {
+        name in effective.syncedProviderNames
+    } else {
+        name == SYNCED_PROVIDER_NAME && savedSourceUrl.isNotBlank()
+    }
+}
+
+/**
+ * 保存响应里的同步说明 notes：字符串 / 字符串列表 / 映射值都收。
+ * 展示前把疑似链接替换掉——同步说明只说已建/已更新/已移除，
+ * 真实链接不进提示、不进日志。
+ */
+private fun parseSyncNotes(out: JObj): List<String> {
+    val lines = mutableListOf<String>()
+    fun collect(v: JVal?) {
+        when (v) {
+            is JStr -> if (v.value.isNotBlank()) lines.add(v.value.trim())
+            is JArr -> v.items.forEach { collect(it) }
+            is JObj -> v.entries.forEach { (_, value) -> collect(value) }
+            else -> Unit
+        }
+    }
+    for (key in listOf("notes", "note", "sync_notes", "sync_note", "sync")) {
+        if (out.has(key)) collect(out.get(key))
+    }
+    val urlLike = Regex("""https?://\S+""")
+    return lines.map { it.replace(urlLike, "「订阅链接」") }
+        .filter { it.isNotBlank() }
+        .distinct()
 }
 
 private fun jInt(v: JVal?): Int? = (v as? JNum)?.toLongOrNull()?.toInt()
@@ -331,21 +860,31 @@ private fun memberCountOf(v: JVal?): Int = when (v) {
 private fun parseInjectedItems(v: JVal?): List<InjectedItem> =
     ((v as? JArr)?.items ?: emptyList()).mapNotNull { item ->
         val o = item as? JObj ?: return@mapNotNull null
+        val (synced, markerPresent) = syncedMarkerOf(o)
         InjectedItem(
             name = o.str("name"),
             type = o.str("type"),
             memberCount = memberCountOf(o.get("members")),
             includeAll = o.bool("include_all") || o.bool("include-all"),
+            synced = synced,
+            syncedMarkerPresent = markerPresent,
         )
     }
 
 /** 解析 effective；字段缺失（旧后端）全部默认空，不影响原文表单。 */
 private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveData {
     val rawRules = rawCounts["rules"] ?: 0
-    val eff = root.get("effective") as? JObj ?: return EffectiveData(
-        injectedRulesRaw = rawRules,
-        injectedRulesEffective = rawRules,
-    )
+    val eff = root.get("effective") as? JObj
+    // 同步标注可能只在顶层（无 effective 时也要认）
+    val (syncedNames, syncedPresent) = parseSyncedProviders(root, eff)
+    if (eff == null) {
+        return EffectiveData(
+            injectedRulesRaw = rawRules,
+            injectedRulesEffective = rawRules,
+            syncedProviderNames = syncedNames,
+            syncedInfoPresent = syncedPresent,
+        )
+    }
     val countsObj = eff.get("counts") as? JObj
     val counts = SECTION_METAS.mapNotNull { meta ->
         jInt(countsObj?.get(meta.key))?.let { meta.key to it }
@@ -354,7 +893,18 @@ private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveDa
     val inj = eff.get("injected") as? JObj
     val injRules = inj?.get("rules") as? JObj
     val runtime = eff.get("runtime") as? JObj
+    val dnsInfo = eff.get("dns") as? JObj
+    val snInfo = eff.get("sniffer") as? JObj
     val nodes = jStrList(runtime?.get("nodes"))
+    val injectedMap = listOf(
+        "proxies", "proxy-providers", "proxy-groups", "rule-providers", "listeners",
+    ).associateWith { parseInjectedItems(inj?.get(it)) }
+    // 注入清单里带来源标注的代理集合条目并入同步标注
+    val injectedProviders = injectedMap["proxy-providers"] ?: emptyList()
+    val allSyncedNames = syncedNames +
+        injectedProviders.filter { it.synced }.map { it.name }
+    val allSyncedPresent = syncedPresent ||
+        injectedProviders.any { it.syncedMarkerPresent }
     return EffectiveData(
         counts = counts,
         overridePresent = ov?.bool("present") ?: false,
@@ -363,9 +913,7 @@ private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveDa
         overrideName = ov?.str("name") ?: "",
         resourcesPresent = eff.bool("resources_present"),
         warnings = jStrList(eff.get("warnings")),
-        injected = listOf(
-            "proxies", "proxy-providers", "proxy-groups", "rule-providers", "listeners",
-        ).associateWith { parseInjectedItems(inj?.get(it)) },
+        injected = injectedMap,
         injectedRulesRaw = jInt(injRules?.get("raw")) ?: rawRules,
         injectedRulesEffective = jInt(injRules?.get("effective"))
             ?: (counts["rules"] ?: rawRules),
@@ -377,6 +925,11 @@ private fun parseEffective(root: JObj, rawCounts: Map<String, Int>): EffectiveDa
                 val o = item as? JObj ?: return@mapNotNull null
                 RuntimeGroup(o.str("name"), o.str("type"), memberCountOf(o.get("members")))
             },
+        dnsSource = dnsInfo?.str("source")?.ifBlank { "config" } ?: "config",
+        dnsEnableForced = dnsInfo?.bool("enable_forced") ?: false,
+        snifferSource = snInfo?.str("source")?.ifBlank { "config" } ?: "config",
+        syncedProviderNames = allSyncedNames,
+        syncedInfoPresent = allSyncedPresent,
     )
 }
 
@@ -468,6 +1021,10 @@ internal fun ProfileEditPage(
     var undoBusy by remember { mutableStateOf(false) }
     var resultWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var resultTitle by remember { mutableStateOf("") }
+    // 字段目录：进编辑页拉一次，内存缓存一份（FieldCatalogCache）
+    var catalog by remember { mutableStateOf(FieldCatalogCache.catalog) }
+    var catalogError by remember { mutableStateOf(FieldCatalogCache.error) }
+    var catalogEpoch by remember { mutableIntStateOf(0) }
 
     suspend fun loadStructure() {
         structureBusy = true
@@ -486,7 +1043,73 @@ internal fun ProfileEditPage(
         }
     }
 
+    /**
+     * 代理集合里改同步条目 url / 删条目保存后，基本信息链接已被
+     * 后端反向同步；拉一次 profiles 列表把链接框刷成实际值，
+     * 避免旧值留在框里、下次保存基本信息又覆盖回去。拉不到就
+     * 保持原样（notes 已提示同步结果），不弹错。
+     */
+    suspend fun refreshBasicSourceUrl() {
+        try {
+            val text = Api.requestText("GET", "/api/profiles", timeoutMs = 15_000)
+            val root = parseJVal(text) as? JObj ?: return
+            val items = (root.get("profiles") as? JArr)?.items ?: return
+            val mine = items.mapNotNull { it as? JObj }
+                .firstOrNull { it.str("name") == currentName } ?: return
+            val src = (mine.get("source_url") as? JStr)?.value ?: return
+            if (urlText.trim() == savedUrl) urlText = src
+            savedUrl = src
+        } catch (e: Exception) {
+            // 静默：结构已刷新，链接框下次进页面也会是实际值
+        }
+    }
+
     LaunchedEffect(Unit) { loadStructure() }
+
+    LaunchedEffect(catalogEpoch) {
+        if (FieldCatalogCache.loaded) {
+            catalog = FieldCatalogCache.catalog
+            catalogError = FieldCatalogCache.error
+            return@LaunchedEffect
+        }
+        var cancelled = false
+        try {
+            val text = Api.requestText(
+                "GET", "/api/field-catalog", timeoutMs = 15_000,
+            )
+            val parsed = parseFieldCatalog(parseJVal(text) as? JObj ?: JObj())
+            if (parsed == null) {
+                FieldCatalogCache.error = "目录格式无法识别"
+                catalogError = FieldCatalogCache.error
+            } else {
+                FieldCatalogCache.catalog = parsed
+                FieldCatalogCache.error = null
+                catalog = parsed
+                catalogError = null
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) {
+                cancelled = true
+                throw e
+            }
+            FieldCatalogCache.error = friendlyError(e).ifBlank { "拉取失败" }
+            catalogError = FieldCatalogCache.error
+        } finally {
+            if (!cancelled) FieldCatalogCache.loaded = true
+        }
+    }
+
+    // 后端若在 structure 里回了当前订阅链接（代理集合里改 url
+    // 反向同步后），基本信息框跟随更新；用户正在编辑未保存的
+    // 链接时不覆盖。
+    val structureSourceUrl = structure?.sourceUrl
+    LaunchedEffect(structureSourceUrl) {
+        val src = structureSourceUrl ?: return@LaunchedEffect
+        if (src != savedUrl && urlText.trim() == savedUrl) {
+            savedUrl = src
+            urlText = src
+        }
+    }
 
     fun doUndo() {
         if (undoBusy) return
@@ -561,7 +1184,9 @@ internal fun ProfileEditPage(
                 currentName = finalName
                 savedName = finalName
                 nameText = finalName
-                savedUrl = url
+                // 后端回了 source_url 以它为准（同步后的实际值），没回用提交值
+                savedUrl = (out.get("source_url") as? JStr)?.value ?: url
+                urlText = savedUrl
                 savedUa = out.str("user_agent")
                 uaText = savedUa
                 savedInterval = (out.get("update_interval_min") as? JNum)
@@ -572,7 +1197,16 @@ internal fun ProfileEditPage(
                     if (out.bool("restarted")) "已保存并重启内核" else "基本信息已保存",
                     Toast.LENGTH_SHORT,
                 ).show()
-                if (finalName != profile.name) loadStructure()
+                // 同步结果 notes（已建/已更新/已移除）逐条展示，不含真实链接
+                val syncNotes = parseSyncNotes(out)
+                if (syncNotes.isNotEmpty()) {
+                    resultTitle = "订阅链接同步"
+                    resultWarnings = syncNotes
+                }
+                // 链接保存会同步代理集合「订阅链接」条目，刷新表单结构
+                // 让计数/条目立即出现，不用重进页面
+                reloadEpoch++
+                loadStructure()
             } catch (e: Exception) {
                 val errs = (e as? Api.ApiException)?.errors ?: emptyList()
                 if (errs.isNotEmpty()) {
@@ -624,20 +1258,37 @@ internal fun ProfileEditPage(
                     note = data.notes[section.key] ?: "",
                     undoAvailable = data.undoAvailable,
                     undoBusy = undoBusy,
+                    catalog = catalog,
+                    catalogError = catalogError,
+                    onRetryCatalog = {
+                        FieldCatalogCache.loaded = false
+                        FieldCatalogCache.error = null
+                        catalogError = null
+                        catalogEpoch++
+                    },
+                    profileSourceUrl = savedUrl,
                     onUndo = { doUndo() },
                     onBack = { openSection = null },
-                    onSaved = { warnings, restarted ->
+                    onSaved = { warnings, restarted, syncNotes ->
                         Toast.makeText(
                             context,
                             if (restarted) "已保存并重启内核" else "已保存",
                             Toast.LENGTH_SHORT,
                         ).show()
-                        if (warnings.isNotEmpty()) {
-                            resultTitle = "保存成功，有提示"
-                            resultWarnings = warnings
+                        val lines = syncNotes + warnings
+                        if (lines.isNotEmpty()) {
+                            resultTitle = if (warnings.isEmpty()) {
+                                "订阅链接同步"
+                            } else {
+                                "保存成功，有提示"
+                            }
+                            resultWarnings = lines
                         }
                         reloadEpoch++
-                        scope.launch { loadStructure() }
+                        scope.launch {
+                            loadStructure()
+                            if (syncNotes.isNotEmpty()) refreshBasicSourceUrl()
+                        }
                     },
                 )
             }
@@ -713,6 +1364,12 @@ internal fun ProfileEditPage(
                     value = urlText, onValueChange = { urlText = it },
                     label = { Text("订阅链接（URL，留空表示手动配置）") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "保存后自动同步到代理集合「$SYNCED_PROVIDER_NAME」，" +
+                        "代理组可直接选；清空链接保存后该条目会移除。",
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
@@ -956,9 +1613,15 @@ private fun SectionEditPage(
     note: String,
     undoAvailable: Boolean,
     undoBusy: Boolean,
+    // 基本信息已保存的订阅链接，仅用于同步条目判定兜底，不展示不记录
+    profileSourceUrl: String = "",
+    // 字段目录（null = 未拉到/拉取失败，回退通用表单并明示）
+    catalog: FieldCatalog? = null,
+    catalogError: String? = null,
+    onRetryCatalog: () -> Unit = {},
     onUndo: () -> Unit,
     onBack: () -> Unit,
-    onSaved: (warnings: List<String>, restarted: Boolean) -> Unit,
+    onSaved: (warnings: List<String>, restarted: Boolean, syncNotes: List<String>) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -979,6 +1642,87 @@ private fun SectionEditPage(
     // 条目子页：LIST_OBJ 用索引，MAP_* 用键名
     var openEntryIndex by remember { mutableStateOf<Int?>(null) }
     var openEntryKey by remember { mutableStateOf<String?>(null) }
+    // 目录表单子页栈（object/list/map/payload 嵌套页）
+    var catStack by remember { mutableStateOf<List<CatFrame>>(emptyList()) }
+
+    // 本区目录解析：缺区/缺字段组时回退通用表单，原因明示在页顶
+    val catSection = catalog?.section(meta.key)
+    val ruleSection = catalog?.ruleSection()
+    // 目录字段全显：global 的 tun/profile/hosts 等 object/map/list
+    // 字段和标量字段一样进草稿，后端整区读写（含删键）。
+    val objGroups = if (meta.kind == SectionKind.OBJ) {
+        catSection?.groups?.takeIf { it.isNotEmpty() }
+    } else null
+    fun entryGroupsFor(entry: JObj): List<CatGroup>? {
+        if (catalog == null) return null
+        return if (meta.key == "proxies") {
+            catalog.proxyGroups(entry.str("type")).takeIf { it.isNotEmpty() }
+        } else {
+            catSection?.groups?.takeIf { it.isNotEmpty() }
+        }
+    }
+    val catalogUsable = when (meta.kind) {
+        SectionKind.OBJ -> objGroups != null
+        SectionKind.RULES, SectionKind.MAP_RULES -> ruleSection != null
+        else -> catalog != null && catSection != null &&
+            if (meta.key == "proxies") {
+                catSection.commonGroups.isNotEmpty() ||
+                    catSection.protocols.isNotEmpty()
+            } else {
+                catSection.groups.isNotEmpty()
+            }
+    }
+    val catalogNotice: String? = when {
+        catalog == null && catalogError == null ->
+            "字段目录加载中，暂用通用表单…"
+        catalogError != null ->
+            "字段目录加载失败（$catalogError），已回退通用表单。"
+        !catalogUsable ->
+            "字段目录缺少「${meta.title}」区字段，已回退通用表单。"
+        else -> null
+    }
+
+    @Composable
+    fun CatalogNoticeBox() {
+        val notice = catalogNotice ?: return
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            NoticeBox(listOf(notice), danger = false)
+            if (catalogError != null) {
+                TextButton(onClick = onRetryCatalog) {
+                    Text(
+                        "重试拉取字段目录", color = TealDark,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+
+    fun pushFrame(frame: CatFrame) {
+        catStack = catStack + frame
+    }
+
+    fun popFrame() {
+        val top = catStack.lastOrNull() ?: return
+        catStack = catStack.dropLast(1)
+        // 原本未设置、点进来建的空容器，空着返回删键回未设置
+        top.cleanupIfEmpty?.invoke()
+    }
+    // DNS/嗅探来源明示：App 设置或覆写盖住时，表单保存会自动切回跟随配置（覆写需去覆写改）。
+    val sourceNotice: String? = when (meta.key) {
+        "dns" -> when (effective.dnsSource) {
+            "app" -> "当前生效：App DNS 设置（盖住订阅配置）。在此保存将自动切回跟随配置，改动才生效。"
+            "override" -> "当前生效：覆写 DNS（盖住订阅配置）。在此保存订阅 DNS 不会生效，去覆写里改 dns 段。"
+            else -> "当前生效：跟随配置，保存后重启内核生效。" +
+                if (effective.dnsEnableForced) "配置 enable:false 已被 TUN 强制开启。" else ""
+        }
+        "sniffer" -> when (effective.snifferSource) {
+            "app" -> "当前生效：App 嗅探设置（盖住订阅配置）。在此保存将自动切回跟随配置。"
+            "override" -> "当前生效：覆写嗅探（盖住订阅配置）。在此保存不会生效，去覆写里改。"
+            else -> "当前生效：跟随配置，保存后重启内核生效。"
+        }
+        else -> null
+    }
     // 覆写注入/运行时只读区（列表下方，不进草稿）：proxies 恒显示
     // （含内核未运行提示），其余区有注入（或运行时组）才显示。
     val readOnlyFooter: (@Composable (String) -> Unit)? =
@@ -991,7 +1735,9 @@ private fun SectionEditPage(
         } else null
 
     fun tryBack() {
-        if (openEntryIndex != null || openEntryKey != null) {
+        if (catStack.isNotEmpty()) {
+            popFrame()
+        } else if (openEntryIndex != null || openEntryKey != null) {
             openEntryIndex = null
             openEntryKey = null
         } else if (dirty) {
@@ -1025,7 +1771,7 @@ private fun SectionEditPage(
                 val out = parseJVal(text) as JObj
                 val warnings = ((out.get("warnings") as? JArr)?.items
                     ?.mapNotNull { (it as? JStr)?.value } ?: emptyList())
-                onSaved(warnings, out.bool("restarted"))
+                onSaved(warnings, out.bool("restarted"), parseSyncNotes(out))
             } catch (e: Exception) {
                 val errs = (e as? Api.ApiException)?.errors ?: emptyList()
                 saveErrors = if (errs.isNotEmpty()) errs
@@ -1088,8 +1834,8 @@ private fun SectionEditPage(
             text = {
                 Text(
                     if (meta.key == "global") {
-                        "保存后将删除原文全部顶层标量键（mode、端口等），" +
-                            "tun/profile 等非标量键不受影响。"
+                        "保存后将删除原文全部非分区顶层键（mode、端口、" +
+                            "tun/profile/hosts 等），分区键不受影响。"
                     } else {
                         "保存后将从订阅原文删除 ${meta.key} 整区。"
                     },
@@ -1109,6 +1855,24 @@ private fun SectionEditPage(
                 }
             },
         )
+    }
+
+    // 目录表单子页（object/list/map/payload），盖在分区/条目页之上
+    val topFrame = catStack.lastOrNull()
+    if (topFrame != null && catalog != null) {
+        CatFramePage(
+            frame = topFrame,
+            meta = meta,
+            catalog = catalog,
+            tick = tick,
+            bump = bump,
+            dirty = dirty,
+            saveErrors = saveErrors,
+            pushFrame = { pushFrame(it) },
+            onBack = { popFrame() },
+            saveButton = { SaveButton(dirty = dirty, busy = saveBusy) { save() } },
+        )
+        return
     }
 
     // 条目字段子页
@@ -1137,13 +1901,33 @@ private fun SectionEditPage(
                     NoticeBox(saveErrors, danger = true)
                     Spacer(Modifier.height(10.dp))
                 }
+                // 同步条目编辑提示：改 url / 删条目都会反向同步基本信息
+                if (meta.key == "proxy-providers" && entryKey != null &&
+                    isSyncedProviderEntry(
+                        entryKey, effective, profileSourceUrl, entryObj,
+                    )
+                ) {
+                    NoticeBox(
+                        listOf(
+                            "该条目同步自基本信息订阅链接：在此改 url 保存后" +
+                                "会反向同步基本信息链接；删除该条目保存后" +
+                                "会清空基本信息订阅链接。",
+                        ),
+                        danger = false,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (catalogNotice != null) {
+                    CatalogNoticeBox()
+                    Spacer(Modifier.height(10.dp))
+                }
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    WhiteCard {
-                        // MAP 区条目名就是键名，改名走键改名 + renames 登记
-                        if (entryKey != null) {
+                    // MAP 区条目名就是键名，改名走键改名 + renames 登记
+                    if (entryKey != null) {
+                        WhiteCard {
                             var keyText by remember(entryKey) { mutableStateOf(entryKey) }
                             Text(
                                 "条目名称（键名）", fontSize = 13.sp,
@@ -1177,16 +1961,40 @@ private fun SectionEditPage(
                                     },
                                 ) { Text("改名", color = TealDark, fontWeight = FontWeight.SemiBold) }
                             }
-                            Spacer(Modifier.height(14.dp))
                         }
-                        ObjFields(
+                    }
+                    val entryGroups = entryGroupsFor(entryObj)
+                    if (catalog != null && entryGroups != null) {
+                        CatalogObjFields(
                             obj = entryObj,
+                            groups = entryGroups,
                             tick = tick,
                             bump = bump,
-                            commonKeys = meta.commonKeys,
-                            depth = 0,
-                            onNameRenamed = { old, new -> recordRename(renames, old, new) },
+                            catalog = catalog,
+                            sectionKey = meta.key,
+                            // 已有代理条目协议锁定，不可改
+                            lockedType = meta.key == "proxies" &&
+                                entryObj.str("type").isNotBlank(),
+                            protectName = true,
+                            onNameRenamed = if (entryKey == null) {
+                                { old, new -> recordRename(renames, old, new) }
+                            } else null,
+                            pushFrame = { pushFrame(it) },
                         )
+                    } else {
+                        WhiteCard {
+                            ObjFields(
+                                obj = entryObj,
+                                tick = tick,
+                                bump = bump,
+                                commonKeys = meta.commonKeys,
+                                depth = 0,
+                                sectionKey = meta.key,
+                                onNameRenamed = { old, new ->
+                                    recordRename(renames, old, new)
+                                },
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -1221,6 +2029,14 @@ private fun SectionEditPage(
                 note, fontSize = 12.sp, color = TextSub,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
+        }
+        if (sourceNotice != null) {
+            NoticeBox(listOf(sourceNotice), danger = false)
+            Spacer(Modifier.height(10.dp))
+        }
+        if (catalogNotice != null) {
+            CatalogNoticeBox()
+            Spacer(Modifier.height(10.dp))
         }
         if (saveErrors.isNotEmpty()) {
             NoticeBox(saveErrors, danger = true)
@@ -1300,12 +2116,21 @@ private fun SectionEditPage(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    WhiteCard {
-                        ObjFields(
-                            obj = d, tick = tick, bump = bump,
-                            commonKeys = meta.commonKeys, depth = 0,
-                            onNameRenamed = null,
+                    if (catalog != null && objGroups != null) {
+                        CatalogObjFields(
+                            obj = d, groups = objGroups, tick = tick,
+                            bump = bump, catalog = catalog,
+                            sectionKey = meta.key,
+                            pushFrame = { pushFrame(it) },
                         )
+                    } else {
+                        WhiteCard {
+                            ObjFields(
+                                obj = d, tick = tick, bump = bump,
+                                commonKeys = meta.commonKeys, depth = 0,
+                                onNameRenamed = null, sectionKey = meta.key,
+                            )
+                        }
                     }
                     DeleteSectionRow(meta.title) { confirmDeleteSection = true }
                     Spacer(Modifier.height(8.dp))
@@ -1315,6 +2140,7 @@ private fun SectionEditPage(
                 RulesEditor(
                     arr = d, tick = tick, bump = bump,
                     modifier = Modifier.weight(1f),
+                    ruleSection = ruleSection,
                 )
                 DeleteSectionRow(meta.title) { confirmDeleteSection = true }
             }
@@ -1324,6 +2150,7 @@ private fun SectionEditPage(
                     onOpenEntry = { openEntryIndex = it },
                     footer = readOnlyFooter,
                     modifier = Modifier.weight(1f),
+                    protocolOptions = catalogTypeOptions(catalog, meta),
                 )
                 DeleteSectionRow(meta.title) { confirmDeleteSection = true }
             }
@@ -1333,6 +2160,19 @@ private fun SectionEditPage(
                     onOpenEntry = { openEntryKey = it },
                     footer = readOnlyFooter,
                     modifier = Modifier.weight(1f),
+                    // 同步自订阅链接的条目（仅代理集合区）：徽标 + 摘要不露链接
+                    syncedKeys = if (meta.key == "proxy-providers") {
+                        d.keys().filter {
+                            isSyncedProviderEntry(
+                                it, effective, profileSourceUrl,
+                                d.get(it) as? JObj,
+                            )
+                        }.toSet()
+                    } else {
+                        emptySet()
+                    },
+                    typeOptions = catalogTypeOptions(catalog, meta),
+                    ruleSection = ruleSection,
                 )
                 DeleteSectionRow(meta.title) { confirmDeleteSection = true }
             }
@@ -1395,25 +2235,222 @@ private fun recordRename(renames: MutableMap<String, String>, old: String, new: 
 
 // ---------------------------------------------------------------- 通用字段表单
 
-/** 常用字段缺失时快捷添加的默认值推断（只决定初始值，之后可改可删）。 */
-private fun defaultValueForKey(key: String): JVal = when (key) {
-    "enable", "lazy", "udp", "tls", "ipv6", "allow-lan", "unified-delay",
-    "tcp-concurrent", "use-hosts", "use-system-hosts", "respect-rules",
-    "force-dns-mapping", "parse-pure-ip", "override-destination",
-    "skip-cert-verify", "disable-keep-alive" -> JBool(key == "enable")
-    "mixed-port", "port", "socks-port", "redir-port", "tproxy-port" -> JNum("0")
-    "interval", "tolerance", "keep-alive-interval", "keep-alive-idle" -> JNum("0")
-    "proxies", "use", "nameserver", "fallback", "default-nameserver",
-    "proxy-server-nameserver", "direct-nameserver", "fake-ip-filter",
-    "force-domain", "skip-domain" -> JArr()
-    "health-check", "sniff", "nameserver-policy" -> JObj()
-    else -> JStr("")
+/**
+ * 嵌套对象按父键名给常用字段清单，任意深度都显示快捷添加。
+ * 键名即 mihomo 配置里的父键（health-check / ws-opts / sniff 的
+ * HTTP 等）；不在表里的嵌套对象（nameserver-policy 的域名键等
+ * 任意键对象）不给候选，仍可手动新增任意键。
+ * users / proxy-name / payload 是对象列表：清单给的是列表条目
+ * 对象的字段（经 GenericListEditor 把父键名传给条目）。
+ */
+private fun nestedCommonKeys(
+    parentKey: String?,
+    sectionKey: String? = null,
+): List<String> = when (parentKey) {
+    "health-check" -> listOf(
+        "enable", "url", "interval", "timeout", "lazy", "expected-status",
+    )
+    "override" -> listOf(
+        "additional-prefix", "additional-suffix", "proxy-name",
+        "skip-cert-verify", "name-cert-verify", "udp", "udp-over-tcp",
+        "tfo", "mptcp", "dialer-proxy", "interface-name", "routing-mark",
+        "ip-version", "down", "up", "prefer-h3", "alpn", "override-expr",
+    )
+    // provider 的 header 值是字符串列表；ws/http 的 headers 值是字符串
+    "header" -> listOf("User-Agent", "Authorization", "X-Age-Public-Key")
+    "headers" -> listOf("Host", "User-Agent")
+    "ws-opts" -> listOf(
+        "path", "headers", "max-early-data", "early-data-header-name",
+        "v2ray-http-upgrade", "v2ray-http-upgrade-fast-open",
+    )
+    "grpc-opts" -> listOf("grpc-service-name")
+    "reality-opts" -> listOf("public-key", "short-id")
+    "plugin-opts" -> listOf(
+        "mode", "host", "path", "tls", "skip-cert-verify", "mux", "headers",
+    )
+    "http-opts" -> listOf("method", "path", "headers", "keep-alive")
+    "h2-opts" -> listOf("host", "path")
+    "xhttp-opts" -> listOf("path", "host", "mode", "headers")
+    "sniff" -> listOf("HTTP", "TLS", "QUIC")
+    "HTTP", "TLS", "QUIC", "http", "quic" ->
+        listOf("ports", "override-destination")
+    // global 的 tls 是证书对象；sniffer 的 tls 是嗅探子对象
+    "tls" -> if (sectionKey == "global") {
+        listOf("certificate", "private-key", "ech-key")
+    } else {
+        listOf("ports", "override-destination")
+    }
+    "tun" -> listOf(
+        "enable", "device", "stack", "auto-route",
+        "auto-detect-interface", "strict-route", "dns-hijack", "mtu",
+        "inet4-address", "inet6-address", "endpoint-independent-nat",
+        "udp-timeout", "route-address", "route-exclude-address",
+    )
+    "profile" -> listOf("store-selected", "store-fake-ip")
+    "ntp" -> listOf("enable", "server", "port", "interval", "write-to-system")
+    "geox-url" -> listOf("geoip", "geosite", "mmdb", "asn")
+    "external-controller-cors" ->
+        listOf("allow-origins", "allow-private-network")
+    "fallback-filter" -> listOf(
+        "geoip", "geoip-code", "geosite", "ipcidr", "domain",
+        "fallback-lazy-query",
+    )
+    "users" -> listOf("username", "password", "uuid", "flow")
+    "proxy-name" -> listOf("pattern", "target")
+    "reality-config" -> listOf("dest", "private-key", "short-id", "server-names")
+    // inline payload 条目是代理对象时给代理字段；规则集合的
+    // payload 是字符串列表，条目不是对象、不会走到这里。
+    "payload" -> PROXY_COMMON_KEYS
+    else -> emptyList()
+}
+
+/**
+ * 常用字段缺失时快捷添加的默认值推断（只决定初始值，之后可改可删）。
+ * [parentKey] 是当前对象在配置里的父键名，用于同名键不同形态的
+ * 区分：http-opts 的 path 是列表、其余 path 是文本；h2-opts 的
+ * host 是列表、plugin-opts/xhttp-opts 的 host 是文本；sniff 的
+ * ports 是列表、hysteria 的 ports 是端口段文本；reality-config
+ * 的 short-id 是列表、reality-opts 的 short-id 是文本；provider
+ * header 的值是列表、ws/http headers 的值是文本。
+ * 拿不准标量形态的（up/down 可为数字或 "100 Mbps"、
+ * expected-status 可为 "204"/"200-299"）一律给文本。
+ */
+private fun defaultValueForKey(
+    key: String,
+    parentKey: String? = null,
+    sectionKey: String? = null,
+): JVal {
+    // 父键/分区相关的形态优先于通用推断
+    when {
+        // global 的 tls 是证书对象，节点/listener 里的 tls 是布尔
+        sectionKey == "global" && parentKey == null && key == "tls" ->
+            return JObj()
+        // geox-url 的 geoip/geosite 是下载地址文本，
+        // fallback-filter 的 geoip 是布尔
+        parentKey == "geox-url" -> return JStr("")
+        parentKey == "http-opts" && key == "path" -> return JArr()
+        parentKey == "h2-opts" && key == "host" -> return JArr()
+        parentKey == "header" -> return JArr()
+        parentKey == "reality-config" && (key == "short-id" || key == "server-names") ->
+            return JArr()
+        key == "ports" && parentKey in listOf("HTTP", "TLS", "QUIC", "http", "tls", "quic") ->
+            return JArr()
+        // 对象列表先种一条空对象，条目里才能继续快捷添加字段；
+        // 空数组会被当字符串列表编辑、加不了对象条目。
+        key == "users" || key == "proxy-name" ->
+            return JArr().apply { items.add(JObj()) }
+        key == "expected-status" -> return JStr("204")
+        key == "timeout" -> return JNum("5000")
+    }
+    return when (key) {
+        "enable", "lazy", "udp", "tls", "ipv6", "allow-lan", "unified-delay",
+        "tcp-concurrent", "use-hosts", "use-system-hosts", "respect-rules",
+        "force-dns-mapping", "parse-pure-ip", "override-destination",
+        "skip-cert-verify", "disable-keep-alive", "include-all",
+        "include-all-proxies", "include-all-providers", "disable-udp",
+        "hidden", "tfo", "mptcp", "prefer-h3", "h3", "inbound-tfo",
+        "inbound-mptcp", "geodata-mode", "geo-auto-update",
+        "auto-route", "auto-detect-interface", "strict-route",
+        "endpoint-independent-nat", "store-selected", "store-fake-ip",
+        "write-to-system", "allow-private-network",
+        "direct-nameserver-follow-policy", "geoip", "fallback-lazy-query",
+        "udp-over-tcp", "disable-sni", "reduce-rtt", "mux", "keep-alive",
+        "v2ray-http-upgrade", "v2ray-http-upgrade-fast-open" ->
+            JBool(key == "enable" || key == "geoip")
+        "mixed-port", "port", "socks-port", "redir-port", "tproxy-port",
+        "interval", "tolerance", "keep-alive-interval", "keep-alive-idle",
+        "size-limit", "max-failed-times", "alterId", "routing-mark",
+        "max-early-data", "hop-interval", "geo-update-interval",
+        "cache-max-size", "mtu", "udp-timeout" -> JNum("0")
+        "proxies", "use", "nameserver", "fallback", "default-nameserver",
+        "proxy-server-nameserver", "direct-nameserver", "fake-ip-filter",
+        "force-domain", "skip-domain", "skip-src-address",
+        "skip-dst-address", "alpn", "users", "payload", "override-expr",
+        "geosite", "ipcidr", "domain",
+        "lan-allowed-ips", "lan-disallowed-ips", "authentication",
+        "skip-auth-prefixes", "dns-hijack", "inet4-address",
+        "inet6-address", "route-address", "route-exclude-address",
+        "allow-origins" -> JArr()
+        "health-check", "sniff", "nameserver-policy",
+        "proxy-server-nameserver-policy", "override", "header", "headers",
+        "ws-opts", "grpc-opts", "reality-opts", "plugin-opts", "http-opts",
+        "h2-opts", "xhttp-opts", "fallback-filter", "reality-config",
+        "HTTP", "TLS", "QUIC",
+        "tun", "profile", "ntp", "hosts", "geox-url",
+        "external-controller-cors" -> JObj()
+        else -> JStr("")
+    }
+}
+
+/**
+ * 新增任意键行：键名 + 类型选择，目录表单与通用表单共用，
+ * 任意键入口始终保留（目录外字段也能手动加）。
+ */
+@Composable
+private fun AddAnyKeyRow(obj: JObj, bump: () -> Unit) {
+    val context = LocalContext.current
+    var newKeyText by remember(obj) { mutableStateOf("") }
+    var newKeyType by remember(obj) { mutableStateOf("文本") }
+    Column {
+        Text("新增字段", fontSize = 12.sp, color = TextSub)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = newKeyText, onValueChange = { newKeyText = it },
+                placeholder = { Text("键名") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            TextButton(
+                enabled = newKeyText.trim().isNotBlank(),
+                onClick = {
+                    val k = newKeyText.trim()
+                    if (obj.has(k)) {
+                        Toast.makeText(context, "字段「$k」已存在", Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
+                    obj.set(
+                        k, when (newKeyType) {
+                            "数字" -> JNum("0")
+                            "开关" -> JBool(false)
+                            "字符串列表" -> JArr()
+                            "对象" -> JObj()
+                            else -> JStr("")
+                        }
+                    )
+                    newKeyText = ""
+                    bump()
+                },
+            ) { Text("添加", color = TealDark, fontWeight = FontWeight.SemiBold) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("文本", "数字", "开关", "字符串列表", "对象").forEach { t ->
+                val on = t == newKeyType
+                Box(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(if (on) SoftColor else BorderColor.copy(alpha = 0.35f))
+                        .clickable { newKeyType = t }
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        t, fontSize = 12.sp,
+                        color = if (on) TealDark else TextSub,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
  * 对象字段表单：常用字段排前加粗，其余保持原文顺序；每字段按值
  * 类型给真控件（开关/数字/文本/列表/嵌套对象），可删键、可新增键。
- * 显示顺序不改草稿本身的键序。
+ * 显示顺序不改草稿本身的键序。[objKey] 是本对象在配置里的父键名
+ * （分区/条目根为 null），决定嵌套快捷添加清单与默认值形态；
+ * 任意深度都显示缺失常用字段的快捷添加。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1424,16 +2461,17 @@ private fun ObjFields(
     commonKeys: List<String>,
     depth: Int,
     onNameRenamed: ((String, String) -> Unit)?,
+    objKey: String? = null,
+    // 所在分区（global 的 tls 是证书对象、节点里的 tls 是布尔，
+    // 回退表单快捷添加靠它区分默认值形态）
+    sectionKey: String? = null,
 ) {
     // tick 变化即重读草稿（草稿是可变结构，靠 tick 触发重组）
     @Suppress("UNUSED_EXPRESSION") tick
-    val context = LocalContext.current
     val orderedKeys = remember(tick, obj) {
         val present = obj.keys()
         commonKeys.filter { it in present } + present.filter { it !in commonKeys }
     }
-    var newKeyText by remember(obj) { mutableStateOf("") }
-    var newKeyType by remember(obj) { mutableStateOf("文本") }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (orderedKeys.isEmpty()) {
@@ -1479,6 +2517,8 @@ private fun ObjFields(
                             tick = tick,
                             bump = bump,
                             depth = depth,
+                            keyName = keyName,
+                            sectionKey = sectionKey,
                             onTextChanged = if (keyName == "name" && onNameRenamed != null) {
                                 { old, new -> onNameRenamed(old, new) }
                             } else null,
@@ -1503,9 +2543,9 @@ private fun ObjFields(
             }
         }
 
-        // 常用但缺失的字段：快捷添加（真写入草稿）
+        // 常用但缺失的字段：快捷添加（真写入草稿，嵌套层同样显示）
         val missingCommon = commonKeys.filter { !obj.has(it) }
-        if (depth == 0 && missingCommon.isNotEmpty()) {
+        if (missingCommon.isNotEmpty()) {
             Column {
                 Text("添加常用字段", fontSize = 12.sp, color = TextSub)
                 Spacer(Modifier.height(6.dp))
@@ -1518,7 +2558,7 @@ private fun ObjFields(
                             Modifier.clip(RoundedCornerShape(50))
                                 .background(SoftColor.copy(alpha = 0.6f))
                                 .clickable {
-                                    obj.set(k, defaultValueForKey(k))
+                                    obj.set(k, defaultValueForKey(k, objKey, sectionKey))
                                     bump()
                                 }
                                 .padding(horizontal = 11.dp, vertical = 6.dp)
@@ -1533,63 +2573,15 @@ private fun ObjFields(
             }
         }
 
-        // 新增任意键
-        Column {
-            Text("新增字段", fontSize = 12.sp, color = TextSub)
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = newKeyText, onValueChange = { newKeyText = it },
-                    placeholder = { Text("键名") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                TextButton(
-                    enabled = newKeyText.trim().isNotBlank(),
-                    onClick = {
-                        val k = newKeyText.trim()
-                        if (obj.has(k)) {
-                            Toast.makeText(context, "字段「$k」已存在", Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        obj.set(
-                            k, when (newKeyType) {
-                                "数字" -> JNum("0")
-                                "开关" -> JBool(false)
-                                "字符串列表" -> JArr()
-                                "对象" -> JObj()
-                                else -> JStr("")
-                            }
-                        )
-                        newKeyText = ""
-                        bump()
-                    },
-                ) { Text("添加", color = TealDark, fontWeight = FontWeight.SemiBold) }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                listOf("文本", "数字", "开关", "字符串列表", "对象").forEach { t ->
-                    val on = t == newKeyType
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(if (on) SoftColor else BorderColor.copy(alpha = 0.35f))
-                            .clickable { newKeyType = t }
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            t, fontSize = 12.sp,
-                            color = if (on) TealDark else TextSub,
-                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    }
-                }
-            }
-        }
+        AddAnyKeyRow(obj = obj, bump = bump)
     }
 }
 
-/** 单个值的控件，按类型分发；[onReplace] 用于类型变化（null 改文本等）。 */
+/**
+ * 单个值的控件，按类型分发；[onReplace] 用于类型变化（null 改文本等）。
+ * [keyName] 是本值在父对象里的键名（列表条目沿用列表的键名），
+ * 嵌套对象据此取常用字段清单（见 nestedCommonKeys）。
+ */
 @Composable
 private fun ValueEditor(
     value: JVal,
@@ -1598,6 +2590,8 @@ private fun ValueEditor(
     depth: Int,
     onReplace: (JVal) -> Unit,
     onTextChanged: ((old: String, new: String) -> Unit)? = null,
+    keyName: String? = null,
+    sectionKey: String? = null,
 ) {
     when (value) {
         is JStr -> {
@@ -1666,7 +2660,10 @@ private fun ValueEditor(
             if (allStrings) {
                 StringListEditor(arr = value, tick = tick, bump = bump)
             } else {
-                GenericListEditor(arr = value, tick = tick, bump = bump, depth = depth)
+                GenericListEditor(
+                    arr = value, tick = tick, bump = bump, depth = depth,
+                    keyName = keyName,
+                )
             }
         }
         is JObj -> Column(
@@ -1677,8 +2674,10 @@ private fun ValueEditor(
         ) {
             ObjFields(
                 obj = value, tick = tick, bump = bump,
-                commonKeys = emptyList(), depth = depth + 1,
-                onNameRenamed = null,
+                commonKeys = nestedCommonKeys(keyName, sectionKey),
+                depth = depth + 1,
+                onNameRenamed = null, objKey = keyName,
+                sectionKey = sectionKey,
             )
         }
     }
@@ -1769,9 +2768,19 @@ private fun StringListEditor(arr: JArr, tick: Int, bump: () -> Unit) {
     }
 }
 
-/** 非字符串列表（对象/混合）：逐项递归编辑，可增删。 */
+/**
+ * 非字符串列表（对象/混合）：逐项递归编辑，可增删。
+ * [keyName] 是列表本身的键名，条目对象据此取常用字段清单
+ * （users 条目的 username/password、payload 条目的代理字段等）。
+ */
 @Composable
-private fun GenericListEditor(arr: JArr, tick: Int, bump: () -> Unit, depth: Int) {
+private fun GenericListEditor(
+    arr: JArr,
+    tick: Int,
+    bump: () -> Unit,
+    depth: Int,
+    keyName: String? = null,
+) {
     @Suppress("UNUSED_EXPRESSION") tick
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (arr.items.isEmpty()) {
@@ -1783,6 +2792,7 @@ private fun GenericListEditor(arr: JArr, tick: Int, bump: () -> Unit, depth: Int
                     Box(Modifier.weight(1f)) {
                         ValueEditor(
                             value = item, tick = tick, bump = bump, depth = depth,
+                            keyName = keyName,
                             onReplace = { newVal ->
                                 arr.items[index] = newVal
                                 bump()
@@ -1812,9 +2822,1368 @@ private fun GenericListEditor(arr: JArr, tick: Int, bump: () -> Unit, depth: Int
     }
 }
 
+// ---------------------------------------------------------------- 目录表单渲染
+//
+// 仿别家 App 的逐字段卡片：中文名大字 + key 小字 + 说明小字，
+// 右侧值胶囊/开关。未设置显示「未设置」（bool3 显示
+// 「默认（不覆写）」），点选才写入草稿；已设置可清除删键回默认。
+
+/** 选项弹窗：中文 label + value/desc 小字，当前项打勾，可选清除行。 */
+@Composable
+private fun CatOptionDialog(
+    title: String,
+    options: List<CatOption>,
+    currentValue: String?,
+    allowClear: Boolean,
+    clearLabel: String = "清除（恢复未设置）",
+    onPick: (CatOption) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                options.forEach { opt ->
+                    val selected = opt.value == currentValue
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) SoftColor.copy(alpha = 0.7f)
+                                else Color.Transparent
+                            )
+                            .clickable { onPick(opt) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                opt.label, fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold
+                                else FontWeight.Normal,
+                                color = TextMain,
+                            )
+                            val sub = listOf(opt.value, opt.desc)
+                                .filter { it.isNotBlank() && it != opt.label }
+                                .joinToString(" · ")
+                            if (sub.isNotBlank()) {
+                                Text(sub, fontSize = 12.sp, color = TextSub)
+                            }
+                        }
+                        if (selected) {
+                            Text(
+                                "✓", fontSize = 16.sp, color = TealDark,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                if (allowClear) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .clickable { onClear() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(clearLabel, fontSize = 15.sp, color = Color(0xFFC62828))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = TextSub) }
+        },
+    )
+}
+
+/** 文本/数字输入弹窗：确定才写草稿，数字校验不过不写。 */
+@Composable
+private fun CatTextDialog(
+    title: String,
+    initial: String,
+    isNumber: Boolean,
+    placeholder: String = "",
+    allowClear: Boolean = false,
+    confirmLabel: String = "确定",
+    onConfirm: (String) -> Unit,
+    onClear: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(initial) }
+    val valid = !isNumber || text.trim().let {
+        it.isNotBlank() && (it.toLongOrNull() != null || it.toDoubleOrNull() != null)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it },
+                    placeholder = if (placeholder.isNotBlank()) {
+                        { Text(placeholder) }
+                    } else null,
+                    singleLine = !text.contains('\n'),
+                    isError = !valid,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isNumber) KeyboardType.Number
+                        else KeyboardType.Text,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!valid) {
+                    Text(
+                        "不是有效数字", fontSize = 12.sp, color = Color(0xFFC62828),
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                if (allowClear) {
+                    TextButton(onClick = onClear) {
+                        Text("清除（恢复未设置）", color = Color(0xFFC62828))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = { onConfirm(if (isNumber) text.trim() else text) },
+            ) { Text(confirmLabel, color = TealDark, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = TextSub) }
+        },
+    )
+}
+
+/**
+ * 按目录分组渲染一个对象的字段卡片。[lockedType] 时 type 显示为
+ * 锁定协议卡（已有代理条目不可改协议）；目录外键进「其他字段」；
+ * 底部保留任意新增键入口。
+ */
+@Composable
+private fun CatalogObjFields(
+    obj: JObj,
+    groups: List<CatGroup>,
+    tick: Int,
+    bump: () -> Unit,
+    catalog: FieldCatalog,
+    sectionKey: String?,
+    lockedType: Boolean = false,
+    protectName: Boolean = false,
+    onNameRenamed: ((String, String) -> Unit)? = null,
+    pushFrame: (CatFrame) -> Unit,
+) {
+    @Suppress("UNUSED_EXPRESSION") tick
+    val context = LocalContext.current
+    var query by remember(obj) { mutableStateOf("") }
+    var dialogField by remember(obj) { mutableStateOf<CatField?>(null) }
+    var expandedKey by remember(obj) { mutableStateOf<String?>(null) }
+
+    val catalogKeys = remember(groups) {
+        groups.flatMap { it.fields }.map { it.key }.toSet()
+    }
+    val typeValue = obj.str("type")
+    val showLockedType = lockedType && typeValue.isNotBlank()
+    val totalFields = groups.sumOf { it.fields.size }
+    val q = query.trim()
+
+    fun setValue(field: CatField, newVal: JVal) {
+        val oldName = if (field.key == "name") obj.str("name") else ""
+        obj.set(field.key, newVal)
+        if (field.key == "name" && onNameRenamed != null) {
+            val newName = (newVal as? JStr)?.value ?: ""
+            if (oldName.isNotBlank() && newName.isNotBlank() && oldName != newName) {
+                onNameRenamed(oldName, newName)
+            }
+        }
+        bump()
+    }
+
+    fun clearValue(field: CatField) {
+        obj.remove(field.key)
+        bump()
+    }
+
+    /** 容器字段点进子页：未设置先建空容器，空着返回由 cleanup 删键。 */
+    fun openContainer(field: CatField) {
+        val existing = obj.get(field.key)
+        val wasNew = existing == null
+        fun cleanup(container: JVal): (() -> Unit)? = if (!wasNew) null else {
+            {
+                val empty = when (container) {
+                    is JObj -> container.entries.isEmpty()
+                    is JArr -> container.items.isEmpty()
+                    else -> false
+                }
+                if (empty && obj.get(field.key) === container) {
+                    obj.remove(field.key)
+                    bump()
+                }
+            }
+        }
+        when (field.type) {
+            "object", "map" -> {
+                if (existing != null && existing !is JObj) {
+                    // 目录形态与原文不一致：走通用子页看原文，不覆盖
+                    pushFrame(CatGenericFrame(field.label, existing, field.key))
+                    return
+                }
+                val sub = existing ?: JObj().also { obj.set(field.key, it) }
+                if (field.type == "object") {
+                    pushFrame(
+                        CatObjFrame(
+                            field.label, sub, field.groups, sectionKey,
+                            cleanupIfEmpty = cleanup(sub),
+                        )
+                    )
+                } else {
+                    pushFrame(
+                        CatMapFrame(
+                            field.label, sub, field, sectionKey,
+                            cleanupIfEmpty = cleanup(sub),
+                        )
+                    )
+                }
+            }
+            "list", "payload" -> {
+                if (existing != null && existing !is JArr) {
+                    pushFrame(CatGenericFrame(field.label, existing, field.key))
+                    return
+                }
+                val arr = existing ?: JArr().also { obj.set(field.key, it) }
+                if (field.type == "payload") {
+                    pushFrame(
+                        CatPayloadFrame(
+                            field.label, arr, sectionKey,
+                            fieldKey = field.key,
+                            cleanupIfEmpty = cleanup(arr),
+                        )
+                    )
+                } else {
+                    pushFrame(
+                        CatListFrame(
+                            field.label, arr, field,
+                            sectionKey = sectionKey,
+                            cleanupIfEmpty = cleanup(arr),
+                        )
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun onFieldTap(field: CatField) {
+        when (field.type) {
+            "bool3", "bool", "select", "text", "number" -> dialogField = field
+            "list", "object", "map", "payload" -> openContainer(field)
+            else -> {
+                // 目录给了不认识的 type：有值走通用编辑，没值按文本填
+                val existing = obj.get(field.key)
+                when (existing) {
+                    is JObj, is JArr ->
+                        pushFrame(CatGenericFrame(field.label, existing, field.key))
+                    null -> dialogField = field.copyType("text")
+                    else -> expandedKey = if (expandedKey == field.key) null else field.key
+                }
+            }
+        }
+    }
+
+    // ---- 弹窗（bool3/bool/select 选项、text/number 输入）----
+    dialogField?.let { field ->
+        val current = obj.get(field.key)
+        val clearable = current != null && !(protectName && field.key == "name")
+        when (field.type) {
+            "bool3" -> CatOptionDialog(
+                title = field.label,
+                options = listOf(
+                    CatOption("__default__", "默认（不覆写）", "删除该键，跟随默认"),
+                    CatOption("true", "开启"),
+                    CatOption("false", "关闭"),
+                ),
+                currentValue = when (current) {
+                    is JBool -> current.value.toString()
+                    null -> "__default__"
+                    else -> scalarText(current)
+                },
+                allowClear = false,
+                onPick = { opt ->
+                    if (opt.value == "__default__") clearValue(field)
+                    else setValue(field, JBool(opt.value == "true"))
+                    dialogField = null
+                },
+                onClear = {},
+                onDismiss = { dialogField = null },
+            )
+            "bool" -> CatOptionDialog(
+                title = field.label,
+                options = listOf(
+                    CatOption("true", "开启"),
+                    CatOption("false", "关闭"),
+                ),
+                currentValue = (current as? JBool)?.value?.toString(),
+                allowClear = clearable,
+                onPick = { opt ->
+                    setValue(field, JBool(opt.value == "true"))
+                    dialogField = null
+                },
+                onClear = { clearValue(field); dialogField = null },
+                onDismiss = { dialogField = null },
+            )
+            "select" -> if (field.options.isEmpty()) {
+                CatTextDialog(
+                    title = field.label,
+                    initial = scalarText(current),
+                    isNumber = false,
+                    placeholder = field.placeholder,
+                    allowClear = clearable,
+                    onConfirm = { setValue(field, JStr(it)); dialogField = null },
+                    onClear = { clearValue(field); dialogField = null },
+                    onDismiss = { dialogField = null },
+                )
+            } else {
+                CatOptionDialog(
+                    title = field.label,
+                    options = field.options,
+                    currentValue = scalarText(current).ifBlank { null },
+                    allowClear = clearable,
+                    onPick = { opt ->
+                        // 原值是数字/布尔时保持原类型写回
+                        val newVal: JVal = when {
+                            // version 等全数字选项按数字写（内核要 int）
+                            field.options.all {
+                                it.value.toDoubleOrNull() != null
+                            } -> JNum(opt.value)
+                            current is JNum && opt.value.toDoubleOrNull() != null ->
+                                JNum(opt.value)
+                            current is JBool && opt.value in listOf("true", "false") ->
+                                JBool(opt.value == "true")
+                            else -> JStr(opt.value)
+                        }
+                        setValue(field, newVal)
+                        dialogField = null
+                    },
+                    onClear = { clearValue(field); dialogField = null },
+                    onDismiss = { dialogField = null },
+                )
+            }
+            else -> CatTextDialog(
+                title = field.label,
+                initial = scalarText(current),
+                isNumber = field.type == "number",
+                placeholder = field.placeholder,
+                allowClear = clearable,
+                onConfirm = { raw ->
+                    if (field.key == "name" && raw.isBlank()) {
+                        Toast.makeText(context, "名称不能为空", Toast.LENGTH_SHORT).show()
+                        return@CatTextDialog
+                    }
+                    setValue(
+                        field,
+                        if (field.type == "number") JNum(raw) else JStr(raw),
+                    )
+                    dialogField = null
+                },
+                onClear = { clearValue(field); dialogField = null },
+                onDismiss = { dialogField = null },
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (totalFields > 12) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                placeholder = { Text("搜索字段（中文名 / key）…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (showLockedType) {
+            WhiteCard(contentPadding = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "协议", fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold, color = TextMain,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "type", fontSize = 11.sp, color = TextSub,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Text(
+                            "协议在新建时选定，已有条目不可改；换协议请新建条目",
+                            fontSize = 12.sp, color = TextSub,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).background(SoftColor)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            "${catalog.protocolLabel(typeValue)}（$typeValue）",
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            color = TealDark, maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        var anyShown = false
+        groups.forEach { group ->
+            val fields = group.fields.filter { field ->
+                if (showLockedType && field.key == "type") return@filter false
+                q.isBlank() || field.label.contains(q, ignoreCase = true) ||
+                    field.key.contains(q, ignoreCase = true) ||
+                    field.desc.contains(q, ignoreCase = true)
+            }
+            if (fields.isEmpty()) return@forEach
+            anyShown = true
+            if (group.title.isNotBlank()) {
+                Text(
+                    group.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    color = TextSub,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                )
+            }
+            fields.forEach { field ->
+                key(field.key) {
+                    val value = obj.get(field.key)
+                    val isSet = value != null
+                    val clearable = isSet && !(protectName && field.key == "name")
+                    WhiteCard(
+                        modifier = Modifier.clickable { onFieldTap(field) },
+                        contentPadding = 14.dp,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        field.label, fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextMain,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        field.key, fontSize = 11.sp, color = TextSub,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (field.desc.isNotBlank()) {
+                                    Text(
+                                        field.desc, fontSize = 12.sp, color = TextSub,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            if (field.type == "bool" && value is JBool) {
+                                WebSwitch(checked = value.value) {
+                                    value.value = it
+                                    bump()
+                                }
+                            } else {
+                                Box(
+                                    Modifier.widthIn(max = 170.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (isSet) SoftColor
+                                            else BorderColor.copy(alpha = 0.35f)
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        when {
+                                            isSet -> catValueSummary(field, value)
+                                            field.type == "bool3" -> "默认（不覆写）"
+                                            else -> "未设置"
+                                        },
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSet) FontWeight.SemiBold
+                                        else FontWeight.Normal,
+                                        color = if (isSet) TealDark else TextSub,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                LineIcon("chev", TextSub, 15.dp)
+                            }
+                            if (clearable) {
+                                Spacer(Modifier.width(2.dp))
+                                Box(
+                                    Modifier.size(30.dp).clip(RoundedCornerShape(50))
+                                        .clickable { clearValue(field) },
+                                    contentAlignment = Alignment.Center,
+                                ) { FormIcon("x", TextSub, 14.dp) }
+                            }
+                        }
+                        if (expandedKey == field.key && value != null) {
+                            Spacer(Modifier.height(10.dp))
+                            ValueEditor(
+                                value = value, tick = tick, bump = bump, depth = 0,
+                                keyName = field.key,
+                                onReplace = { newVal -> setValue(field, newVal) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (!anyShown && q.isNotBlank()) {
+            Text("没有匹配「$q」的字段。", fontSize = 13.sp, color = TextSub)
+        }
+
+        // 目录外未知键：保留原文，可编辑可删，不丢
+        val unknownKeys = obj.keys().filter { k ->
+            k !in catalogKeys && !(showLockedType && k == "type") &&
+                (q.isBlank() || k.contains(q, ignoreCase = true))
+        }
+        if (unknownKeys.isNotEmpty()) {
+            Text(
+                "其他字段", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                color = TextSub,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+            )
+            Text(
+                "目录外字段，保留原文，可编辑可删",
+                fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            unknownKeys.forEach { k ->
+                key("unknown-$k") {
+                    val value = obj.get(k) ?: return@key
+                    val isContainer = value is JObj || value is JArr
+                    WhiteCard(
+                        modifier = Modifier.clickable {
+                            if (isContainer) {
+                                pushFrame(CatGenericFrame(k, value, k))
+                            } else {
+                                expandedKey = if (expandedKey == "u:$k") null else "u:$k"
+                            }
+                        },
+                        contentPadding = 14.dp,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    k, fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold, color = TextMain,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    genericValueSummary(value),
+                                    fontSize = 12.sp, color = TextSub,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            LineIcon("chev", TextSub, 15.dp)
+                            if (!(protectName && k == "name")) {
+                                Spacer(Modifier.width(2.dp))
+                                Box(
+                                    Modifier.size(30.dp).clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            obj.remove(k)
+                                            bump()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) { FormIcon("x", TextSub, 14.dp) }
+                            }
+                        }
+                        if (expandedKey == "u:$k" && !isContainer) {
+                            Spacer(Modifier.height(10.dp))
+                            ValueEditor(
+                                value = value, tick = tick, bump = bump, depth = 0,
+                                keyName = k,
+                                onReplace = { newVal ->
+                                    obj.set(k, newVal)
+                                    bump()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        WhiteCard(contentPadding = 14.dp) {
+            AddAnyKeyRow(obj = obj, bump = bump)
+        }
+    }
+}
+
+/** 目录字段换 type 的小帮手（未知 type 未设置时按文本填）。 */
+private fun CatField.copyType(newType: String): CatField =
+    CatField(key, label, desc, newType, options, groups, itemType, placeholder)
+
+/**
+ * list 字段子页内容：带 options 多选勾选；对象条目列表进嵌套
+ * 分组页；数字列表按数字写；其余字符串列表复用 StringListEditor
+ * （含搜索）。混合形态走通用列表编辑，不丢数据。
+ */
+@Composable
+private fun CatalogListEditor(
+    arr: JArr,
+    field: CatField?,
+    tick: Int,
+    bump: () -> Unit,
+    sectionKey: String?,
+    pushFrame: (CatFrame) -> Unit,
+) {
+    @Suppress("UNUSED_EXPRESSION") tick
+    val context = LocalContext.current
+    val options = field?.options ?: emptyList()
+    val groups = field?.groups ?: emptyList()
+    val allObjects = arr.items.isNotEmpty() && arr.items.all { it is JObj }
+    val mixed = arr.items.isNotEmpty() && !allObjects &&
+        arr.items.any { it is JObj || it is JArr }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when {
+            options.isNotEmpty() && !mixed -> {
+                val chosen = arr.items.mapNotNull { (it as? JStr)?.value }.toSet()
+                options.forEach { opt ->
+                    val on = opt.value in chosen
+                    WhiteCard(
+                        modifier = Modifier.clickable {
+                            if (on) {
+                                arr.items.removeAll {
+                                    (it as? JStr)?.value == opt.value
+                                }
+                            } else {
+                                arr.items.add(JStr(opt.value))
+                            }
+                            bump()
+                        },
+                        contentPadding = 14.dp,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    opt.label, fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold, color = TextMain,
+                                )
+                                val sub = listOf(opt.value, opt.desc)
+                                    .filter { it.isNotBlank() && it != opt.label }
+                                    .joinToString(" · ")
+                                if (sub.isNotBlank()) {
+                                    Text(sub, fontSize = 12.sp, color = TextSub)
+                                }
+                            }
+                            Text(
+                                if (on) "✓" else "○", fontSize = 17.sp,
+                                color = if (on) TealDark else TextSub,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                // 选项外的自定义条目保留可改可删
+                val custom = arr.items.mapIndexed { i, v -> i to v }
+                    .filter { (_, v) ->
+                        v !is JStr || options.none { it.value == v.value }
+                    }
+                if (custom.isNotEmpty()) {
+                    Text(
+                        "自定义条目", fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold, color = TextSub,
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                    )
+                    WhiteCard(contentPadding = 14.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            custom.forEach { (index, item) ->
+                                key(index, item) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.weight(1f)) {
+                                            ValueEditor(
+                                                value = item, tick = tick, bump = bump,
+                                                depth = 0, keyName = field?.key,
+                                                onReplace = { newVal ->
+                                                    arr.items[index] = newVal
+                                                    bump()
+                                                },
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        Box(
+                                            Modifier.size(32.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable {
+                                                    arr.items.removeAt(index)
+                                                    bump()
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) { FormIcon("x", TextSub, 15.dp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                WhiteCard(contentPadding = 14.dp) {
+                    var newItem by remember(arr) { mutableStateOf("") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newItem, onValueChange = { newItem = it },
+                            placeholder = { Text("新增自定义一条") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(
+                            enabled = newItem.trim().isNotBlank(),
+                            onClick = {
+                                arr.items.add(JStr(newItem.trim()))
+                                newItem = ""
+                                bump()
+                            },
+                        ) {
+                            Text(
+                                "添加", color = TealDark,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+            groups.isNotEmpty() || allObjects -> {
+                if (mixed) {
+                    WhiteCard(contentPadding = 14.dp) {
+                        GenericListEditor(
+                            arr = arr, tick = tick, bump = bump, depth = 0,
+                            keyName = field?.key,
+                        )
+                    }
+                } else {
+                    if (arr.items.isEmpty()) {
+                        WhiteCard(contentPadding = 14.dp) {
+                            Text("暂无条目，点下方新增。", fontSize = 13.sp, color = TextSub)
+                        }
+                    }
+                    arr.items.forEachIndexed { index, item ->
+                        val entry = item as? JObj ?: return@forEachIndexed
+                        key(index, item) {
+                            WhiteCard(
+                                modifier = Modifier.clickable {
+                                    pushFrame(
+                                        CatObjFrame(
+                                            entry.str("name")
+                                                .ifBlank { "条目 ${index + 1}" },
+                                            entry, groups, sectionKey,
+                                            protectName = entry.has("name"),
+                                        )
+                                    )
+                                },
+                                contentPadding = 14.dp,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.str("name")
+                                                .ifBlank { "条目 ${index + 1}" },
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextMain, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            genericValueSummary(entry),
+                                            fontSize = 12.sp, color = TextSub,
+                                        )
+                                    }
+                                    EntryRowActions(
+                                        canUp = index > 0,
+                                        canDown = index < arr.items.size - 1,
+                                        onUp = {
+                                            val tmp = arr.items[index - 1]
+                                            arr.items[index - 1] = arr.items[index]
+                                            arr.items[index] = tmp
+                                            bump()
+                                        },
+                                        onDown = {
+                                            val tmp = arr.items[index + 1]
+                                            arr.items[index + 1] = arr.items[index]
+                                            arr.items[index] = tmp
+                                            bump()
+                                        },
+                                        onDelete = {
+                                            arr.items.removeAt(index)
+                                            bump()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
+                            .background(Teal)
+                            .clickable {
+                                val entry = JObj()
+                                arr.items.add(entry)
+                                bump()
+                                pushFrame(
+                                    CatObjFrame(
+                                        "新条目", entry, groups, sectionKey,
+                                        cleanupIfEmpty = {
+                                            if (entry.entries.isEmpty()) {
+                                                arr.items.remove(entry)
+                                                bump()
+                                            }
+                                        },
+                                    )
+                                )
+                            }
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "+ 新增条目", fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold, color = Color.White,
+                        )
+                    }
+                }
+            }
+            field?.itemType == "number" || arr.items.any { it is JNum || it is JBool } -> {
+                WhiteCard(contentPadding = 14.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        if (arr.items.isEmpty()) {
+                            Text("空列表", fontSize = 12.sp, color = TextSub)
+                        }
+                        arr.items.forEachIndexed { index, item ->
+                            key(index, item) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (item is JBool) {
+                                        Text(
+                                            "条目 ${index + 1}", fontSize = 13.sp,
+                                            color = TextMain,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        WebSwitch(checked = item.value) {
+                                            item.value = it
+                                            bump()
+                                        }
+                                    } else {
+                                        var text by remember(item) {
+                                            mutableStateOf(scalarText(item))
+                                        }
+                                        val valid = text.trim().let {
+                                            it.toLongOrNull() != null ||
+                                                it.toDoubleOrNull() != null
+                                        }
+                                        OutlinedTextField(
+                                            value = text,
+                                            onValueChange = { v ->
+                                                text = v
+                                                val t = v.trim()
+                                                if (t.toLongOrNull() != null ||
+                                                    t.toDoubleOrNull() != null
+                                                ) {
+                                                    arr.items[index] = JNum(t)
+                                                    bump()
+                                                }
+                                            },
+                                            singleLine = true,
+                                            isError = !valid,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Number,
+                                            ),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        Modifier.size(32.dp).clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                arr.items.removeAt(index)
+                                                bump()
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) { FormIcon("x", TextSub, 15.dp) }
+                                }
+                            }
+                        }
+                        var newItem by remember(arr) { mutableStateOf("") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = newItem, onValueChange = { newItem = it },
+                                placeholder = { Text("新增一个数字") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                enabled = newItem.trim().isNotBlank(),
+                                onClick = {
+                                    val t = newItem.trim()
+                                    if (t.toLongOrNull() == null &&
+                                        t.toDoubleOrNull() == null
+                                    ) {
+                                        Toast.makeText(
+                                            context, "不是有效数字",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        return@TextButton
+                                    }
+                                    arr.items.add(JNum(t))
+                                    newItem = ""
+                                    bump()
+                                },
+                            ) {
+                                Text(
+                                    "添加", color = TealDark,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            else -> WhiteCard(contentPadding = 14.dp) {
+                StringListEditor(arr = arr, tick = tick, bump = bump)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/**
+ * map 字段子页内容：键值行，值按实际形态编辑（标量弹窗、
+ * 字符串列表/对象进子页），可新增键、改键名、删键。
+ * 目录 field 带 groups 时值对象按嵌套分组渲染。
+ */
+@Composable
+private fun CatalogMapEditor(
+    obj: JObj,
+    field: CatField?,
+    tick: Int,
+    bump: () -> Unit,
+    sectionKey: String?,
+    pushFrame: (CatFrame) -> Unit,
+) {
+    @Suppress("UNUSED_EXPRESSION") tick
+    val context = LocalContext.current
+    var editKey by remember(obj) { mutableStateOf<String?>(null) }
+    var renameKey by remember(obj) { mutableStateOf<String?>(null) }
+    var showAdd by remember(obj) { mutableStateOf(false) }
+    val valueGroups = field?.groups ?: emptyList()
+
+    fun openValue(k: String) {
+        when (val v = obj.get(k)) {
+            is JObj -> pushFrame(CatObjFrame(k, v, valueGroups, sectionKey))
+            is JArr -> if (v.items.all { it is JStr }) {
+                pushFrame(CatListFrame(k, v, null, sectionKey))
+            } else {
+                pushFrame(CatGenericFrame(k, v, k))
+            }
+            null -> Unit
+            else -> editKey = k
+        }
+    }
+
+    editKey?.let { k ->
+        val v = obj.get(k)
+        when (v) {
+            is JBool -> CatOptionDialog(
+                title = k,
+                options = listOf(CatOption("true", "开启"), CatOption("false", "关闭")),
+                currentValue = v.value.toString(),
+                allowClear = false,
+                onPick = { opt ->
+                    v.value = opt.value == "true"
+                    bump()
+                    editKey = null
+                },
+                onClear = {},
+                onDismiss = { editKey = null },
+            )
+            JNull -> CatOptionDialog(
+                title = k,
+                options = listOf(
+                    CatOption("text", "改为文本"),
+                    CatOption("list", "改为字符串列表"),
+                    CatOption("object", "改为对象"),
+                ),
+                currentValue = null,
+                allowClear = false,
+                onPick = { opt ->
+                    obj.set(
+                        k, when (opt.value) {
+                            "list" -> JArr()
+                            "object" -> JObj()
+                            else -> JStr("")
+                        }
+                    )
+                    bump()
+                    editKey = null
+                    if (opt.value != "text") openValue(k)
+                },
+                onClear = {},
+                onDismiss = { editKey = null },
+            )
+            else -> CatTextDialog(
+                title = k,
+                initial = scalarText(v),
+                isNumber = v is JNum,
+                onConfirm = { raw ->
+                    obj.set(k, if (v is JNum) JNum(raw) else JStr(raw))
+                    bump()
+                    editKey = null
+                },
+                onDismiss = { editKey = null },
+            )
+        }
+    }
+
+    renameKey?.let { k ->
+        CatTextDialog(
+            title = "改键名",
+            initial = k,
+            isNumber = false,
+            confirmLabel = "改名",
+            onConfirm = { raw ->
+                val newKey = raw.trim()
+                when {
+                    newKey.isBlank() -> Toast.makeText(
+                        context, "键名不能为空", Toast.LENGTH_SHORT,
+                    ).show()
+                    newKey != k && obj.has(newKey) -> Toast.makeText(
+                        context, "已存在键「$newKey」", Toast.LENGTH_SHORT,
+                    ).show()
+                    else -> {
+                        obj.renameKey(k, newKey)
+                        bump()
+                        renameKey = null
+                    }
+                }
+            },
+            onDismiss = { renameKey = null },
+        )
+    }
+
+    if (showAdd) {
+        var newKey by remember { mutableStateOf("") }
+        var newType by remember {
+            mutableStateOf(if (valueGroups.isNotEmpty()) "对象" else "文本")
+        }
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            title = { Text("新增键值") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newKey, onValueChange = { newKey = it },
+                        label = { Text("键名") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf("文本", "数字", "开关", "字符串列表", "对象").forEach { t ->
+                            val on = t == newType
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (on) SoftColor
+                                        else BorderColor.copy(alpha = 0.35f)
+                                    )
+                                    .clickable { newType = t }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    t, fontSize = 12.sp,
+                                    color = if (on) TealDark else TextSub,
+                                    fontWeight = if (on) FontWeight.SemiBold
+                                    else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newKey.trim().isNotBlank(),
+                    onClick = {
+                        val k = newKey.trim()
+                        if (obj.has(k)) {
+                            Toast.makeText(
+                                context, "已存在键「$k」", Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        obj.set(
+                            k, when (newType) {
+                                "数字" -> JNum("0")
+                                "开关" -> JBool(false)
+                                "字符串列表" -> JArr()
+                                "对象" -> JObj()
+                                else -> JStr("")
+                            }
+                        )
+                        showAdd = false
+                        bump()
+                        if (newType == "字符串列表" || newType == "对象") openValue(k)
+                        else editKey = k
+                    },
+                ) { Text("添加", color = TealDark, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdd = false }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (obj.entries.isEmpty()) {
+            WhiteCard(contentPadding = 14.dp) {
+                Text("暂无键值，点下方新增。", fontSize = 13.sp, color = TextSub)
+            }
+        }
+        obj.keys().forEach { k ->
+            key(k) {
+                val v = obj.get(k) ?: return@key
+                WhiteCard(
+                    modifier = Modifier.clickable { openValue(k) },
+                    contentPadding = 14.dp,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                k, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, fontFamily = FontFamily.Monospace,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                genericValueSummary(v), fontSize = 12.sp,
+                                color = TextSub, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.size(32.dp).clip(RoundedCornerShape(50))
+                                .clickable { renameKey = k },
+                            contentAlignment = Alignment.Center,
+                        ) { LineIcon("edit", TextSub, 15.dp) }
+                        Box(
+                            Modifier.size(32.dp).clip(RoundedCornerShape(50))
+                                .clickable {
+                                    obj.remove(k)
+                                    bump()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) { FormIcon("x", TextSub, 14.dp) }
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Teal)
+                .clickable { showAdd = true }
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "+ 新增键值", fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold, color = Color.White,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/**
+ * payload 子页内容：proxy-providers 的 payload 是节点列表，条目进
+ * proxies 协议表单（新建选协议、已有锁定）；rule-providers 的
+ * payload 是规则字符串列表。形态对不上走通用编辑不丢数据。
+ */
+@Composable
+private fun CatalogPayloadEditor(
+    arr: JArr,
+    sectionKey: String?,
+    fieldKey: String,
+    catalog: FieldCatalog,
+    tick: Int,
+    bump: () -> Unit,
+    pushFrame: (CatFrame) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    @Suppress("UNUSED_EXPRESSION") tick
+    val allStrings = arr.items.all { it is JStr }
+    val allObjects = arr.items.all { it is JObj }
+    when {
+        // wireguard peers 等非 provider payload：对象列表通用编辑，
+        // 不是代理节点，不套协议表单
+        !(sectionKey == "proxy-providers" && fieldKey == "payload") &&
+            !(sectionKey == "rule-providers" && allStrings) -> Column(modifier) {
+            Box(Modifier.weight(1f)) {
+                CatalogListEditor(
+                    arr = arr, field = null, tick = tick, bump = bump,
+                    sectionKey = sectionKey, pushFrame = pushFrame,
+                )
+            }
+        }
+        sectionKey == "rule-providers" && allStrings -> Column(
+            modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            WhiteCard(contentPadding = 14.dp) {
+                StringListEditor(arr = arr, tick = tick, bump = bump)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        allObjects && sectionKey != "rule-providers" -> {
+            val proxiesMeta = SECTION_METAS.first { it.key == "proxies" }
+            EntryListEditor(
+                meta = proxiesMeta, arr = arr, tick = tick, bump = bump,
+                onOpenEntry = { index ->
+                    val entry = arr.items.getOrNull(index) as? JObj
+                    if (entry != null) {
+                        val type = entry.str("type")
+                        pushFrame(
+                            CatObjFrame(
+                                entry.str("name").ifBlank { "节点 ${index + 1}" },
+                                entry, catalog.proxyGroups(type), "proxies",
+                                lockedType = type.isNotBlank(),
+                                protectName = true,
+                            )
+                        )
+                    }
+                },
+                protocolOptions = catalog.protocolOptions().takeIf { it.isNotEmpty() },
+                modifier = modifier,
+            )
+        }
+        else -> Column(
+            modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            NoticeBox(
+                listOf("payload 内容形态与预期不一致，已用通用编辑，原文不会丢。"),
+                danger = false,
+            )
+            WhiteCard(contentPadding = 14.dp) {
+                GenericListEditor(
+                    arr = arr, tick = tick, bump = bump, depth = 0,
+                    keyName = "payload",
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** 目录子页（object/list/map/payload/通用容器），顶栏保存全程保留。 */
+@Composable
+private fun CatFramePage(
+    frame: CatFrame,
+    meta: SectionMeta,
+    catalog: FieldCatalog,
+    tick: Int,
+    bump: () -> Unit,
+    dirty: Boolean,
+    saveErrors: List<String>,
+    pushFrame: (CatFrame) -> Unit,
+    onBack: () -> Unit,
+    saveButton: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        EditorTopBar(
+            title = frame.title,
+            subtitle = "${meta.title} · 草稿${if (dirty) "（未保存）" else ""}",
+            onBack = onBack,
+        ) { saveButton() }
+        if (saveErrors.isNotEmpty()) {
+            NoticeBox(saveErrors, danger = true)
+            Spacer(Modifier.height(10.dp))
+        }
+        when (frame) {
+            is CatObjFrame -> Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CatalogObjFields(
+                    obj = frame.obj, groups = frame.groups, tick = tick,
+                    bump = bump, catalog = catalog,
+                    sectionKey = frame.sectionKey,
+                    lockedType = frame.lockedType,
+                    protectName = frame.protectName,
+                    onNameRenamed = frame.onNameRenamed,
+                    pushFrame = pushFrame,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            is CatListFrame -> Box(Modifier.weight(1f)) {
+                CatalogListEditor(
+                    arr = frame.arr, field = frame.field, tick = tick,
+                    bump = bump, sectionKey = frame.sectionKey ?: meta.key,
+                    pushFrame = pushFrame,
+                )
+            }
+            is CatMapFrame -> Box(Modifier.weight(1f)) {
+                CatalogMapEditor(
+                    obj = frame.obj, field = frame.field, tick = tick,
+                    bump = bump, sectionKey = frame.sectionKey,
+                    pushFrame = pushFrame,
+                )
+            }
+            is CatPayloadFrame -> CatalogPayloadEditor(
+                arr = frame.arr, sectionKey = frame.sectionKey,
+                fieldKey = frame.fieldKey,
+                catalog = catalog, tick = tick, bump = bump,
+                pushFrame = pushFrame, modifier = Modifier.weight(1f),
+            )
+            is CatGenericFrame -> Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WhiteCard(contentPadding = 14.dp) {
+                    ValueEditor(
+                        value = frame.value, tick = tick, bump = bump, depth = 0,
+                        keyName = frame.keyName,
+                        onReplace = { bump() },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 条目列表
 
-private fun entrySummary(meta: SectionMeta, obj: JObj): String {
+/**
+ * 条目一行摘要。[synced] 为同步自订阅链接的代理集合条目时
+ * 不把 url 拼进摘要——真实链接不出现在列表里。
+ */
+private fun entrySummary(meta: SectionMeta, obj: JObj, synced: Boolean = false): String {
     val type = obj.str("type")
     val parts = mutableListOf<String>()
     if (type.isNotBlank()) parts.add(type)
@@ -1842,7 +4211,7 @@ private fun entrySummary(meta: SectionMeta, obj: JObj): String {
         }
         "proxy-providers", "rule-providers" -> {
             val url = obj.str("url")
-            if (url.isNotBlank()) parts.add(url)
+            if (url.isNotBlank() && !synced) parts.add(url)
             val behavior = obj.str("behavior")
             if (behavior.isNotBlank()) parts.add(behavior)
         }
@@ -2060,6 +4429,8 @@ private fun EntryListEditor(
     onOpenEntry: (Int) -> Unit,
     footer: (@Composable (String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** 目录给的类型/协议选项：非空时新增条目 type 改中文选择。 */
+    protocolOptions: List<CatOption>? = null,
 ) {
     @Suppress("UNUSED_EXPRESSION") tick
     val context = LocalContext.current
@@ -2067,6 +4438,7 @@ private fun EntryListEditor(
     var showAdd by remember { mutableStateOf(false) }
     var addName by remember { mutableStateOf("") }
     var addType by remember { mutableStateOf("") }
+    var showTypePicker by remember { mutableStateOf(false) }
     var deletingIndex by remember { mutableStateOf<Int?>(null) }
 
     val indexed = arr.items.mapIndexed { i, v -> i to (v as? JObj) }
@@ -2088,20 +4460,52 @@ private fun EntryListEditor(
                         label = { Text("名称 name") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = addType, onValueChange = { addType = it },
-                        label = {
-                            Text(
-                                when (meta.key) {
-                                    "proxies" -> "类型 type（如 ss/vmess/trojan）"
-                                    "proxy-groups" -> "类型 type（如 select/url-test）"
-                                    else -> "类型 type（如 socks/http/mixed）"
-                                }
-                            )
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (protocolOptions != null) {
+                        // 新建时选协议/类型（中文名），已有条目不可改
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(SoftColor.copy(alpha = 0.55f))
+                                .clickable { showTypePicker = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (meta.key == "proxies") "协议" else "类型",
+                                    fontSize = 12.sp, color = TextSub,
+                                )
+                                val chosen = protocolOptions
+                                    .firstOrNull { it.value == addType }
+                                Text(
+                                    chosen?.let { "${it.label}（${it.value}）" }
+                                        ?: if (meta.key == "proxies") {
+                                            "选择协议"
+                                        } else {
+                                            "选择类型"
+                                        },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (chosen != null) TextMain else TextSub,
+                                )
+                            }
+                            LineIcon("chevDown", TextSub, 16.dp)
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = addType, onValueChange = { addType = it },
+                            label = {
+                                Text(
+                                    when (meta.key) {
+                                        "proxies" -> "类型 type（如 ss/vmess/trojan）"
+                                        "proxy-groups" -> "类型 type（如 select/url-test）"
+                                        else -> "类型 type（如 socks/http/mixed）"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Text(
                         "先建 name+type 最小条目，添加后点进条目补齐其余字段，保存才写回。",
                         fontSize = 12.sp, color = TextSub,
@@ -2134,6 +4538,21 @@ private fun EntryListEditor(
             dismissButton = {
                 TextButton(onClick = { showAdd = false }) { Text("取消", color = TextSub) }
             },
+        )
+    }
+
+    if (showTypePicker && protocolOptions != null) {
+        CatOptionDialog(
+            title = if (meta.key == "proxies") "选择协议" else "选择类型",
+            options = protocolOptions,
+            currentValue = addType.ifBlank { null },
+            allowClear = false,
+            onPick = { opt ->
+                addType = opt.value
+                showTypePicker = false
+            },
+            onClear = {},
+            onDismiss = { showTypePicker = false },
         )
     }
 
@@ -2269,6 +4688,12 @@ private fun MapEntryListEditor(
     onOpenEntry: (String) -> Unit,
     footer: (@Composable (String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** 同步自订阅链接的条目键名：加徽标、摘要不显示链接、删除多警告。 */
+    syncedKeys: Set<String> = emptySet(),
+    /** 目录给的类型选项：非空时新增条目 type 改中文选择。 */
+    typeOptions: List<CatOption>? = null,
+    /** 规则目录（sub-rules 条目编辑用）。 */
+    ruleSection: CatSection? = null,
 ) {
     @Suppress("UNUSED_EXPRESSION") tick
     val context = LocalContext.current
@@ -2277,6 +4702,7 @@ private fun MapEntryListEditor(
     var addName by remember { mutableStateOf("") }
     var addType by remember { mutableStateOf("") }
     var deletingKey by remember { mutableStateOf<String?>(null) }
+    var showTypePicker by remember { mutableStateOf(false) }
     // sub-rules 条目内嵌规则编辑（不进字段页）
     var openSubRulesKey by remember { mutableStateOf<String?>(null) }
 
@@ -2297,20 +4723,48 @@ private fun MapEntryListEditor(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (meta.kind == SectionKind.MAP_OBJ) {
-                        OutlinedTextField(
-                            value = addType, onValueChange = { addType = it },
-                            label = {
-                                Text(
-                                    if (meta.key == "rule-providers") {
-                                        "类型 type（如 http/file/inline）"
-                                    } else {
-                                        "类型 type（如 http/file）"
-                                    }
-                                )
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (typeOptions != null) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SoftColor.copy(alpha = 0.55f))
+                                    .clickable { showTypePicker = true }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "类型", fontSize = 12.sp, color = TextSub,
+                                    )
+                                    val chosen = typeOptions
+                                        .firstOrNull { it.value == addType }
+                                    Text(
+                                        chosen?.let { "${it.label}（${it.value}）" }
+                                            ?: "选择类型",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (chosen != null) TextMain
+                                        else TextSub,
+                                    )
+                                }
+                                LineIcon("chevDown", TextSub, 16.dp)
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = addType, onValueChange = { addType = it },
+                                label = {
+                                    Text(
+                                        if (meta.key == "rule-providers") {
+                                            "类型 type（如 http/file/inline）"
+                                        } else {
+                                            "类型 type（如 http/file）"
+                                        }
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     Text(
                         "添加后点进条目补齐字段，保存才写回。",
@@ -2355,6 +4809,21 @@ private fun MapEntryListEditor(
         )
     }
 
+    if (showTypePicker && typeOptions != null) {
+        CatOptionDialog(
+            title = "选择类型",
+            options = typeOptions,
+            currentValue = addType.ifBlank { null },
+            allowClear = false,
+            onPick = { opt ->
+                addType = opt.value
+                showTypePicker = false
+            },
+            onClear = {},
+            onDismiss = { showTypePicker = false },
+        )
+    }
+
     deletingKey?.let { k ->
         AlertDialog(
             onDismissRequest = { deletingKey = null },
@@ -2362,7 +4831,13 @@ private fun MapEntryListEditor(
             text = {
                 Text(
                     "确定从草稿删除「$k」吗？保存后生效，" +
-                        "引用它的代理组/规则会在保存校验时提示。",
+                        "引用它的代理组/规则会在保存校验时提示。" +
+                        if (k in syncedKeys) {
+                            "该条目同步自基本信息订阅链接，删除保存后" +
+                                "会清空基本信息订阅链接。"
+                        } else {
+                            ""
+                        },
                     color = TextSub,
                 )
             },
@@ -2402,7 +4877,10 @@ private fun MapEntryListEditor(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                RulesEditor(arr = subArr, tick = tick, bump = bump, modifier = Modifier.weight(1f))
+                RulesEditor(
+                    arr = subArr, tick = tick, bump = bump,
+                    modifier = Modifier.weight(1f), ruleSection = ruleSection,
+                )
             }
             return
         }
@@ -2467,15 +4945,36 @@ private fun MapEntryListEditor(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    k, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                                    color = TextMain, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        k, fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextMain, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (k in syncedKeys) {
+                                        Spacer(Modifier.width(7.dp))
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(50))
+                                                .background(SoftColor)
+                                                .padding(
+                                                    horizontal = 8.dp, vertical = 2.dp,
+                                                )
+                                        ) {
+                                            Text(
+                                                "同步自订阅链接", fontSize = 11.sp,
+                                                color = TealDark,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
                                 val summary = when {
                                     meta.kind == SectionKind.MAP_RULES ->
                                         "${(value as? JArr)?.items?.size ?: 0} 条规则"
-                                    value is JObj -> entrySummary(meta, value)
+                                    value is JObj ->
+                                        entrySummary(meta, value, synced = k in syncedKeys)
                                     else -> ""
                                 }
                                 if (summary.isNotBlank()) {
@@ -2514,13 +5013,336 @@ private fun MapEntryListEditor(
     }
 }
 
-/** rules / sub-rules 条目：字符串规则列表，增删改 + 上下移 + 搜索。 */
+/** 规则字符串拆解结果（类型,匹配值,目标,选项...）。 */
+private class ParsedRule(
+    val type: String,
+    val value: String,
+    val target: String,
+    val options: List<String>,
+)
+
+/** 逻辑规则（AND/OR/NOT 含括号逗号）不拆结构化，走原文模式防拆坏。 */
+private fun ruleIsStructured(text: String): Boolean {
+    val type = text.substringBefore(',').trim().uppercase()
+    return type !in listOf("AND", "OR", "NOT") && !text.contains('(')
+}
+
+private fun parseRuleParts(text: String, types: List<CatRuleType>): ParsedRule {
+    val parts = text.split(',').map { it.trim() }
+    val type = parts.getOrNull(0) ?: ""
+    val meta = types.firstOrNull { it.value.equals(type, ignoreCase = true) }
+    val needsValue = meta?.needsValue ?: true
+    val needsTarget = meta?.needsTarget ?: true
+    var idx = 1
+    val value = if (needsValue) parts.getOrNull(idx++).orEmpty() else ""
+    val target = if (needsTarget) parts.getOrNull(idx++).orEmpty() else ""
+    val options = if (idx < parts.size) parts.subList(idx, parts.size)
+        .filter { it.isNotBlank() } else emptyList()
+    return ParsedRule(type, value, target, options)
+}
+
+private fun composeRuleText(
+    meta: CatRuleType?,
+    type: String,
+    value: String,
+    target: String,
+    options: List<String>,
+): String {
+    val parts = mutableListOf(type.trim())
+    if (meta?.needsValue != false && value.isNotBlank()) parts.add(value.trim())
+    if (meta?.needsTarget != false && target.isNotBlank()) parts.add(target.trim())
+    parts.addAll(options.filter { it.isNotBlank() })
+    return parts.joinToString(",")
+}
+
+/**
+ * 规则新增/编辑弹窗：目录类型中文选择 + 匹配值 + 目标 + 选项
+ * 多选，带原文模式兜底（逻辑规则/未知形态不拆）。新增时可选
+ * 加到顶部/末尾（规则顺序决定匹配优先级）。
+ */
+@Composable
+private fun RuleEditDialog(
+    initialText: String?,
+    ruleSection: CatSection,
+    onConfirm: (text: String, atTop: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val isAdd = initialText == null
+    val parsed = remember {
+        parseRuleParts(initialText ?: "", ruleSection.ruleTypes)
+    }
+    var structured by remember {
+        mutableStateOf(initialText == null || ruleIsStructured(initialText))
+    }
+    var typeValue by remember {
+        mutableStateOf(
+            parsed.type.ifBlank { ruleSection.ruleTypes.firstOrNull()?.value ?: "" }
+        )
+    }
+    var valueText by remember { mutableStateOf(parsed.value) }
+    var targetText by remember { mutableStateOf(parsed.target) }
+    var selectedOptions by remember { mutableStateOf(parsed.options.toSet()) }
+    var rawText by remember { mutableStateOf(initialText ?: "") }
+    var atTop by remember { mutableStateOf(false) }
+    var showTypePicker by remember { mutableStateOf(false) }
+
+    val typeMeta = ruleSection.ruleTypes
+        .firstOrNull { it.value.equals(typeValue, ignoreCase = true) }
+    // 选项展示顺序：目录选项在前，原文里目录外的选项保留在后
+    val allOptions = ruleSection.ruleOptions +
+        parsed.options.filter { o -> ruleSection.ruleOptions.none { it.value == o } }
+            .map { CatOption(it, it) }
+    val composed = composeRuleText(
+        typeMeta, typeValue, valueText, targetText,
+        allOptions.map { it.value }.filter { it in selectedOptions },
+    )
+
+    if (showTypePicker) {
+        CatOptionDialog(
+            title = "规则类型",
+            options = ruleSection.ruleTypes.map {
+                CatOption(it.value, it.label, it.desc)
+            },
+            currentValue = typeValue,
+            allowClear = false,
+            onPick = { opt ->
+                typeValue = opt.value
+                showTypePicker = false
+            },
+            onClear = {},
+            onDismiss = { showTypePicker = false },
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isAdd) "新增规则" else "编辑规则") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    listOf(true to "结构化", false to "原文").forEach { (mode, label) ->
+                        val on = structured == mode
+                        Box(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(
+                                    if (on) SoftColor
+                                    else BorderColor.copy(alpha = 0.35f)
+                                )
+                                .clickable {
+                                    if (mode && rawText.isNotBlank() &&
+                                        ruleIsStructured(rawText)
+                                    ) {
+                                        val p = parseRuleParts(
+                                            rawText, ruleSection.ruleTypes,
+                                        )
+                                        typeValue = p.type
+                                        valueText = p.value
+                                        targetText = p.target
+                                        selectedOptions = p.options.toSet()
+                                    }
+                                    if (!mode) rawText = composed
+                                    structured = mode
+                                }
+                                .padding(horizontal = 13.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                label, fontSize = 13.sp,
+                                color = if (on) TealDark else TextSub,
+                                fontWeight = if (on) FontWeight.SemiBold
+                                else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                if (structured) {
+                    Text(
+                        "类型", fontSize = 12.sp, color = TextSub,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(SoftColor.copy(alpha = 0.55f))
+                            .clickable { showTypePicker = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                typeMeta?.label ?: typeValue.ifBlank { "选择类型" },
+                                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain,
+                            )
+                            val sub = listOf(typeValue, typeMeta?.desc ?: "")
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                            if (sub.isNotBlank()) {
+                                Text(sub, fontSize = 12.sp, color = TextSub)
+                            }
+                        }
+                        LineIcon("chevDown", TextSub, 16.dp)
+                    }
+                    if (typeMeta?.needsValue != false) {
+                        OutlinedTextField(
+                            value = valueText, onValueChange = { valueText = it },
+                            label = { Text("匹配值") },
+                            placeholder = { Text("如 example.com / 192.168.0.0/16") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (typeMeta?.needsTarget != false) {
+                        OutlinedTextField(
+                            value = targetText, onValueChange = { targetText = it },
+                            label = { Text("目标（代理组 / 节点 / DIRECT / REJECT）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (allOptions.isNotEmpty()) {
+                        Text("选项", fontSize = 12.sp, color = TextSub)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            allOptions.forEach { opt ->
+                                val on = opt.value in selectedOptions
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (on) SoftColor.copy(alpha = 0.7f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            selectedOptions = if (on) {
+                                                selectedOptions - opt.value
+                                            } else {
+                                                selectedOptions + opt.value
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            opt.label, fontSize = 14.sp,
+                                            color = TextMain,
+                                        )
+                                        val sub = listOf(opt.value, opt.desc)
+                                            .filter {
+                                                it.isNotBlank() && it != opt.label
+                                            }
+                                            .joinToString(" · ")
+                                        if (sub.isNotBlank()) {
+                                            Text(
+                                                sub, fontSize = 12.sp, color = TextSub,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        if (on) "✓" else "○", fontSize = 16.sp,
+                                        color = if (on) TealDark else TextSub,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        composed, fontSize = 12.sp, color = TextSub,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = rawText, onValueChange = { rawText = it },
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT",
+                        fontSize = 12.sp, color = TextSub,
+                    )
+                }
+                if (isAdd) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf(false to "加到末尾", true to "加到顶部").forEach { (pos, label) ->
+                            val on = atTop == pos
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (on) SoftColor
+                                        else BorderColor.copy(alpha = 0.35f)
+                                    )
+                                    .clickable { atTop = pos }
+                                    .padding(horizontal = 13.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    label, fontSize = 13.sp,
+                                    color = if (on) TealDark else TextSub,
+                                    fontWeight = if (on) FontWeight.SemiBold
+                                    else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (structured) {
+                    when {
+                        typeValue.isBlank() -> Toast.makeText(
+                            context, "先选规则类型", Toast.LENGTH_SHORT,
+                        ).show()
+                        typeMeta?.needsValue != false && valueText.isBlank() ->
+                            Toast.makeText(
+                                context, "匹配值不能为空", Toast.LENGTH_SHORT,
+                            ).show()
+                        typeMeta?.needsTarget != false && targetText.isBlank() ->
+                            Toast.makeText(
+                                context, "目标不能为空", Toast.LENGTH_SHORT,
+                            ).show()
+                        valueText.contains(',') || targetText.contains(',') ->
+                            Toast.makeText(
+                                context, "匹配值/目标含逗号，请用原文模式",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        else -> onConfirm(composed, atTop)
+                    }
+                } else {
+                    if (rawText.isBlank()) {
+                        Toast.makeText(
+                            context, "规则不能为空", Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        onConfirm(rawText.trim(), atTop)
+                    }
+                }
+            }) {
+                Text(
+                    if (isAdd) "添加" else "确定",
+                    color = TealDark, fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = TextSub) }
+        },
+    )
+}
+
+/**
+ * rules / sub-rules 条目：字符串规则列表，增删改 + 上下移 + 搜索。
+ * 有目录（ruleSection）时新增/编辑走结构化弹窗（中文类型+值+
+ * 目标+选项），无目录回退原文输入。
+ */
 @Composable
 private fun RulesEditor(
     arr: JArr,
     tick: Int,
     bump: () -> Unit,
     modifier: Modifier = Modifier,
+    ruleSection: CatSection? = null,
 ) {
     @Suppress("UNUSED_EXPRESSION") tick
     var query by remember(arr) { mutableStateOf("") }
@@ -2528,47 +5350,79 @@ private fun RulesEditor(
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var editText by remember { mutableStateOf("") }
     var deletingIndex by remember { mutableStateOf<Int?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
 
     val indexed = arr.items.mapIndexed { i, v -> i to ((v as? JStr)?.value ?: "") }
     val filtered = if (query.isBlank()) indexed
     else indexed.filter { it.second.contains(query.trim(), ignoreCase = true) }
     val searching = query.isNotBlank()
 
-    editingIndex?.let { idx ->
-        AlertDialog(
-            onDismissRequest = { editingIndex = null },
-            title = { Text("编辑规则 ${idx + 1}") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = editText, onValueChange = { editText = it },
-                        singleLine = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT",
-                        fontSize = 12.sp, color = TextSub,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
+    if (showAddDialog && ruleSection != null) {
+        RuleEditDialog(
+            initialText = null,
+            ruleSection = ruleSection,
+            onConfirm = { text, atTop ->
+                if (atTop) arr.items.add(0, JStr(text)) else arr.items.add(JStr(text))
+                showAddDialog = false
+                bump()
             },
-            confirmButton = {
-                TextButton(
-                    enabled = editText.trim().isNotBlank(),
-                    onClick = {
-                        val item = arr.items.getOrNull(idx) as? JStr
-                        if (item != null) {
-                            item.value = editText.trim()
-                            bump()
-                        }
-                        editingIndex = null
-                    },
-                ) { Text("确定", color = TealDark, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingIndex = null }) { Text("取消", color = TextSub) }
-            },
+            onDismiss = { showAddDialog = false },
         )
+    }
+
+    editingIndex?.let { idx ->
+        if (ruleSection != null) {
+            RuleEditDialog(
+                initialText = (arr.items.getOrNull(idx) as? JStr)?.value ?: "",
+                ruleSection = ruleSection,
+                onConfirm = { text, _ ->
+                    val item = arr.items.getOrNull(idx) as? JStr
+                    if (item != null) {
+                        item.value = text
+                        bump()
+                    }
+                    editingIndex = null
+                },
+                onDismiss = { editingIndex = null },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { editingIndex = null },
+                title = { Text("编辑规则 ${idx + 1}") },
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = editText, onValueChange = { editText = it },
+                            singleLine = false,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT",
+                            fontSize = 12.sp, color = TextSub,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = editText.trim().isNotBlank(),
+                        onClick = {
+                            val item = arr.items.getOrNull(idx) as? JStr
+                            if (item != null) {
+                                item.value = editText.trim()
+                                bump()
+                            }
+                            editingIndex = null
+                        },
+                    ) { Text("确定", color = TealDark, fontWeight = FontWeight.SemiBold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingIndex = null }) {
+                        Text("取消", color = TextSub)
+                    }
+                },
+            )
+        }
     }
 
     deletingIndex?.let { idx ->
@@ -2585,7 +5439,9 @@ private fun RulesEditor(
                 }) { Text("删除", color = Color(0xFFC62828)) }
             },
             dismissButton = {
-                TextButton(onClick = { deletingIndex = null }) { Text("取消", color = TextSub) }
+                TextButton(onClick = { deletingIndex = null }) {
+                    Text("取消", color = TextSub)
+                }
             },
         )
     }
@@ -2598,30 +5454,54 @@ private fun RulesEditor(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = newRule, onValueChange = { newRule = it },
-                placeholder = { Text("新增规则，如 MATCH,DIRECT") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            TextButton(
-                enabled = newRule.trim().isNotBlank(),
-                onClick = {
-                    arr.items.add(0, JStr(newRule.trim()))
-                    newRule = ""
-                    bump()
-                },
-            ) { Text("加到顶部", color = TealDark, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
-            TextButton(
-                enabled = newRule.trim().isNotBlank(),
-                onClick = {
-                    arr.items.add(JStr(newRule.trim()))
-                    newRule = ""
-                    bump()
-                },
-            ) { Text("加到末尾", color = TealDark, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+        if (ruleSection != null) {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Teal)
+                    .clickable { showAddDialog = true }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "+ 新增规则", fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, color = Color.White,
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newRule, onValueChange = { newRule = it },
+                    placeholder = { Text("新增规则，如 MATCH,DIRECT") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    enabled = newRule.trim().isNotBlank(),
+                    onClick = {
+                        arr.items.add(0, JStr(newRule.trim()))
+                        newRule = ""
+                        bump()
+                    },
+                ) {
+                    Text(
+                        "加到顶部", color = TealDark,
+                        fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    )
+                }
+                TextButton(
+                    enabled = newRule.trim().isNotBlank(),
+                    onClick = {
+                        arr.items.add(JStr(newRule.trim()))
+                        newRule = ""
+                        bump()
+                    },
+                ) {
+                    Text(
+                        "加到末尾", color = TealDark,
+                        fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    )
+                }
+            }
         }
         if (searching) {
             Text(
@@ -2649,7 +5529,10 @@ private fun RulesEditor(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(CardColor)
-                            .border(1.dp, BorderColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .border(
+                                1.dp, BorderColor.copy(alpha = 0.6f),
+                                RoundedCornerShape(14.dp),
+                            )
                             .clickable {
                                 editingIndex = index
                                 editText = rule
@@ -2662,11 +5545,24 @@ private fun RulesEditor(
                             fontSize = 11.sp, color = TextSub,
                             modifier = Modifier.width(34.dp),
                         )
-                        Text(
-                            rule, fontSize = 12.5.sp, color = TextMain,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                rule, fontSize = 12.5.sp, color = TextMain,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            val typeLabel = ruleSection?.ruleTypes?.firstOrNull {
+                                it.value.equals(
+                                    rule.substringBefore(',').trim(),
+                                    ignoreCase = true,
+                                )
+                            }?.label
+                            if (!typeLabel.isNullOrBlank()) {
+                                Text(
+                                    typeLabel, fontSize = 11.sp, color = TextSub,
+                                    modifier = Modifier.padding(top = 1.dp),
+                                )
+                            }
+                        }
                         Spacer(Modifier.width(6.dp))
                         EntryRowActions(
                             canUp = !searching && index > 0,

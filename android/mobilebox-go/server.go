@@ -67,6 +67,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 			"uploadTotal":   conns.uploadTotal,
 			"connections":   conns.count,
 		})
+	case path == "/api/field-catalog" && method == http.MethodGet:
+		handleFieldCatalog(w, r)
 	case path == "/api/diagnose" && method == http.MethodGet:
 		s.handleDiagnose(w, r)
 	case path == "/api/connections" && method == http.MethodGet:

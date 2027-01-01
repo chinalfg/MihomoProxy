@@ -552,8 +552,11 @@ func kernelGroupConfigured(ks map[string]any, key string) bool {
 // config. DNS and sniffer apply independently: a group the user never saved
 // (per-tab) leaves the profile's own section untouched.
 func applyKernelSettings(doc map[string]any, ks map[string]any) {
-	// 选项组带默认值（阻止 QUIC 开），没保存过也下发，ks 为空同样走。
-	applyKernelOptions(doc, ks)
+	// 选项组只在用户明确保存过时下发：没保存过不拿内置默认
+	// （阻止 QUIC/跳过证书）盖配置，有配置必须走配置。
+	if kernelGroupConfigured(ks, "options_configured") {
+		applyKernelOptions(doc, ks)
+	}
 	if len(ks) == 0 {
 		return
 	}
@@ -635,11 +638,19 @@ func applyKernelSniffer(doc map[string]any, ks map[string]any) {
 	if !ok {
 		return
 	}
+	// 合并而非整段替换：配置的 parse-pure-ip / force-dns-mapping /
+	// skip-domain / force-domain 等域名项保留，App 设置只覆盖
+	// enable / override-destination / sniff 协议端口。
+	sniff, _ := doc["sniffer"].(map[string]any)
+	if sniff == nil {
+		sniff = map[string]any{}
+	}
 	if !on {
-		doc["sniffer"] = map[string]any{"enable": false}
+		sniff["enable"] = false
+		doc["sniffer"] = sniff
 		return
 	}
-	sniff := map[string]any{"enable": true}
+	sniff["enable"] = true
 	if v, ok := ks["sniffer_override"].(bool); ok {
 		sniff["override-destination"] = v
 	}
@@ -668,7 +679,8 @@ func applyKernelSniffer(doc map[string]any, ks map[string]any) {
 //     的同类规则不动。
 //   - 本机未信任时也解密：内核没有 MITM，不下发，前端禁用如实标注。
 //
-// 未保存过按默认值：阻止 QUIC 开、其余关。
+// 仅 options_configured 时调用（用户明确开启覆盖）；组内未写项按
+// 界面默认值。
 func applyKernelOptions(doc map[string]any, ks map[string]any) {
 	optBool := func(key string, def bool) bool {
 		if v, ok := ks[key].(bool); ok {
@@ -1120,7 +1132,9 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	if _, ok := doc["mixed-port"]; !ok {
 		doc["mixed-port"] = 7890
 	}
-	doc["allow-lan"] = false
+	if _, ok := doc["allow-lan"]; !ok {
+		doc["allow-lan"] = false
+	}
 	if _, ok := doc["ipv6"]; !ok {
 		doc["ipv6"] = true
 	}
@@ -1129,37 +1143,30 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	if dns == nil {
 		dns = map[string]any{}
 	}
+	// DNS 跟随配置：nameserver/enhanced-mode/fake-ip-range 等原样下发，
+	// 只强制 TUN 必需的 enable=true（配置写 enable:false 也强制开，
+	// 界面经 dns_enable_forced 明示，不静默）与缺省 listen。
+	// 不再注入内置 enhanced-mode/fake-ip 网段盖住配置。
 	dns["enable"] = true
 	if _, ok := dns["listen"]; !ok {
 		dns["listen"] = "127.0.0.1:1053"
-	}
-	if _, ok := dns["enhanced-mode"]; !ok {
-		if _, ok2 := dns["fake-ip"]; !ok2 {
-			dns["enhanced-mode"] = "fake-ip"
-		}
-	}
-	if _, ok := dns["fake-ip-range"]; !ok {
-		dns["fake-ip-range"] = "198.18.0.1/16"
-	}
-	if _, ok := dns["fake-ip-range6"]; !ok {
-		dns["fake-ip-range6"] = "fc00::1/18"
 	}
 	doc["dns"] = dns
 	for k, v := range opts.overrides {
 		doc[k] = v
 	}
-	// 内置完整配置默认 log-level: silent/空会让日志页永远抓不到内核输出；
-	// 用户自己通过设置改过日志等级则保留。
+	// log-level 跟随配置（含 silent）；配置没写才补 info 让日志页有输出。
 	if _, set := opts.overrides["log-level"]; !set {
-		if lv, _ := doc["log-level"].(string); strings.TrimSpace(lv) == "" || strings.EqualFold(strings.TrimSpace(lv), "silent") {
+		if lv, _ := doc["log-level"].(string); strings.TrimSpace(lv) == "" {
 			doc["log-level"] = "info"
 		}
 	}
 	applyKernelSettings(doc, opts.kernel)
 	if on, _ := doc["allow-lan"].(bool); on {
-		// allow-lan 开了但 bind-address 仍是 127.0.0.1 时局域网连不进来，
-		// 开关就是假的；强制绑所有地址。
-		doc["bind-address"] = "*"
+		// allow-lan 开且配置没写 bind-address 才补 *；配置写了就走配置。
+		if _, ok := doc["bind-address"]; !ok {
+			doc["bind-address"] = "*"
+		}
 	}
 	if opts.controller != "" {
 		doc["external-controller"] = opts.controller

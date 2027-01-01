@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -319,6 +320,47 @@ func hasAnyField(body map[string]any, fields []string) bool {
 	return false
 }
 
+// dnsSourceInfo 判定当前生效 DNS 来源，优先级与启动链一致：
+// App DNS 设置（dns_configured，patchConfig 最后覆盖）> 覆写
+// （compose 时改了 dns 段）> 订阅配置原文。enableForced 表示生效
+// 配置写了 enable:false、启动时被强制开（TUN 必需），界面须明示。
+func (s *appState) dnsSourceInfo() (source string, overrideDNS, enableForced bool) {
+	return s.sectionSourceInfo("dns", "dns_configured")
+}
+
+// sectionSourceInfo 同 dnsSourceInfo，泛化到 sniffer 等分区。
+func (s *appState) sectionSourceInfo(section, flag string) (source string, overridden, enableForced bool) {
+	if kernelGroupConfigured(s.kernelSettings(), flag) {
+		return "app", false, false
+	}
+	name := s.activeName()
+	if name == "" {
+		return "config", false, false
+	}
+	_, path, err := s.profilePath(name)
+	if err != nil {
+		return "config", false, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "config", false, false
+	}
+	var rawDoc map[string]any
+	_ = yaml.Unmarshal(raw, &rawDoc)
+	composed, _ := composeConfig(name, raw)
+	var effDoc map[string]any
+	_ = yaml.Unmarshal(composed, &effDoc)
+	rawDNS, _ := rawDoc[section].(map[string]any)
+	effDNS, _ := effDoc[section].(map[string]any)
+	if en, ok := effDNS["enable"].(bool); ok && !en {
+		enableForced = true
+	}
+	if !reflect.DeepEqual(rawDNS, effDNS) {
+		return "override", true, enableForced
+	}
+	return "config", false, enableForced
+}
+
 // kernelSettingsView builds the GET response: defaults, backfilled from the
 // active profile's real dns/sniffer sections for groups the user has not
 // configured, overlaid with the saved values for configured groups.
@@ -350,6 +392,13 @@ func (s *appState) kernelSettingsView() map[string]any {
 	out["sniffer_configured"] = snifferConfigured
 	out["options_configured"] = optionsConfigured
 	out["configured"] = dnsConfigured || snifferConfigured || optionsConfigured
+	src, ovDNS, forced := s.dnsSourceInfo()
+	out["dns_source"] = src
+	out["dns_override"] = ovDNS
+	out["dns_enable_forced"] = forced
+	snSrc, snOv, _ := s.sectionSourceInfo("sniffer", "sniffer_configured")
+	out["sniffer_source"] = snSrc
+	out["sniffer_override"] = snOv
 	return out
 }
 

@@ -3285,17 +3285,43 @@
    * ValueEditor）十区共用，不每区手写。所有控件真改草稿，没有假开关。 */
 
   const SECTION_METAS = [
-    { key: 'global', title: '全局', kind: 'obj', commonKeys: ['mixed-port', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'allow-lan', 'bind-address', 'mode', 'log-level', 'ipv6', 'external-controller', 'secret', 'unified-delay', 'tcp-concurrent', 'find-process-mode', 'global-client-fingerprint', 'keep-alive-interval', 'keep-alive-idle', 'disable-keep-alive'] },
-    { key: 'dns', title: 'DNS', kind: 'obj', commonKeys: ['enable', 'listen', 'ipv6', 'enhanced-mode', 'fake-ip-range', 'use-hosts', 'use-system-hosts', 'respect-rules', 'default-nameserver', 'nameserver', 'fallback', 'proxy-server-nameserver', 'direct-nameserver', 'fake-ip-filter', 'nameserver-policy'] },
+    // global 区是全部非分区顶层键，含 tun/profile/hosts 等非标量键
+    { key: 'global', title: '全局', kind: 'obj', commonKeys: ['mixed-port', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'allow-lan', 'bind-address', 'lan-allowed-ips', 'lan-disallowed-ips', 'authentication', 'skip-auth-prefixes', 'mode', 'log-level', 'ipv6', 'external-controller', 'external-controller-tls', 'external-controller-cors', 'secret', 'external-ui', 'external-ui-url', 'interface-name', 'routing-mark', 'global-ua', 'unified-delay', 'tcp-concurrent', 'find-process-mode', 'global-client-fingerprint', 'inbound-tfo', 'inbound-mptcp', 'keep-alive-interval', 'keep-alive-idle', 'disable-keep-alive', 'geodata-mode', 'geodata-loader', 'geo-auto-update', 'geo-update-interval', 'geox-url', 'tun', 'profile', 'ntp', 'tls', 'hosts'] },
+    { key: 'dns', title: 'DNS', kind: 'obj', commonKeys: ['enable', 'listen', 'ipv6', 'enhanced-mode', 'fake-ip-range', 'use-hosts', 'use-system-hosts', 'respect-rules', 'default-nameserver', 'nameserver', 'fallback', 'proxy-server-nameserver', 'direct-nameserver', 'fake-ip-filter', 'nameserver-policy', 'fallback-filter', 'proxy-server-nameserver-policy'] },
     { key: 'sniffer', title: '域名嗅探', kind: 'obj', commonKeys: ['enable', 'force-dns-mapping', 'parse-pure-ip', 'override-destination', 'sniff', 'force-domain', 'skip-domain'] },
-    { key: 'listeners', title: '入站', kind: 'list', commonKeys: ['name', 'type', 'listen', 'port', 'proxy', 'udp'] },
-    { key: 'proxies', title: '出站代理', kind: 'list', commonKeys: ['name', 'type', 'server', 'port', 'uuid', 'password', 'cipher', 'username', 'network', 'tls', 'sni', 'servername', 'udp', 'skip-cert-verify', 'dialer-proxy'] },
-    { key: 'proxy-providers', title: '代理集合', kind: 'map', commonKeys: ['type', 'url', 'path', 'interval', 'proxy', 'health-check', 'filter'] },
-    { key: 'proxy-groups', title: '代理组', kind: 'list', commonKeys: ['name', 'type', 'proxies', 'use', 'url', 'interval', 'tolerance', 'lazy', 'filter', 'exclude-filter', 'exclude-type', 'icon'] },
+    { key: 'listeners', title: '入站', kind: 'list', commonKeys: ['name', 'type', 'listen', 'port', 'proxy', 'udp', 'users', 'allow-lan'] },
+    { key: 'proxies', title: '出站代理', kind: 'list', commonKeys: ['name', 'type', 'server', 'port', 'uuid', 'password', 'cipher', 'username', 'alterId', 'network', 'tls', 'sni', 'servername', 'flow', 'client-fingerprint', 'public-key', 'short-id', 'reality-opts', 'ws-opts', 'grpc-opts', 'h2-opts', 'http-opts', 'plugin', 'plugin-opts', 'udp', 'skip-cert-verify', 'alpn', 'fingerprint', 'congestion-controller', 'up', 'down', 'dialer-proxy', 'interface-name', 'routing-mark', 'ip-version', 'tfo', 'mptcp'] },
+    { key: 'proxy-providers', title: '代理集合', kind: 'map', commonKeys: ['type', 'url', 'path', 'interval', 'proxy', 'health-check', 'override', 'filter', 'exclude-filter', 'exclude-type', 'header', 'size-limit'] },
+    { key: 'proxy-groups', title: '代理组', kind: 'list', commonKeys: ['name', 'type', 'proxies', 'use', 'url', 'interval', 'tolerance', 'lazy', 'filter', 'exclude-filter', 'exclude-type', 'icon', 'include-all', 'include-all-proxies', 'include-all-providers', 'empty-fallback', 'disable-udp', 'hidden', 'expected-status', 'max-failed-times', 'timeout'] },
     { key: 'rules', title: '路由规则', kind: 'rules', commonKeys: [] },
-    { key: 'rule-providers', title: '规则集合', kind: 'map', commonKeys: ['type', 'behavior', 'format', 'url', 'path', 'interval', 'proxy'] },
+    { key: 'rule-providers', title: '规则集合', kind: 'map', commonKeys: ['type', 'behavior', 'format', 'url', 'path', 'interval', 'proxy', 'header', 'size-limit'] },
     { key: 'sub-rules', title: '子规则', kind: 'maprules', commonKeys: [] },
   ];
+
+  // 嵌套对象快捷添加：按父键给常用子键（同原生）；未列出的嵌套对象
+  // 仍可经 peObjFields 下方「新增字段」任意加键。header/headers 为
+  // 任意键映射，只给 User-Agent 快捷项，其余键名手填。
+  const PE_NESTED_COMMON_KEYS = {
+    'health-check': ['enable', 'url', 'interval', 'lazy', 'expected-status'],
+    'override': ['additional-prefix', 'additional-suffix', 'skip-cert-verify', 'udp', 'tfo', 'mptcp', 'interface-name', 'routing-mark', 'ip-version', 'down', 'up', 'prefer-h3', 'alpn'],
+    'header': ['User-Agent'],
+    'headers': ['User-Agent'],
+    'ws-opts': ['path', 'headers', 'max-early-data', 'early-data-header-name'],
+    'grpc-opts': ['grpc-service-name'],
+    'reality-opts': ['public-key', 'short-id'],
+    'plugin-opts': ['mode', 'host', 'path', 'tls', 'skip-cert-verify', 'mux'],
+    'http-opts': ['method', 'path', 'headers'],
+    'h2-opts': ['host', 'path'],
+    'sniff': ['HTTP', 'TLS', 'QUIC'],
+    'HTTP': ['ports'],
+    'TLS': ['ports'],
+    'QUIC': ['ports'],
+    'tun': ['enable', 'device', 'stack', 'auto-route', 'auto-detect-interface', 'strict-route', 'dns-hijack', 'mtu', 'inet4-address', 'inet6-address', 'endpoint-independent-nat', 'udp-timeout', 'route-address', 'route-exclude-address'],
+    'profile': ['store-selected', 'store-fake-ip'],
+    'ntp': ['enable', 'server', 'port', 'interval', 'write-to-system'],
+    'geox-url': ['geoip', 'geosite', 'mmdb', 'asn'],
+    'external-controller-cors': ['allow-origins', 'allow-private-network'],
+  };
 
   let profileEditor = null;
 
@@ -3368,7 +3394,10 @@
   function peEntrySummary(meta, obj) {
     if (!peIsObj(obj)) return '';
     const parts = [];
-    if (obj.type) parts.push(String(obj.type));
+    if (obj.type) {
+      parts.push(meta.key === 'proxies' && peCatalogReady()
+        ? peProtocolLabel(String(obj.type)) : String(obj.type));
+    }
     if (meta.key === 'proxies') {
       if (obj.server) parts.push(String(obj.server) + (obj.port != null ? ':' + obj.port : ''));
     } else if (meta.key === 'listeners') {
@@ -3392,6 +3421,145 @@
     return '<div class="pe-notice' + (danger ? ' danger' : '') + '">' +
       lines.map((l) => '<div class="pe-notice-line">' + svg('warn') + '<span>' + esc(l) + '</span></div>').join('') +
       '</div>';
+  }
+
+  /* ---- 订阅链接同步代理集合「订阅链接」前端呈现 ----
+   * 后端约定：基本信息订阅链接保存后，同步 provider 以固定名
+   * 「订阅链接」写进原文 proxy-providers，代理组 use 可直接选；
+   * 反向在代理集合里改该条目 url 保存回写基本信息，删该条目
+   * 保存清空基本信息链接。保存响应 notes 说明同步结果。
+   * 条目判定：后端来源标注优先（structure GET 字段名未定，下面
+   * 兼容几种 plausible 形态：synced_providers 列表/映射、
+   * subscription_provider 名字、provider_sources/entry_sources
+   * 等来源映射、条目自身 synced/source 类字段，顶层与 effective
+   * 下都认）；无标注时兜底——条目名==「订阅链接」且已保存的
+   * 基本信息 url 非空。 */
+  const PE_SYNC_PROVIDER_NAME = '订阅链接';
+
+  function peMarkValueSaysSynced(v) {
+    // 来源标注值 -> true 同步条目 / false 明确不是 / null 看不懂不臆断
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const t = v.trim().toLowerCase();
+      if (!t) return null;
+      if (/subscription|source_url|source-url|basic|sync|订阅/.test(t)) return true;
+      if (/manual|user|custom|local|手动|自建|本地/.test(t)) return false;
+      return null;
+    }
+    if (peIsObj(v)) {
+      for (const k of ['synced', 'sync', 'from_subscription', 'subscription_synced', 'is_subscription', 'from_basic']) {
+        if (typeof v[k] === 'boolean') return v[k];
+      }
+      for (const k of ['source', 'from', 'origin', 'synced_from', 'kind', 'type']) {
+        const r = peMarkValueSaysSynced(v[k]);
+        if (r != null) return r;
+      }
+    }
+    return null;
+  }
+
+  function peSyncedProviderMark(key, entryObj) {
+    const ed = profileEditor;
+    const data = ed && ed.structure;
+    const roots = [data, data && data.effective].filter(peIsObj);
+    for (const root of roots) {
+      // 同步清单类：列了就是、没列就不是（后端标注优先于兜底）
+      for (const ck of ['synced_providers', 'syncedProviders', 'synced_entries', 'syncedEntries']) {
+        const c = root[ck];
+        if (Array.isArray(c)) {
+          return c.some((it) => it === key ||
+            (peIsObj(it) && (it.name === key || it.key === key) && peMarkValueSaysSynced(it) !== false));
+        }
+        if (peIsObj(c)) {
+          if (!(key in c)) return false;
+          const r = peMarkValueSaysSynced(c[key]);
+          return r == null ? true : r;
+        }
+      }
+      // 单个同步条目名类
+      for (const ck of ['subscription_provider', 'subscriptionProvider', 'synced_provider',
+        'syncedProvider', 'subscription_synced_provider']) {
+        const c = root[ck];
+        if (typeof c === 'string' && c) return c === key;
+        if (typeof c === 'boolean') return c && key === PE_SYNC_PROVIDER_NAME;
+        if (peIsObj(c) && (c.name || c.key)) {
+          if ((c.name || c.key) !== key) return false;
+          const r = peMarkValueSaysSynced(c);
+          return r == null ? true : r;
+        }
+      }
+      // 来源映射类：可能只标注部分条目，缺席/看不懂不算否定，
+      // 继续找其它标注，最后走兜底；明确 manual 类才否定。
+      for (const ck of ['provider_sources', 'providerSources', 'entry_sources', 'entrySources',
+        'provider_annotations', 'providerAnnotations', 'entry_annotations', 'entryAnnotations']) {
+        let c = root[ck];
+        if (!peIsObj(c)) continue;
+        if (peIsObj(c['proxy-providers'])) c = c['proxy-providers'];
+        if (!(key in c)) continue;
+        const r = peMarkValueSaysSynced(c[key]);
+        if (r != null) return r;
+      }
+    }
+    // 条目自身字段类（后端若把标注写进条目对象）
+    if (peIsObj(entryObj)) {
+      for (const k of ['synced', '_synced', 'from_subscription', 'subscription_synced', '_from_subscription']) {
+        if (typeof entryObj[k] === 'boolean') return entryObj[k];
+      }
+      for (const k of ['_source', 'synced_from', '_synced_from', 'source', 'origin', '_origin']) {
+        const r = peMarkValueSaysSynced(entryObj[k]);
+        if (r != null) return r;
+      }
+    }
+    return null;
+  }
+
+  function peIsSyncedProvider(key, entryObj) {
+    const mark = peSyncedProviderMark(key, entryObj);
+    if (mark != null) return mark;
+    const ed = profileEditor;
+    return key === PE_SYNC_PROVIDER_NAME &&
+      !!(ed && ed.saved && ed.saved.url && ed.saved.url.trim());
+  }
+
+  /* 保存响应 notes：形态未定，兼容字符串 / 字符串数组 /
+   * {分区: 文案} 映射 / [{message|text|detail}]；与 warnings
+   * 合并去重展示（后端可能把 notes 同时并进 warnings）。 */
+  function peNotesLines(out) {
+    if (!out || out.notes == null) return [];
+    const flat = (v) => {
+      if (typeof v === 'string') return v.trim() ? [v] : [];
+      if (Array.isArray(v)) return v.flatMap(flat);
+      if (peIsObj(v)) {
+        const msg = v.message || v.text || v.detail;
+        if (typeof msg === 'string') return flat(msg);
+        return Object.values(v).flatMap(flat);
+      }
+      return [];
+    };
+    return flat(out.notes);
+  }
+  function peSaveNoticeLines(out) {
+    const lines = [];
+    const push = (arr) => (arr || []).forEach((l) => {
+      const t = String(l == null ? '' : l).trim();
+      if (t && !lines.includes(t)) lines.push(t);
+    });
+    push(peNotesLines(out));
+    if (out && Array.isArray(out.warnings)) push(out.warnings);
+    return lines;
+  }
+
+  /* 反向同步后基本信息链接已在后端变了：把已保存值对齐过来；
+   * 用户正在基本信息框里另改（与旧已保存值不同）时不覆盖输入。 */
+  function peApplySavedUrl(ed, url) {
+    if (typeof url !== 'string') return;
+    if (ed.basic.url === ed.saved.url) ed.basic.url = url;
+    ed.saved.url = url;
+  }
+  function peSyncBasicUrlFromProfiles(ed) {
+    const items = (state.profiles && state.profiles.profiles) || [];
+    const found = items.find((it) => it && it.name === ed.name);
+    if (found && typeof found.source_url === 'string') peApplySavedUrl(ed, found.source_url);
   }
 
   /* effective：覆写/resources 注入后的生效视图（后端新增字段，旧后端
@@ -3421,6 +3589,7 @@
         resourcesPresent: false, warnings: [], injected: {},
         rulesRaw: rawRules, rulesEffective: rawRules,
         runtime: { present: false, nodeCount: 0, nodes: [], groups: [] },
+        dnsSource: 'config', dnsEnableForced: false, snifferSource: 'config',
       };
     }
     const counts = {};
@@ -3446,6 +3615,9 @@
       rulesRaw: typeof injRules.raw === 'number' ? injRules.raw : rawRules,
       rulesEffective: typeof injRules.effective === 'number' ? injRules.effective
         : (counts.rules != null ? counts.rules : rawRules),
+      dnsSource: (peIsObj(e.dns) && e.dns.source) || 'config',
+      dnsEnableForced: !!(peIsObj(e.dns) && e.dns.enable_forced),
+      snifferSource: (peIsObj(e.sniffer) && e.sniffer.source) || 'config',
       runtime: {
         present: !!rt.present,
         nodeCount: typeof rt.node_count === 'number' ? rt.node_count : nodes.length,
@@ -3499,6 +3671,16 @@
       '<div class="pe-ro-row"><span class="pe-entry-name">' + esc(name || '（无名称）') + '</span>' +
       (sub ? '<span class="pe-entry-sub">' + esc(sub) + '</span>' : '') + '</div>';
     let html = '';
+    if (meta.key === 'dns' || meta.key === 'sniffer') {
+      const src = meta.key === 'dns' ? eff.dnsSource : eff.snifferSource;
+      const label = meta.key === 'dns' ? 'DNS' : '嗅探';
+      html += peNoticeHtml([
+        src === 'app' ? '当前生效：App ' + label + '设置（盖住订阅配置）。在此保存将自动切回跟随配置。'
+        : src === 'override' ? '当前生效：覆写' + label + '（盖住订阅配置）。在此保存不会生效，去覆写里改。'
+        : '当前生效：跟随配置，保存后重启内核生效。' +
+          (meta.key === 'dns' && eff.dnsEnableForced ? '配置 enable:false 已被 TUN 强制开启。' : ''),
+      ], false);
+    }
     const injected = eff.injected[meta.key] || [];
     if (injected.length) {
       const shown = q ? injected.filter((it) =>
@@ -3598,17 +3780,50 @@
 
   /* ---- 通用键值编辑器 ---- */
 
-  function peDefaultValueForKey(key) {
+  // path 是当前对象在草稿里的路径（add-common 传）：global 根的 tls
+  // 是证书对象、节点里的 tls 是布尔；geox-url 的 geoip 是地址文本、
+  // fallback-filter 的 geoip 是布尔，靠 path 区分。
+  function peDefaultValueForKey(key, path) {
+    const parent = path && path.length ? path[path.length - 1] : '';
+    if (key === 'tls' && path && path.length === 0 &&
+      profileEditor && profileEditor.sectionKey === 'global') return {};
+    if (parent === 'geox-url') return '';
     if (['enable', 'lazy', 'udp', 'tls', 'ipv6', 'allow-lan', 'unified-delay', 'tcp-concurrent',
       'use-hosts', 'use-system-hosts', 'respect-rules', 'force-dns-mapping', 'parse-pure-ip',
-      'override-destination', 'skip-cert-verify', 'disable-keep-alive'].includes(key)) return key === 'enable';
+      'override-destination', 'skip-cert-verify', 'disable-keep-alive',
+      'include-all', 'include-all-proxies', 'include-all-providers', 'disable-udp',
+      'hidden', 'tfo', 'mptcp', 'prefer-h3', 'mux', 'inbound-tfo',
+      'inbound-mptcp', 'geodata-mode', 'geo-auto-update', 'auto-route',
+      'auto-detect-interface', 'strict-route', 'endpoint-independent-nat',
+      'store-selected', 'store-fake-ip', 'write-to-system',
+      'allow-private-network'].includes(key)) return key === 'enable';
     if (['mixed-port', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'interval',
-      'tolerance', 'keep-alive-interval', 'keep-alive-idle'].includes(key)) return 0;
+      'tolerance', 'keep-alive-interval', 'keep-alive-idle',
+      'size-limit', 'timeout', 'max-failed-times', 'alterId', 'routing-mark',
+      'max-early-data', 'geo-update-interval', 'mtu', 'udp-timeout'].includes(key)) return 0;
     if (['proxies', 'use', 'nameserver', 'fallback', 'default-nameserver',
       'proxy-server-nameserver', 'direct-nameserver', 'fake-ip-filter',
-      'force-domain', 'skip-domain'].includes(key)) return [];
-    if (['health-check', 'sniff', 'nameserver-policy'].includes(key)) return {};
+      'force-domain', 'skip-domain',
+      'alpn', 'users', 'ports', 'host', 'lan-allowed-ips',
+      'lan-disallowed-ips', 'authentication', 'skip-auth-prefixes',
+      'dns-hijack', 'inet4-address', 'inet6-address', 'route-address',
+      'route-exclude-address', 'allow-origins'].includes(key)) return [];
+    if (['health-check', 'override', 'header', 'headers', 'sniff',
+      'HTTP', 'TLS', 'QUIC', 'nameserver-policy', 'fallback-filter',
+      'proxy-server-nameserver-policy', 'tun', 'profile', 'ntp', 'hosts',
+      'geox-url', 'external-controller-cors'].includes(key) || key.endsWith('-opts')) return {};
+    // expected-status / down / up 等其余键用文本（可填 "200"、"100 Mbps" 等）
     return '';
+  }
+
+  function peNestedCommonKeys(path) {
+    const parent = path.length ? path[path.length - 1] : '';
+    // global 的 tls 是证书对象；sniffer 的 tls 是嗅探子对象（ports）
+    if (parent === 'tls' && path.length === 1 &&
+      profileEditor && profileEditor.sectionKey === 'global') {
+      return ['certificate', 'private-key', 'ech-key'];
+    }
+    return PE_NESTED_COMMON_KEYS[parent] || [];
   }
 
   function peStrListResults(arr, path) {
@@ -3687,7 +3902,7 @@
     }
     if (peIsObj(value)) {
       if (depth > 8) return '<pre class="diag-pre">' + esc(JSON.stringify(value, null, 2)) + '</pre>';
-      return '<div class="pe-nested">' + peObjFields(value, path, [], depth + 1) + '</div>';
+      return '<div class="pe-nested">' + peObjFields(value, path, peNestedCommonKeys(path), depth + 1) + '</div>';
     }
     return '<div class="pe-hint">' + esc(String(value)) + '</div>';
   }
@@ -3711,7 +3926,9 @@
         (isBool ? '' : '<div class="pe-field-body">' + peValueEditor(value, fieldPath, depth) + '</div>') +
         '</div>';
     });
-    const missing = depth === 0 ? commonKeys.filter((k) => !(k in obj)) : [];
+    // 顶层（depth 0）用分区 commonKeys，嵌套（depth>0）用父键映射的
+    // PE_NESTED_COMMON_KEYS；无映射时 commonKeys 为空、不出快捷项。
+    const missing = commonKeys.filter((k) => !(k in obj));
     if (missing.length) {
       html += '<div class="pe-add-common"><div class="pe-hint">添加常用字段</div><div class="pe-chips">' +
         missing.map((k) => '<button type="button" class="pe-chip" data-pe-act="add-common" data-pe-path="' +
@@ -3728,6 +3945,640 @@
         '<button type="button" class="pe-chip' + (nk.type === t ? ' on' : '') +
         '" data-pe-act="newkey-type" data-pe-path="' + esc(pePathKey(path)) + '" data-type="' + t + '">' + t + '</button>'
       ).join('') + '</div></div></div>';
+    return html;
+  }
+
+  /* ---- 字段目录（GET /api/field-catalog，同原生目录化编辑） ----
+   * 目录全应用只缓存一份（peCatalog），打开编辑弹窗时拉取；拉取
+   * 失败/目录缺区时明示并回退通用键值表单（peObjFields），草稿/
+   * 保存/校验/undo/改名同步/注入只读/同步徽标/DNS 来源/搜索
+   * 全部沿用原逻辑，目录只决定字段怎么渲染。
+   * Schema：{version, sections:{global:{groups:[{title,fields:
+   * [{key,label,desc,type,options:[{value,label}]}]}]}, dns/sniffer/
+   * listeners/proxy-providers/proxy-groups/rule-providers 同 global，
+   * proxies:{common:{groups},protocols:{ss:{label,groups}}},
+   * rules:{types:[{value,label,desc,needsValue}],options:[..]},
+   * sub-rules:{ref:'rules'}}}
+   * 字段 type：bool3/bool/text/number/select/list/object(带 groups)/
+   * map/payload。未设置显示「未设置/默认（不覆写）」点选写入，
+   * 已设置可清除回默认（删键）；目录外键进「其他字段」原样保留
+   * 可编辑，任意新增键也保留。 */
+
+  let peCatalog = null;
+  let peCatalogState = 'idle'; // idle | loading | ready | failed
+  let peCatalogError = '';
+  let peCatalogPromise = null;
+
+  function peCatalogSections() {
+    return peCatalog && peIsObj(peCatalog.sections) ? peCatalog.sections : null;
+  }
+  function peCatalogReady() { return peCatalogState === 'ready' && !!peCatalogSections(); }
+
+  async function loadFieldCatalog(force) {
+    if (peCatalogPromise) return peCatalogPromise;
+    if (peCatalogReady() && !force) return peCatalog;
+    if (!peCatalogReady()) peCatalogState = 'loading';
+    peCatalogPromise = (async () => {
+      try {
+        const data = await api('/api/field-catalog', { timeoutMs: 15000 });
+        const cat = data && peIsObj(data.sections) ? data
+          : (data && peIsObj(data.catalog) && peIsObj(data.catalog.sections) ? data.catalog : null);
+        if (!cat) throw new Error('字段目录格式异常');
+        peCatalog = cat;
+        peCatalogState = 'ready';
+        peCatalogError = '';
+      } catch (e) {
+        if (peCatalogReady()) {
+          // 已有缓存目录时刷新失败不降级，只提示
+          peCatalogState = 'ready';
+          toast('字段目录刷新失败，继续用已缓存目录：' + (e.message || ''));
+        } else {
+          peCatalogState = 'failed';
+          peCatalogError = e.message || '加载失败';
+        }
+      } finally {
+        peCatalogPromise = null;
+        if (profileEditor) renderProfileEditor();
+      }
+    })();
+    return peCatalogPromise;
+  }
+
+  function peCatSection(key) {
+    const sections = peCatalogSections();
+    return sections && peIsObj(sections[key]) ? sections[key] : null;
+  }
+
+  // 目录节点 -> 分组数组：容忍 {groups} / {fields} / 直接数组三种写法
+  function peCatGroupsOf(node) {
+    if (Array.isArray(node)) return node.filter(peIsObj);
+    if (!peIsObj(node)) return [];
+    if (Array.isArray(node.groups)) return node.groups.filter(peIsObj);
+    if (Array.isArray(node.fields)) return [{ title: '', fields: node.fields }];
+    return [];
+  }
+  function peCatFieldsOf(group) {
+    return (Array.isArray(group.fields) ? group.fields : [])
+      .filter((f) => peIsObj(f) && f.key);
+  }
+  function peCatKnownKeys(groups) {
+    const known = {};
+    (groups || []).forEach((g) => peCatFieldsOf(g).forEach((f) => { known[f.key] = true; }));
+    return known;
+  }
+  // 普通分区的目录分组；proxies 走协议表单、rules 走类型目录，不走这里
+  function peCatSectionGroups(key) {
+    if (!peCatalogReady() || key === 'proxies' || key === 'rules' || key === 'sub-rules') return null;
+    const groups = peCatGroupsOf(peCatSection(key));
+    return groups.length ? groups : null;
+  }
+
+  function peCatOptions(field) {
+    return (Array.isArray(field.options) ? field.options : []).map((o) =>
+      peIsObj(o)
+        ? { value: o.value, label: String(o.label != null ? o.label : o.value), desc: o.desc || '' }
+        : { value: o, label: String(o), desc: '' });
+  }
+
+  function peCatDefault(field) {
+    if (field && 'default' in field && field.default !== undefined) return peClone(field.default);
+    const type = field ? field.type : '';
+    if (type === 'bool' || type === 'bool3') {
+      const d = peDefaultValueForKey(field.key || '');
+      return typeof d === 'boolean' ? d : false;
+    }
+    if (type === 'number') return 0;
+    if (type === 'select') {
+      const opts = peCatOptions(field);
+      return opts.length ? opts[0].value : '';
+    }
+    if (type === 'list' || type === 'payload') return [];
+    if (type === 'object' || type === 'map') return {};
+    return '';
+  }
+
+  /* 目录状态横幅：失败/缺区明示回退通用表单；就绪不占地方。 */
+  function peCatBannerHtml(sectionKey) {
+    if (peCatalogState === 'loading') {
+      return '<div class="pe-cat-banner">正在加载字段目录，暂时按通用表单显示…</div>';
+    }
+    if (peCatalogState === 'failed') {
+      return '<div class="pe-cat-banner danger"><span>字段目录加载失败（' +
+        esc(peCatalogError) + '），已回退通用表单编辑，改动照常进草稿。</span>' +
+        '<button type="button" class="bb-text-btn" data-pe-act="cat-retry">重试目录</button></div>';
+    }
+    if (peCatalogReady() && sectionKey) {
+      const missing = sectionKey === 'proxies'
+        ? !peCatSection('proxies')
+        : (sectionKey === 'rules' || sectionKey === 'sub-rules')
+          ? !peRuleTypes().length
+          : !peCatSectionGroups(sectionKey);
+      if (missing) {
+        return '<div class="pe-cat-banner">字段目录里没有这一区的字段定义，已回退通用表单编辑。</div>';
+      }
+    }
+    return '';
+  }
+
+  function peCatFieldQuery() {
+    const ed = profileEditor;
+    return ed && ed.fieldQuery ? ed.fieldQuery.trim().toLowerCase() : '';
+  }
+  function peCatFieldMatch(field, q) {
+    if (!q) return true;
+    return [field.label, field.key, field.desc].some((v) =>
+      String(v || '').toLowerCase().includes(q));
+  }
+
+  /* 字段卡：中文名 + key + desc + 控件；未设置点选写入、已设置
+   * 可清除回默认。opts: {depth, filter, readonlyType, noClearKeys} */
+  function peCatFieldCard(field, obj, path, opts) {
+    const o = opts || {};
+    const depth = o.depth || 0;
+    const key = field.key;
+    const label = field.label || key;
+    const isSet = peIsObj(obj) && key in obj;
+    const value = isSet ? obj[key] : undefined;
+    const fieldPath = path.concat(key);
+    const pk = esc(pePathKey(fieldPath));
+    const noClear = field.required || (o.noClearKeys || []).includes(key) ||
+      (o.readonlyType && key === 'type');
+    let html = '<div class="pe-fcard' + (isSet ? ' set' : ' unset') + '" data-pe-fcard="' + esc(key) + '">' +
+      '<div class="pe-fcard-head"><span class="pe-fcard-label">' + esc(label) + '</span>' +
+      '<span class="pe-fcard-key">' + esc(key) + '</span>' +
+      '<span class="pe-fcard-badge' + (isSet ? ' on' : '') + '">' + (isSet ? '已设置' : '未设置') + '</span>' +
+      (isSet && !noClear
+        ? '<button type="button" class="pe-fcard-clear" data-pe-act="cat-clear" data-pe-path="' + pk +
+          '" title="清除回默认（不覆写）">清除</button>'
+        : '') +
+      '</div>' +
+      (field.desc ? '<div class="pe-fcard-desc">' + esc(field.desc) + '</div>' : '') +
+      '<div class="pe-fcard-body">';
+    if (o.readonlyType && key === 'type') {
+      const protoLabel = peProtocolLabel(String(value == null ? '' : value));
+      html += '<div class="pe-fcard-readonly">' + esc(protoLabel) +
+        (protoLabel !== String(value) ? '（' + esc(value) + '）' : '') +
+        '<span class="pe-hint">协议类型选定后不可改，换协议请删掉重建</span></div>';
+    } else if (field.type === 'bool3') {
+      // 三态：未设置（不覆写）/ 开启 / 关闭，点选即写草稿
+      const seg = (v, text) => '<button type="button" class="pe-seg-btn' +
+        ((v === 'unset' ? !isSet : isSet && value === (v === 'true')) ? ' on' : '') +
+        '" data-pe-act="cat-bool3" data-pe-path="' + pk + '" data-value="' + v + '">' + text + '</button>';
+      html += '<div class="pe-seg">' + seg('unset', '未设置') + seg('true', '开启') + seg('false', '关闭') + '</div>' +
+        (!isSet || typeof value === 'boolean' ? ''
+          : '<div class="pe-hint">当前值不是布尔，按原值保留；点三态将改写为布尔</div>');
+    } else if (!isSet && field.type === 'select') {
+      html += peCatSelectHtml(field, undefined, fieldPath, false);
+    } else if (!isSet) {
+      html += '<button type="button" class="pe-fcard-unset" data-pe-act="cat-set" data-pe-path="' + pk +
+        '" data-pe-default="' + esc(JSON.stringify(peCatDefault(field))) +
+        '">未设置/默认（不覆写）· 点选写入</button>';
+    } else {
+      html += peCatControlHtml(field, value, fieldPath, depth);
+    }
+    html += '</div></div>';
+    return html;
+  }
+
+  function peCatSelectHtml(field, value, fieldPath, isSet) {
+    const opts = peCatOptions(field);
+    let html = '<select class="input pe-input pe-select" data-pe-catselect data-pe-path="' +
+      esc(pePathKey(fieldPath)) + '">';
+    if (!isSet) html += '<option value="__pe_unset__" selected>未设置/默认（不覆写）</option>';
+    let matched = false;
+    opts.forEach((opt) => {
+      const sel = isSet && JSON.stringify(opt.value) === JSON.stringify(value);
+      if (sel) matched = true;
+      html += '<option value="' + esc(JSON.stringify(opt.value)) + '"' + (sel ? ' selected' : '') + '>' +
+        esc(opt.label) + (opt.label !== String(opt.value) ? '（' + esc(opt.value) + '）' : '') + '</option>';
+    });
+    if (isSet && !matched) {
+      html += '<option value="' + esc(JSON.stringify(value)) + '" selected>目录外当前值：' +
+        esc(value) + '</option>';
+    }
+    html += '</select>';
+    const cur = opts.find((opt) => JSON.stringify(opt.value) === JSON.stringify(value));
+    if (isSet && cur && cur.desc) html += '<div class="pe-hint">' + esc(cur.desc) + '</div>';
+    return html;
+  }
+
+  // 已设置字段的控件；值形态与目录 type 不符时按原值通用编辑、绝不丢
+  function peCatControlHtml(field, value, fieldPath, depth) {
+    const pk = esc(pePathKey(fieldPath));
+    const mismatch = () => '<div class="pe-hint">当前值形态与目录不一致，按原值编辑保留。</div>' +
+      peValueEditor(value, fieldPath, depth);
+    switch (field.type) {
+      case 'bool':
+        return typeof value === 'boolean'
+          ? '<button type="button" class="switch' + (value ? ' on' : '') +
+            '" data-pe-act="toggle" data-pe-path="' + pk + '" role="switch" aria-checked="' +
+            value + '"><i></i></button>'
+          : mismatch();
+      case 'number':
+        return typeof value === 'number'
+          ? '<input class="input pe-input" data-pe-input="number" data-pe-path="' + pk +
+            '" inputmode="decimal" spellcheck="false" value="' + esc(value) + '">' +
+            '<div class="pe-num-err" data-pe-numerr="' + pk + '" hidden></div>'
+          : mismatch();
+      case 'text':
+        if (typeof value !== 'string') return mismatch();
+        if (field.multiline || value.includes('\n')) {
+          const rows = Math.min(6, value.split('\n').length + 1);
+          return '<textarea class="textarea pe-input" rows="' + rows +
+            '" data-pe-input="string" data-pe-path="' + pk + '" spellcheck="false"' +
+            (field.placeholder ? ' placeholder="' + esc(field.placeholder) + '"' : '') + '>' +
+            esc(value) + '</textarea>';
+        }
+        return '<input class="input pe-input" data-pe-input="string" data-pe-path="' + pk +
+          '" spellcheck="false" value="' + esc(value) + '"' +
+          (field.placeholder ? ' placeholder="' + esc(field.placeholder) + '"' : '') + '>';
+      case 'select':
+        return peCatSelectHtml(field, value, fieldPath, true);
+      case 'list':
+        return Array.isArray(value) ? peCatListHtml(field, value, fieldPath, depth) : mismatch();
+      case 'map':
+        return peIsObj(value) ? peCatMapHtml(field, value, fieldPath, depth) : mismatch();
+      case 'object': {
+        if (!peIsObj(value)) return mismatch();
+        const groups = peCatGroupsOf(field);
+        return groups.length
+          ? '<div class="pe-nested">' + peCatGroupsHtml(groups, value, fieldPath, { depth: depth + 1 }) +
+            peCatOtherFieldsHtml(value, fieldPath, peCatKnownKeys(groups), depth + 1, {}) + '</div>'
+          : peValueEditor(value, fieldPath, depth);
+      }
+      case 'payload':
+        return (Array.isArray(value) || peIsObj(value))
+          ? peCatPayloadHtml(field, value, fieldPath, depth) : mismatch();
+      default:
+        return peValueEditor(value, fieldPath, depth);
+    }
+  }
+
+  // list 条目/ map 值 / object 子字段共用的嵌套分组（field.groups）
+  function peCatNestedGroups(field) {
+    const own = peCatGroupsOf(field);
+    if (own.length) return own;
+    if (peIsObj(field.item)) return peCatGroupsOf(field.item);
+    if (peIsObj(field.items)) return peCatGroupsOf(field.items);
+    if (peIsObj(field.value)) return peCatGroupsOf(field.value);
+    return [];
+  }
+
+  function peCatListHtml(field, value, fieldPath, depth) {
+    const itemGroups = peCatNestedGroups(field);
+    const pk = esc(pePathKey(fieldPath));
+    if (itemGroups.length) {
+      let html = '<div class="pe-genlist">';
+      if (!value.length) html += '<div class="pe-hint">空列表</div>';
+      value.forEach((item, i) => {
+        html += '<div class="pe-gen-row"><span class="pe-gen-main">';
+        if (peIsObj(item)) {
+          html += '<div class="pe-nested"><div class="pe-fgroup-title">条目 ' + (i + 1) +
+            (item.name ? ' · ' + esc(item.name) : '') + '</div>' +
+            peCatGroupsHtml(itemGroups, item, fieldPath.concat(i), { depth: depth + 1 }) +
+            peCatOtherFieldsHtml(item, fieldPath.concat(i), peCatKnownKeys(itemGroups), depth + 1, {}) +
+            '</div>';
+        } else {
+          html += peValueEditor(item, fieldPath.concat(i), depth + 1);
+        }
+        html += '</span><button type="button" class="pe-mini" data-pe-act="del-item" data-pe-path="' + pk +
+          '" data-index="' + i + '" title="删除条目">' + svg('x') + '</button></div>';
+      });
+      html += '<div class="pe-gen-add"><button type="button" class="bb-text-btn" data-pe-act="add-item-obj" ' +
+        'data-pe-path="' + pk + '">+ 新增条目</button></div></div>';
+      return html;
+    }
+    if (field.itemType === 'number' || (value.length && value.every((v) => typeof v === 'number'))) {
+      let html = '<div class="pe-strlist">';
+      if (!value.length) html += '<div class="pe-hint">空列表</div>';
+      value.forEach((item, i) => {
+        const ipk = esc(pePathKey(fieldPath.concat(i)));
+        html += '<div class="pe-str-row"><input class="input pe-input" data-pe-input="number" data-pe-path="' +
+          ipk + '" inputmode="decimal" spellcheck="false" value="' + esc(item) + '">' +
+          '<button type="button" class="pe-mini" data-pe-act="del-item" data-pe-path="' + pk +
+          '" data-index="' + i + '" title="删除">' + svg('x') + '</button></div>' +
+          '<div class="pe-num-err" data-pe-numerr="' + ipk + '" hidden></div>';
+      });
+      html += '<div class="pe-gen-add"><button type="button" class="bb-text-btn" data-pe-act="cat-list-add" ' +
+        'data-pe-path="' + pk + '" data-kind="number">+ 新增数字</button></div></div>';
+      return html;
+    }
+    // 字符串列表/混合列表沿用通用编辑器（带搜索、增删、防重复）
+    return peValueEditor(value, fieldPath, depth);
+  }
+
+  function peCatMapHtml(field, value, fieldPath, depth) {
+    const ed = profileEditor;
+    const valueGroups = peCatNestedGroups(field);
+    const pk = pePathKey(fieldPath);
+    const keys = Object.keys(value);
+    let html = '<div class="pe-maplist">';
+    if (!keys.length) html += '<div class="pe-hint">空映射</div>';
+    keys.forEach((k) => {
+      const entryPath = fieldPath.concat(k);
+      html += '<div class="pe-map-entry"><div class="pe-str-row">' +
+        '<input class="input pe-input pe-map-key" data-pe-maprename spellcheck="false" value="' + esc(k) + '">' +
+        '<button type="button" class="bb-text-btn" data-pe-act="cat-map-rename" data-pe-path="' +
+        esc(pk) + '" data-key="' + esc(k) + '">改名</button>' +
+        '<button type="button" class="pe-mini" data-pe-act="del-key" data-pe-path="' +
+        esc(pePathKey(entryPath)) + '" title="删除">' + svg('x') + '</button></div>' +
+        '<div class="pe-map-value">' +
+        (valueGroups.length && peIsObj(value[k])
+          ? '<div class="pe-nested">' +
+            peCatGroupsHtml(valueGroups, value[k], entryPath, { depth: depth + 1 }) +
+            peCatOtherFieldsHtml(value[k], entryPath, peCatKnownKeys(valueGroups), depth + 1, {}) + '</div>'
+          : peValueEditor(value[k], entryPath, depth + 1)) +
+        '</div></div>';
+    });
+    const newKey = (ed.mapNewKey && ed.mapNewKey[pk]) || '';
+    const valueDefault = valueGroups.length ? {}
+      : peCatDefault({ key: '', type: field.valueType || 'text' });
+    html += '<div class="pe-str-row"><input class="input pe-input" data-pe-mapnewkey="' + esc(pk) +
+      '" placeholder="新增键名" spellcheck="false" value="' + esc(newKey) + '">' +
+      '<button type="button" class="bb-text-btn" data-pe-act="cat-map-add" data-pe-path="' + esc(pk) +
+      '" data-pe-default="' + esc(JSON.stringify(valueDefault)) + '">添加</button></div></div>';
+    return html;
+  }
+
+  /* payload：节点条目列表（或单个节点），每条进协议表单编辑。 */
+  function peCatPayloadHtml(field, value, fieldPath, depth) {
+    const ed = profileEditor;
+    const pk = pePathKey(fieldPath);
+    if (peIsObj(value)) {
+      return '<div class="pe-nested">' + peProxyFieldsHtml(value, fieldPath, { depth: depth + 1 }) + '</div>';
+    }
+    const protocols = peProxyProtocols();
+    const protoKeys = Object.keys(protocols);
+    let html = '<div class="pe-payload-list">';
+    if (!value.length) html += '<div class="pe-hint">暂无节点条目</div>';
+    value.forEach((item, i) => {
+      html += '<div class="pe-payload-entry"><div class="pe-fcard-head">' +
+        '<span class="pe-fcard-label">' + esc(peIsObj(item) && item.name ? item.name : '节点 ' + (i + 1)) + '</span>' +
+        (peIsObj(item) && item.type
+          ? '<span class="pe-fcard-key">' + esc(peProtocolLabel(String(item.type))) + '</span>' : '') +
+        '<button type="button" class="pe-mini" data-pe-act="cat-payload-del" data-pe-path="' + esc(pk) +
+        '" data-index="' + i + '" title="删除节点">' + svg('x') + '</button></div>' +
+        (peIsObj(item)
+          ? peProxyFieldsHtml(item, fieldPath.concat(i), { depth: depth + 1 })
+          : peValueEditor(item, fieldPath.concat(i), depth + 1)) +
+        '</div>';
+    });
+    if (protoKeys.length) {
+      const chosen = (ed.payloadProto && ed.payloadProto[pk]) || protoKeys[0];
+      html += '<div class="pe-str-row"><select class="input pe-input pe-select" data-pe-payload-proto="' +
+        esc(pk) + '">' +
+        protoKeys.map((k) => '<option value="' + esc(k) + '"' + (k === chosen ? ' selected' : '') + '>' +
+          esc(protocols[k].label || k) + '（' + esc(k) + '）</option>').join('') +
+        '</select><button type="button" class="bb-text-btn" data-pe-act="cat-payload-add" data-pe-path="' +
+        esc(pk) + '">+ 新增节点</button></div>';
+    } else {
+      html += '<div class="pe-hint">目录里没有协议表，节点条目按通用表单编辑。</div>' +
+        peValueEditor(value, fieldPath, depth);
+    }
+    html += '</div>';
+    return html;
+  }
+
+  /* ---- proxies 协议表单：common + 协议字段；未知协议 common + 其他 ---- */
+  function peProxyProtocols() {
+    const sec = peCatSection('proxies');
+    return sec && peIsObj(sec.protocols) ? sec.protocols : {};
+  }
+  function peProtocolLabel(type) {
+    const p = peProxyProtocols()[type];
+    return p && p.label ? String(p.label) : String(type || '');
+  }
+  function peProxyFieldsHtml(obj, path, opts) {
+    const o = opts || {};
+    const sec = peCatSection('proxies');
+    const type = String((obj && obj.type) || '');
+    const proto = peProxyProtocols()[type];
+    const groups = peCatGroupsOf(sec && sec.common).concat(peCatGroupsOf(proto));
+    let html = proto
+      ? '<div class="pe-cat-banner">协议：' + esc(proto.label || type) + '（' + esc(type) + '）</div>'
+      : '<div class="pe-cat-banner">未知协议「' + esc(type || '（无 type）') +
+        '」：按通用字段 + 其他字段编辑，协议专有字段都在「其他字段」里保留。</div>';
+    if (!groups.length) {
+      return html + peCatOtherFieldsHtml(obj, path, {}, o.depth || 0, o);
+    }
+    const cardOpts = {
+      depth: o.depth || 0, filter: o.filter, readonlyType: true, noClearKeys: ['name', 'type'],
+    };
+    html += peCatGroupsHtml(groups, obj, path, cardOpts);
+    html += peCatOtherFieldsHtml(obj, path, peCatKnownKeys(groups), o.depth || 0, o);
+    return html;
+  }
+
+  function peCatGroupsHtml(groups, obj, path, opts) {
+    const o = opts || {};
+    const q = o.filter ? peCatFieldQuery() : '';
+    const seen = {};
+    let html = '';
+    let shown = 0;
+    (groups || []).forEach((group) => {
+      const titleMatch = q && String(group.title || '').toLowerCase().includes(q);
+      const fields = peCatFieldsOf(group).filter((f) => {
+        if (seen[f.key]) return false;
+        seen[f.key] = true;
+        return !q || titleMatch || peCatFieldMatch(f, q);
+      });
+      if (!fields.length) return;
+      shown += fields.length;
+      html += '<div class="pe-fgroup">' +
+        (group.title ? '<div class="pe-fgroup-title">' + esc(group.title) + '</div>' : '') +
+        fields.map((f) => peCatFieldCard(f, obj, path, o)).join('') + '</div>';
+    });
+    if (q && !shown) {
+      html += '<div class="pe-hint">没有匹配「' + esc(profileEditor.fieldQuery.trim()) + '」的目录字段。</div>';
+    }
+    return html;
+  }
+
+  /* 其他字段：目录外键原样保留可编辑 + 任意新增键。 */
+  function peCatOtherFieldsHtml(obj, path, knownKeys, depth, opts) {
+    const o = opts || {};
+    const q = o.filter ? peCatFieldQuery() : '';
+    const unknown = peIsObj(obj)
+      ? Object.keys(obj).filter((k) => !knownKeys[k] && (!q || k.toLowerCase().includes(q)))
+      : [];
+    if (q && !unknown.length) return '';
+    let html = '<div class="pe-fgroup pe-fgroup-other"><div class="pe-fgroup-title">其他字段</div>' +
+      '<div class="pe-hint">目录外字段原样保留、可编辑，保存不会被清掉；也可以任意新增键。</div>';
+    unknown.forEach((key) => {
+      const fieldPath = path.concat(key);
+      const value = obj[key];
+      const isBool = typeof value === 'boolean';
+      html += '<div class="pe-fcard set" data-pe-fcard="' + esc(key) + '">' +
+        '<div class="pe-fcard-head"><span class="pe-fcard-label">' + esc(key) + '</span>' +
+        '<span class="pe-fcard-badge">目录外</span>' +
+        (isBool ? peValueEditor(value, fieldPath, depth) : '') +
+        '<button type="button" class="pe-mini" data-pe-act="del-key" data-pe-path="' +
+        esc(pePathKey(fieldPath)) + '" title="删除字段">' + svg('x') + '</button></div>' +
+        (isBool ? '' : '<div class="pe-fcard-body">' + peValueEditor(value, fieldPath, depth) + '</div>') +
+        '</div>';
+    });
+    if (!q) html += peCatNewKeyHtml(path);
+    html += '</div>';
+    return html;
+  }
+
+  function peCatNewKeyHtml(path) {
+    const ed = profileEditor;
+    const nk = ed.newKey[pePathKey(path)] || { text: '', type: '文本' };
+    return '<div class="pe-newkey"><div class="pe-hint">新增字段（任意键名）</div>' +
+      '<div class="pe-str-row"><input class="input pe-input" data-pe-newkey="' + esc(pePathKey(path)) +
+      '" placeholder="键名" spellcheck="false" value="' + esc(nk.text) + '">' +
+      '<button type="button" class="bb-text-btn" data-pe-act="add-key" data-pe-path="' +
+      esc(pePathKey(path)) + '">添加</button></div><div class="pe-chips">' +
+      ['文本', '数字', '开关', '字符串列表', '对象'].map((t) =>
+        '<button type="button" class="pe-chip' + (nk.type === t ? ' on' : '') +
+        '" data-pe-act="newkey-type" data-pe-path="' + esc(pePathKey(path)) + '" data-type="' + t + '">' + t + '</button>'
+      ).join('') + '</div></div>';
+  }
+
+  /* 目录表单外壳：字段搜索框 + 可局部重渲染的表单体（搜索不丢焦点）。 */
+  function peCatFormWrapHtml(renderInner) {
+    const ed = profileEditor;
+    ed._catFormRender = renderInner;
+    return '<input class="input pe-input pe-search pe-field-search" data-pe-fieldsearch ' +
+      'placeholder="搜索字段（中文名 / key / 说明）" value="' + esc(ed.fieldQuery || '') + '">' +
+      '<div class="pe-cat-form" data-pe-catbody>' + renderInner() + '</div>';
+  }
+
+  /* ---- rules / sub-rules 类型目录 ---- */
+  function peRuleCatalog() {
+    let sec = peCatSection('rules');
+    const sub = peCatSection('sub-rules');
+    if (!sec && sub && sub.ref) sec = peCatSection(sub.ref);
+    return sec;
+  }
+  function peRuleTypes() {
+    const rc = peRuleCatalog();
+    if (!rc || !Array.isArray(rc.types)) return [];
+    return rc.types.filter((t) => peIsObj(t) && t.value).map((t) => {
+      let needs = null;
+      ['needsValue', 'needValue', 'hasValue', 'needsPayload'].forEach((k) => {
+        if (needs == null && typeof t[k] === 'boolean') needs = t[k];
+      });
+      if (needs == null) needs = String(t.value).toUpperCase() !== 'MATCH';
+      return {
+        value: String(t.value),
+        label: String(t.label || t.value),
+        desc: t.desc || '',
+        needsValue: needs,
+      };
+    });
+  }
+  function peRuleOptions() {
+    const rc = peRuleCatalog();
+    if (!rc || !Array.isArray(rc.options)) return [];
+    return rc.options.map((o) => peIsObj(o)
+      ? { value: String(o.value), label: String(o.label || o.value), desc: o.desc || '' }
+      : { value: String(o), label: String(o), desc: '' }).filter((o) => o.value);
+  }
+  function peRuleTypeMeta(type) {
+    return peRuleTypes().find((t) => t.value === type) || null;
+  }
+
+  /* 规则串 <-> 结构化表单。目录外类型/形态异常返回 null，
+   * 调用方回退原文编辑，绝不改写看不懂的规则。 */
+  function peParseRule(text) {
+    const parts = String(text == null ? '' : text).split(',').map((s) => s.trim());
+    if (!parts.length || !parts[0]) return null;
+    const meta = peRuleTypeMeta(parts[0]);
+    if (!meta) return null;
+    const optValues = {};
+    peRuleOptions().forEach((o) => { optValues[o.value] = true; });
+    const rest = parts.slice(1);
+    const options = [];
+    while (rest.length > (meta.needsValue ? 2 : 1) && optValues[rest[rest.length - 1]]) {
+      options.unshift(rest.pop());
+    }
+    if (meta.needsValue) {
+      if (rest.length < 2) return null;
+      const target = rest.pop();
+      return { type: meta.value, value: rest.join(','), target: target, options: options };
+    }
+    if (rest.length !== 1) return null;
+    return { type: meta.value, value: '', target: rest[0], options: options };
+  }
+  function peBuildRule(form) {
+    const meta = peRuleTypeMeta(form.type);
+    if (!meta) return '';
+    const parts = [meta.value];
+    if (meta.needsValue) parts.push(String(form.value || '').trim());
+    parts.push(String(form.target || '').trim());
+    (form.options || []).forEach((o) => parts.push(o));
+    return parts.join(',');
+  }
+  function peRuleFormError(form) {
+    const meta = peRuleTypeMeta(form.type);
+    if (!meta) return '先选规则类型';
+    if (meta.needsValue && !String(form.value || '').trim()) return '填匹配值（如域名/IP/集合名）';
+    if (!String(form.target || '').trim()) return '填目标（代理组/节点/DIRECT 等）';
+    return '';
+  }
+  function peDefaultRuleForm() {
+    const types = peRuleTypes();
+    const pick = types.find((t) => t.value === 'DOMAIN-SUFFIX') || types[0];
+    return { type: pick ? pick.value : '', value: '', target: 'DIRECT', options: [] };
+  }
+  function peEnsureRuleForm() {
+    const ed = profileEditor;
+    if (!ed.ruleForm || !peRuleTypeMeta(ed.ruleForm.type)) ed.ruleForm = peDefaultRuleForm();
+    return ed.ruleForm;
+  }
+  function peRuleTargetSuggestions() {
+    const ed = profileEditor;
+    const out = ['DIRECT', 'REJECT'];
+    const sections = ed.structure && ed.structure.sections ? ed.structure.sections : {};
+    const push = (name) => {
+      const n = String(name || '').trim();
+      if (n && !out.includes(n) && out.length < 200) out.push(n);
+    };
+    (Array.isArray(sections['proxy-groups']) ? sections['proxy-groups'] : [])
+      .forEach((g) => push(peIsObj(g) && g.name));
+    (Array.isArray(sections.proxies) ? sections.proxies : [])
+      .forEach((p) => push(peIsObj(p) && p.name));
+    if (peIsObj(sections['sub-rules'])) Object.keys(sections['sub-rules']).forEach(push);
+    return out;
+  }
+
+  function peRuleFormHtml(form, mode) {
+    const types = peRuleTypes();
+    const meta = peRuleTypeMeta(form.type) || types[0];
+    if (!meta) return '';
+    const options = peRuleOptions();
+    const knownOpt = {};
+    options.forEach((o) => { knownOpt[o.value] = true; });
+    const extraOpts = (form.options || []).filter((o) => !knownOpt[o]);
+    let html = '<div class="pe-rule-form">' +
+      '<div class="field"><label class="field-label">规则类型</label>' +
+      '<select class="input pe-input pe-select" data-pe-ruleform="type" data-mode="' + mode + '">' +
+      types.map((t) => '<option value="' + esc(t.value) + '"' +
+        (t.value === form.type ? ' selected' : '') + '>' + esc(t.label) +
+        (t.label !== t.value ? '（' + esc(t.value) + '）' : '') + '</option>').join('') +
+      '</select></div>' +
+      (meta.desc ? '<div class="pe-hint">' + esc(meta.desc) + '</div>' : '');
+    if (meta.needsValue) {
+      html += '<div class="field"><label class="field-label">匹配值</label>' +
+        '<input class="input pe-input" data-pe-ruleform="value" data-mode="' + mode +
+        '" spellcheck="false" placeholder="如 example.com / 192.168.0.0/16 / 集合名" value="' +
+        esc(form.value || '') + '"></div>';
+    }
+    html += '<div class="field"><label class="field-label">目标（代理组/节点/DIRECT/REJECT）</label>' +
+      '<input class="input pe-input" data-pe-ruleform="target" data-mode="' + mode +
+      '" list="peRuleTargets" spellcheck="false" value="' + esc(form.target || '') + '"></div>';
+    if (options.length || extraOpts.length) {
+      html += '<div class="pe-hint">附加选项</div><div class="pe-chips">' +
+        options.concat(extraOpts.map((v) => ({ value: v, label: v + '（目录外）' }))).map((o) =>
+          '<button type="button" class="pe-chip' +
+          ((form.options || []).includes(o.value) ? ' on' : '') +
+          '" data-pe-act="rule-opt" data-mode="' + mode + '" data-value="' + esc(o.value) + '">' +
+          esc(o.label) + '</button>').join('') + '</div>';
+    }
+    html += '<div class="pe-rule-preview" data-pe-rulepreview="' + mode + '">' +
+      esc(peBuildRule(form) || '（填完类型/匹配值/目标后预览）') + '</div></div>';
     return html;
   }
 
@@ -3779,7 +4630,9 @@
     if (meta.kind === 'map' || meta.kind === 'maprules') {
       const obj = peIsObj(ed.draft) ? ed.draft : {};
       const keys = Object.keys(obj);
-      const filtered = q ? keys.filter((k) => k.toLowerCase().includes(q)) : keys;
+      const filtered = q ? keys.filter((k) => k.toLowerCase().includes(q) ||
+        (meta.key === 'proxy-providers' && '同步自订阅链接'.includes(q) &&
+          peIsSyncedProvider(k, obj[k]))) : keys;
       if (!filtered.length) {
         return '<div class="pe-empty">' + (keys.length ? '没有匹配「' + esc(ed.query.trim()) + '」的条目。' : '暂无条目，点「+ 新增」添加。') + '</div>';
       }
@@ -3790,10 +4643,12 @@
         const summary = meta.kind === 'maprules'
           ? (Array.isArray(value) ? value.length : 0) + ' 条规则'
           : peEntrySummary(meta, value);
+        const badge = meta.key === 'proxy-providers' && peIsSyncedProvider(k, value)
+          ? '<span class="pe-count">同步自订阅链接</span>' : '';
         return '<div class="pe-entry" data-pe-row="map-entry" data-key="' + esc(k) + '">' +
           '<span class="pe-entry-main"><span class="pe-entry-name">' + esc(k) + '</span>' +
           (summary ? '<span class="pe-entry-sub">' + esc(summary) + '</span>' : '') + '</span>' +
-          peRowActions(index, keys.length, searching, 'map') + '</div>';
+          badge + peRowActions(index, keys.length, searching, 'map') + '</div>';
       }).join('');
       if (filtered.length > shown.length) html += '<div class="pe-hint">还有 ' + (filtered.length - shown.length) + ' 个未显示，搜索可定位编辑</div>';
       return html;
@@ -3803,22 +4658,34 @@
         ? (peIsObj(ed.draft) && Array.isArray(ed.draft[ed.subKey]) ? ed.draft[ed.subKey] : [])
         : (Array.isArray(ed.draft) ? ed.draft : []);
       const indexed = arr.map((v, i) => [i, String(v == null ? '' : v)])
-        .filter((x) => !q || x[1].toLowerCase().includes(q));
+        .filter((x) => {
+          if (!q) return true;
+          if (x[1].toLowerCase().includes(q)) return true;
+          const m = peCatalogReady() ? peRuleTypeMeta(x[1].split(',')[0].trim()) : null;
+          return !!m && m.label.toLowerCase().includes(q);
+        });
       if (!indexed.length) {
         return '<div class="pe-empty">' + (arr.length ? '没有匹配「' + esc(ed.query.trim()) + '」的规则。' : '暂无规则，在上方添加。') + '</div>';
       }
       const shown = indexed.slice(0, 200);
       let html = shown.map((x) => {
         if (ed.ruleEditIndex === x[0]) {
-          return '<div class="pe-rule-edit"><textarea class="textarea pe-input" rows="2" data-pe-ruleedit spellcheck="false">' +
-            esc(ed.ruleEditText) + '</textarea>' +
-            '<div class="pe-hint">格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT</div>' +
+          const formHtml = ed.ruleEditForm && peRuleTypes().length
+            ? peRuleFormHtml(ed.ruleEditForm, 'edit')
+            : '<textarea class="textarea pe-input" rows="2" data-pe-ruleedit spellcheck="false">' +
+              esc(ed.ruleEditText) + '</textarea>' +
+              '<div class="pe-hint">' + (peCatalogReady()
+                ? '目录外类型/形态，按原文编辑保留。'
+                : '格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT') + '</div>';
+          return '<div class="pe-rule-edit">' + formHtml +
             '<div class="pe-rule-edit-actions">' +
             '<button type="button" class="btn sm" data-pe-act="rule-edit-cancel">取消</button>' +
             '<button type="button" class="btn sm primary" data-pe-act="rule-edit-ok" data-index="' + x[0] + '">确定</button></div></div>';
         }
+        const typeMeta = peCatalogReady() ? peRuleTypeMeta(x[1].split(',')[0].trim()) : null;
         return '<div class="pe-rule" data-pe-row="rule" data-index="' + x[0] + '">' +
           '<span class="pe-rule-idx">' + (x[0] + 1) + '</span>' +
+          (typeMeta ? '<span class="pe-rule-type">' + esc(typeMeta.label) + '</span>' : '') +
           '<span class="pe-rule-text">' + esc(x[1]) + '</span>' +
           peRowActions(x[0], arr.length, searching, 'rule') + '</div>';
       }).join('');
@@ -3834,6 +4701,60 @@
     const note = el('peSearchingNote');
     if (note) note.hidden = !profileEditor.query.trim();
     peUpdateDirtyUi();
+  }
+
+  /* 新增条目的 type 选择：proxies 按协议目录中文选（选定不可改，
+   * 可选自定义类型走未知协议）；其它区 type 字段有目录选项时同样
+   * 下拉选；无目录回退手填。 */
+  function peAddTypeOptions(meta) {
+    if (!peCatalogReady()) return [];
+    if (meta.key === 'proxies') {
+      const protocols = peProxyProtocols();
+      return Object.keys(protocols).map((k) => ({
+        value: k, label: String(protocols[k].label || k),
+      }));
+    }
+    const groups = peCatSectionGroups(meta.key) || [];
+    for (const g of groups) {
+      const f = peCatFieldsOf(g).find((x) => x.key === 'type');
+      if (f && peCatOptions(f).length) {
+        return peCatOptions(f).map((o) => ({ value: String(o.value), label: o.label }));
+      }
+    }
+    return [];
+  }
+  function peAddTypeFieldHtml(meta) {
+    const ed = profileEditor;
+    const options = peAddTypeOptions(meta);
+    const typeHint = meta.key === 'proxies' ? '协议 type（如 ss/vmess/trojan）'
+      : meta.key === 'proxy-groups' ? '类型 type（如 select/url-test）'
+      : meta.key === 'rule-providers' ? '类型 type（如 http/file/inline）'
+      : meta.key === 'proxy-providers' ? '类型 type（如 http/file）'
+      : '类型 type（如 socks/http/mixed）';
+    if (!options.length) {
+      return '<div class="field"><label class="field-label">' + esc(typeHint) + '</label>' +
+        '<input class="input pe-input" data-pe-addform="type" spellcheck="false" value="' +
+        esc(ed.addType) + '"></div>';
+    }
+    if (!ed.addTypeCustom && !options.some((o) => o.value === ed.addType)) {
+      ed.addType = options[0].value;
+    }
+    let html = '<div class="field"><label class="field-label">' +
+      (meta.key === 'proxies' ? '协议（选定后不可改）' : '类型 type') + '</label>' +
+      '<select class="input pe-input pe-select" data-pe-addtype-select>' +
+      options.map((o) => '<option value="' + esc(o.value) + '"' +
+        (!ed.addTypeCustom && o.value === ed.addType ? ' selected' : '') + '>' + esc(o.label) +
+        (o.label !== o.value ? '（' + esc(o.value) + '）' : '') + '</option>').join('') +
+      '<option value="__pe_custom__"' + (ed.addTypeCustom ? ' selected' : '') + '>自定义类型…</option>' +
+      '</select></div>';
+    if (ed.addTypeCustom) {
+      html += '<div class="field"><label class="field-label">自定义' + esc(typeHint) + '</label>' +
+        '<input class="input pe-input" data-pe-addform="type" spellcheck="false" value="' +
+        esc(ed.addType) + '"></div>' +
+        (meta.key === 'proxies'
+          ? '<div class="pe-hint">目录外协议按通用字段 + 其他字段编辑。</div>' : '');
+    }
+    return html;
   }
 
   function peListHeadHtml(meta) {
@@ -3854,18 +4775,11 @@
     }
     html += '</div>';
     if (ed.addOpen && meta.kind !== 'rules' && ed.view !== 'subrules') {
-      const typeHint = meta.key === 'proxies' ? '类型 type（如 ss/vmess/trojan）'
-        : meta.key === 'proxy-groups' ? '类型 type（如 select/url-test）'
-        : meta.key === 'rule-providers' ? '类型 type（如 http/file/inline）'
-        : meta.key === 'proxy-providers' ? '类型 type（如 http/file）'
-        : '类型 type（如 socks/http/mixed）';
       html += '<div class="pe-add-form">' +
         '<div class="pe-card-title">新增' + esc(meta.title) + '条目</div>' +
         '<div class="field"><label class="field-label">' + (meta.kind === 'list' ? '名称 name' : '条目名称（键名）') + '</label>' +
         '<input class="input pe-input" data-pe-addform="name" spellcheck="false" value="' + esc(ed.addName) + '"></div>' +
-        (meta.kind === 'maprules' ? '' :
-          '<div class="field"><label class="field-label">' + esc(typeHint) + '</label>' +
-          '<input class="input pe-input" data-pe-addform="type" spellcheck="false" value="' + esc(ed.addType) + '"></div>') +
+        (meta.kind === 'maprules' ? '' : peAddTypeFieldHtml(meta)) +
         '<div class="pe-hint">' + (meta.kind === 'list'
           ? '先建 name+type 最小条目，添加后点进条目补齐其余字段，保存才写回。'
           : '添加后点进条目补齐字段，保存才写回。') + '</div>' +
@@ -3873,10 +4787,21 @@
         '<button type="button" class="btn primary" data-pe-act="add-confirm">添加并编辑</button></div></div>';
     }
     if (meta.kind === 'rules' || ed.view === 'subrules') {
-      html += '<div class="pe-str-row pe-rule-add"><input class="input pe-input" data-pe-ruleadd ' +
-        'placeholder="新增规则，如 MATCH,DIRECT" spellcheck="false" value="' + esc(ed.ruleAdd) + '">' +
-        '<button type="button" class="bb-text-btn" data-pe-act="rule-add-top">加到顶部</button>' +
-        '<button type="button" class="bb-text-btn" data-pe-act="rule-add-end">加到末尾</button></div>';
+      if (peRuleTypes().length) {
+        html += '<div class="pe-add-form pe-rule-add-form"><div class="pe-card-title">新增规则</div>' +
+          peRuleFormHtml(peEnsureRuleForm(), 'add') +
+          '<datalist id="peRuleTargets">' +
+          peRuleTargetSuggestions().map((t) => '<option value="' + esc(t) + '"></option>').join('') +
+          '</datalist>' +
+          '<div class="modal-actions">' +
+          '<button type="button" class="btn" data-pe-act="rule-add-top">加到顶部</button>' +
+          '<button type="button" class="btn primary" data-pe-act="rule-add-end">加到末尾</button></div></div>';
+      } else {
+        html += '<div class="pe-str-row pe-rule-add"><input class="input pe-input" data-pe-ruleadd ' +
+          'placeholder="新增规则，如 MATCH,DIRECT" spellcheck="false" value="' + esc(ed.ruleAdd) + '">' +
+          '<button type="button" class="bb-text-btn" data-pe-act="rule-add-top">加到顶部</button>' +
+          '<button type="button" class="bb-text-btn" data-pe-act="rule-add-end">加到末尾</button></div>';
+      }
     }
     html += '<div class="pe-hint" id="peSearchingNote"' + (ed.query.trim() ? '' : ' hidden') +
       '>搜索中：排序按钮已停用，清空搜索后可排序' +
@@ -3910,6 +4835,7 @@
     html += '<section class="pe-card"><div class="pe-card-title">基本信息</div>' +
       basicField('配置名称', 'name', ed.basic.name) +
       basicField('订阅链接（URL，留空表示手动配置）', 'url', ed.basic.url, ' placeholder="https://example.com/subscription"') +
+      '<div class="pe-hint">保存后自动同步到代理集合「' + PE_SYNC_PROVIDER_NAME + '」，代理组可直接选。</div>' +
       basicField('User-Agent（留空用默认）', 'ua', ed.basic.ua) +
       basicField('自动更新间隔（分钟，0/留空关闭，最小 15）', 'intervalText', ed.basic.intervalText, ' inputmode="numeric"') +
       '<button type="button" class="pe-basic-save" id="peBasicSave" data-pe-act="save-basic"' +
@@ -3983,8 +4909,14 @@
       html += peReadOnlyHtml(meta);
       return html;
     }
+    html += peCatBannerHtml(meta.key);
     if (meta.kind === 'obj' && peIsObj(ed.draft)) {
-      html += '<section class="pe-card">' + peObjFields(ed.draft, [], meta.commonKeys, 0) + '</section>';
+      const groups = peCatSectionGroups(meta.key);
+      html += '<section class="pe-card">' + (groups
+        ? peCatFormWrapHtml(() => peCatGroupsHtml(groups, ed.draft, [], { depth: 0, filter: true }) +
+            peCatOtherFieldsHtml(ed.draft, [], peCatKnownKeys(groups), 0, { filter: true }))
+        : peObjFields(ed.draft, [], meta.commonKeys, 0)) + '</section>';
+      html += peReadOnlyHtml(meta);
     } else if (meta.kind === 'list' || meta.kind === 'map' || meta.kind === 'maprules' || meta.kind === 'rules') {
       html += peListHeadHtml(meta) + '<div id="peListResults" class="pe-list-results">' + peListResultsHtml() + '</div>';
     } else {
@@ -4014,6 +4946,11 @@
       meta.title + ' · 草稿' + (peSectionDirty() ? '（未保存）' : ''),
       { back: 'back-section', save: true });
     html += '<div id="peErrors">' + peNoticeHtml(ed.errors, true) + '</div>';
+    if (meta.key === 'proxy-providers' && isMap && peIsSyncedProvider(ed.entryKey, entryObj)) {
+      html += peNoticeHtml(['此条目同步自基本信息的订阅链接：在此修改 url 并保存，将反向同步到基本信息的订阅链接；' +
+        '删除此条目并保存，将清空基本信息的订阅链接。'], false);
+    }
+    html += peCatBannerHtml(meta.key);
     html += '<section class="pe-card">';
     if (isMap) {
       html += '<div class="pe-field"><div class="pe-field-head"><span class="pe-field-key">条目名称（键名）</span></div>' +
@@ -4021,7 +4958,19 @@
         esc(ed.entryKeyText) + '">' +
         '<button type="button" class="bb-text-btn" data-pe-act="rename-entry">改名</button></div></div>';
     }
-    html += peObjFields(entryObj, isMap ? [ed.entryKey] : [ed.entryIndex], meta.commonKeys, 0);
+    const entryPath = isMap ? [ed.entryKey] : [ed.entryIndex];
+    const groups = peCatSectionGroups(meta.key);
+    if (meta.key === 'proxies' && peCatalogReady() && peCatSection('proxies')) {
+      html += peCatFormWrapHtml(() =>
+        peProxyFieldsHtml(entryObj, entryPath, { depth: 0, filter: true }));
+    } else if (groups) {
+      html += peCatFormWrapHtml(() =>
+        peCatGroupsHtml(groups, entryObj, entryPath,
+          { depth: 0, filter: true, noClearKeys: ['name', 'type'] }) +
+        peCatOtherFieldsHtml(entryObj, entryPath, peCatKnownKeys(groups), 0, { filter: true }));
+    } else {
+      html += peObjFields(entryObj, entryPath, meta.commonKeys, 0);
+    }
     html += '</section>';
     return html;
   }
@@ -4039,6 +4988,7 @@
       meta.title + ' · 草稿' + (peSectionDirty() ? '（未保存）' : ''),
       { back: 'back-section', save: true });
     html += '<div id="peErrors">' + peNoticeHtml(ed.errors, true) + '</div>';
+    html += peCatBannerHtml('sub-rules');
     html += '<section class="pe-card pe-rename-card"><div class="pe-field">' +
       '<div class="pe-field-head"><span class="pe-field-key">条目名称（键名）</span></div>' +
       '<div class="pe-str-row"><input class="input pe-input" data-pe-entrykey spellcheck="false" value="' +
@@ -4059,6 +5009,7 @@
       : peListViewHtml();
     body.onclick = peClick;
     body.oninput = peInput;
+    body.onchange = peInput;
   }
 
   function reopenProfileEditor(reloadStructure) {
@@ -4069,7 +5020,8 @@
 
   async function loadProfileStructure() {
     const ed = profileEditor;
-    if (!ed || ed.structureBusy) return;
+    if (!ed) return;
+    if (ed.structureBusy) { ed.structureReloadQueued = true; return; }
     ed.structureBusy = true;
     if (ed.view === 'list') renderProfileEditor();
     try {
@@ -4077,6 +5029,10 @@
       if (profileEditor !== ed) return;
       ed.structure = data;
       ed.structureError = '';
+      // 后端若在 structure GET 里带基本信息链接（反向同步后），对齐已保存值
+      const su = typeof data.source_url === 'string' ? data.source_url
+        : (peIsObj(data.basic) && typeof data.basic.url === 'string' ? data.basic.url : null);
+      if (su != null) peApplySavedUrl(ed, su);
     } catch (e) {
       if (profileEditor !== ed) return;
       if (!ed.structure) ed.structureError = e.message;
@@ -4084,6 +5040,12 @@
     } finally {
       ed.structureBusy = false;
       if (profileEditor === ed && ed.view === 'list') renderProfileEditor();
+      // 保存基本信息时若正有一趟结构加载在跑，排队补刷一趟，
+      // 保证同步出的代理集合条目立即出现、不被旧响应盖住
+      if (profileEditor === ed && ed.structureReloadQueued) {
+        ed.structureReloadQueued = false;
+        loadProfileStructure();
+      }
     }
   }
 
@@ -4138,6 +5100,10 @@
     ed.addType = '';
     ed.ruleAdd = '';
     ed.ruleEditIndex = null;
+    ed.ruleForm = null;
+    ed.ruleEditForm = null;
+    ed.fieldQuery = '';
+    ed.addTypeCustom = false;
     ed.errors = [];
     ed.entryIndex = null;
     ed.entryKey = null;
@@ -4181,9 +5147,11 @@
       });
       if (profileEditor !== ed) return;
       toast(out && out.restarted ? '已保存并重启内核' : '已保存');
-      ed.notice = out && out.warnings && out.warnings.length
-        ? { lines: out.warnings, danger: false } : null;
-      if (ed.notice) ed.notice.lines = ['保存成功，有提示'].concat(ed.notice.lines);
+      // notes 说明同步结果（如反向同步/清空链接），与 warnings 合并展示
+      const lines = peSaveNoticeLines(out);
+      ed.notice = lines.length
+        ? { lines: ['保存成功，有提示'].concat(lines), danger: false } : null;
+      if (out && typeof out.source_url === 'string') peApplySavedUrl(ed, out.source_url);
       ed.view = 'list';
       ed.draft = undefined;
       ed.entryIndex = null;
@@ -4191,7 +5159,12 @@
       ed.subKey = null;
       renderProfileEditor();
       loadProfileStructure();
-      loadProfiles(true);
+      // 反向同步可能已改基本信息链接：列表刷新后对齐基本信息框
+      loadProfiles(true).then(() => {
+        if (profileEditor !== ed) return;
+        peSyncBasicUrlFromProfiles(ed);
+        if (ed.view === 'list') renderProfileEditor();
+      });
       refreshOverview();
     } catch (e) {
       if (profileEditor !== ed) return;
@@ -4222,8 +5195,10 @@
       });
       if (profileEditor !== ed) return;
       toast(out && out.restarted ? '已撤销并重启内核' : '已撤销上一次保存');
-      ed.notice = out && out.warnings && out.warnings.length
-        ? { lines: ['撤销完成，有提示'].concat(out.warnings), danger: false } : null;
+      const lines = peSaveNoticeLines(out);
+      ed.notice = lines.length
+        ? { lines: ['撤销完成，有提示'].concat(lines), danger: false } : null;
+      if (out && typeof out.source_url === 'string') peApplySavedUrl(ed, out.source_url);
       ed.view = 'list';
       ed.draft = undefined;
       ed.errors = [];
@@ -4232,7 +5207,11 @@
       ed.subKey = null;
       renderProfileEditor();
       loadProfileStructure();
-      loadProfiles(true);
+      loadProfiles(true).then(() => {
+        if (profileEditor !== ed) return;
+        peSyncBasicUrlFromProfiles(ed);
+        if (ed.view === 'list') renderProfileEditor();
+      });
       refreshOverview();
     } catch (e) {
       toast(e.message);
@@ -4272,11 +5251,10 @@
         method: 'PATCH', timeoutMs: 30000, body: JSON.stringify(payload),
       });
       if (profileEditor !== ed) return;
-      const prevName = ed.name;
       ed.name = (out && out.name) || name;
       ed.saved = {
         name: ed.name,
-        url: url,
+        url: out && typeof out.source_url === 'string' ? out.source_url : url,
         ua: out && typeof out.user_agent === 'string' ? out.user_agent : ua,
         interval: out && typeof out.update_interval_min === 'number' ? out.update_interval_min : interval,
       };
@@ -4284,10 +5262,14 @@
         name: ed.saved.name, url: ed.saved.url, ua: ed.saved.ua,
         intervalText: ed.saved.interval > 0 ? String(ed.saved.interval) : '',
       };
-      ed.notice = null;
+      // notes 说明订阅链接同步到代理集合的结果，与 warnings 合并展示
+      const lines = peSaveNoticeLines(out);
+      ed.notice = lines.length ? { lines: lines, danger: false } : null;
       toast(out && out.restarted ? '已保存并重启内核' : '基本信息已保存');
       renderProfileEditor();
-      if (ed.name !== prevName) loadProfileStructure();
+      // 链接保存会同步生成/更新代理集合「订阅链接」条目，总是刷新
+      // 结构让条目立即出现（改名时同理）
+      loadProfileStructure();
       loadProfiles(true);
       refreshOverview();
     } catch (e) {
@@ -4320,6 +5302,7 @@
       if (kind === 'entry') {
         ed.entryIndex = Number(row.dataset.index);
         ed.entryKey = null;
+        ed.fieldQuery = '';
         ed.view = 'entry';
         renderProfileEditor();
       } else if (kind === 'map-entry') {
@@ -4335,6 +5318,7 @@
           ed.entryKey = key;
           ed.entryKeyText = key;
           ed.entryIndex = null;
+          ed.fieldQuery = '';
           ed.view = 'entry';
         }
         renderProfileEditor();
@@ -4344,6 +5328,7 @@
         if (arr && arr[idx] != null) {
           ed.ruleEditIndex = idx;
           ed.ruleEditText = String(arr[idx]);
+          ed.ruleEditForm = peRuleTypes().length ? peParseRule(arr[idx]) : null;
           peRefreshListResults();
         }
       }
@@ -4386,7 +5371,7 @@
     }
     if (act === 'delete-section') {
       const text = meta.key === 'global'
-        ? '保存后将删除原文全部顶层标量键（mode、端口等），tun/profile 等非标量键不受影响。'
+        ? '保存后将删除原文全部非分区顶层键（mode、端口、tun/profile/hosts 等），分区键不受影响。'
         : '保存后将从订阅原文删除 ' + meta.key + ' 整区。';
       if (!confirm('删除「' + meta.title + '」整区？\n' + text)) return;
       ed.draft = null;
@@ -4403,6 +5388,100 @@
       ed.draft = peClone(JSON.parse(ed.initialJson));
       peRegisterOrigNames();
       renderProfileEditor();
+      return;
+    }
+    // 字段目录操作
+    if (act === 'cat-retry') { loadFieldCatalog(true); return; }
+    if (act === 'cat-set') {
+      let v = null;
+      try { v = JSON.parse(btn.dataset.peDefault || 'null'); } catch (e) { v = ''; }
+      peSetAt(path, v);
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-clear') {
+      const parent = peGetAt(ed.draft, path.slice(0, -1));
+      if (peIsObj(parent)) delete parent[path[path.length - 1]];
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-bool3') {
+      const parent = peGetAt(ed.draft, path.slice(0, -1));
+      if (btn.dataset.value === 'unset') {
+        if (peIsObj(parent)) delete parent[path[path.length - 1]];
+      } else {
+        peSetAt(path, btn.dataset.value === 'true');
+      }
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-list-add') {
+      const arr = peGetAt(ed.draft, path);
+      if (Array.isArray(arr)) arr.push(btn.dataset.kind === 'number' ? 0 : '');
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-map-add') {
+      const pk = pePathKey(path);
+      const key = ((ed.mapNewKey && ed.mapNewKey[pk]) || '').trim();
+      if (!key) { toast('先填键名'); return; }
+      const obj = peGetAt(ed.draft, path);
+      if (!peIsObj(obj)) return;
+      if (key in obj) { toast('键「' + key + '」已存在'); return; }
+      let v = '';
+      try { v = JSON.parse(btn.dataset.peDefault || '""'); } catch (e) { v = ''; }
+      obj[key] = v;
+      ed.mapNewKey[pk] = '';
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-map-rename') {
+      const obj = peGetAt(ed.draft, path);
+      const oldKey = btn.dataset.key;
+      const wrap = btn.closest ? btn.closest('.pe-map-entry') : null;
+      const input = wrap ? wrap.querySelector('[data-pe-maprename]') : null;
+      const newKey = input ? input.value.trim() : '';
+      if (!peIsObj(obj) || !newKey || newKey === oldKey) return;
+      if (newKey in obj) { toast('键「' + newKey + '」已存在'); return; }
+      const rebuilt = {};
+      Object.keys(obj).forEach((k) => { rebuilt[k === oldKey ? newKey : k] = obj[k]; });
+      peSetAt(path, rebuilt);
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-payload-add') {
+      const arr = peGetAt(ed.draft, path);
+      if (!Array.isArray(arr)) return;
+      const pk = pePathKey(path);
+      const protoKeys = Object.keys(peProxyProtocols());
+      const proto = (ed.payloadProto && ed.payloadProto[pk]) || protoKeys[0] || '';
+      if (!proto) { toast('目录里没有协议可选'); return; }
+      let n = arr.length + 1;
+      let name = '节点' + n;
+      while (arr.some((it) => peIsObj(it) && String(it.name || '') === name)) {
+        n += 1;
+        name = '节点' + n;
+      }
+      arr.push({ name: name, type: proto });
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'cat-payload-del') {
+      const arr = peGetAt(ed.draft, path);
+      if (Array.isArray(arr) && index != null) arr.splice(index, 1);
+      renderProfileEditor();
+      return;
+    }
+    if (act === 'rule-opt') {
+      const form = btn.dataset.mode === 'edit' ? ed.ruleEditForm : peEnsureRuleForm();
+      if (!form) return;
+      form.options = form.options || [];
+      const v = btn.dataset.value;
+      const at = form.options.indexOf(v);
+      if (at >= 0) form.options.splice(at, 1);
+      else form.options.push(v);
+      if (btn.dataset.mode === 'edit') peRefreshListResults();
+      else renderProfileEditor();
       return;
     }
     // 通用字段操作
@@ -4422,7 +5501,7 @@
     }
     if (act === 'add-common') {
       const obj = peGetAt(ed.draft, path);
-      if (peIsObj(obj)) obj[btn.dataset.key] = peDefaultValueForKey(btn.dataset.key);
+      if (peIsObj(obj)) obj[btn.dataset.key] = peDefaultValueForKey(btn.dataset.key, path);
       renderProfileEditor();
       return;
     }
@@ -4490,7 +5569,14 @@
       return;
     }
     // 条目新增 / 改名
-    if (act === 'add-open') { ed.addOpen = true; renderProfileEditor(); return; }
+    if (act === 'add-open') {
+      ed.addOpen = true;
+      ed.addTypeCustom = false;
+      const options = peAddTypeOptions(meta);
+      if (options.length) ed.addType = options[0].value;
+      renderProfileEditor();
+      return;
+    }
     if (act === 'add-cancel') { ed.addOpen = false; renderProfileEditor(); return; }
     if (act === 'add-confirm') {
       const name = ed.addName.trim();
@@ -4577,7 +5663,9 @@
       const key = keys[index];
       if (key == null) return;
       if (act === 'map-del') {
-        if (!confirm('确定从草稿删除「' + key + '」吗？保存后生效，引用它的代理组/规则会在保存校验时提示。')) return;
+        const syncNote = meta.key === 'proxy-providers' && peIsSyncedProvider(key, ed.draft[key])
+          ? '\n此条目同步自订阅链接，保存后将同时清空基本信息的订阅链接。' : '';
+        if (!confirm('确定从草稿删除「' + key + '」吗？保存后生效，引用它的代理组/规则会在保存校验时提示。' + syncNote)) return;
         delete ed.draft[key];
       } else {
         const j = act === 'map-up' ? index - 1 : index + 1;
@@ -4595,7 +5683,13 @@
     // 规则增删改排序
     if (act === 'rule-add-top' || act === 'rule-add-end') {
       const arr = peRulesArray();
-      const v = ed.ruleAdd.trim();
+      let v = ed.ruleAdd.trim();
+      if (peRuleTypes().length) {
+        const form = peEnsureRuleForm();
+        const err = peRuleFormError(form);
+        if (err) { toast(err); return; }
+        v = peBuildRule(form);
+      }
       if (!arr || !v) { if (!v) toast('先填规则'); return; }
       if (act === 'rule-add-top') arr.unshift(v);
       else arr.push(v);
@@ -4607,15 +5701,22 @@
     }
     if (act === 'rule-edit-cancel') {
       ed.ruleEditIndex = null;
+      ed.ruleEditForm = null;
       peRefreshListResults();
       return;
     }
     if (act === 'rule-edit-ok') {
       const arr = peRulesArray();
-      const v = ed.ruleEditText.trim();
+      let v = ed.ruleEditText.trim();
+      if (ed.ruleEditForm && peRuleTypes().length) {
+        const err = peRuleFormError(ed.ruleEditForm);
+        if (err) { toast(err); return; }
+        v = peBuildRule(ed.ruleEditForm);
+      }
       if (!arr || index == null || !v) { if (!v) toast('规则不能为空'); return; }
       arr[index] = v;
       ed.ruleEditIndex = null;
+      ed.ruleEditForm = null;
       peRefreshListResults();
       return;
     }
@@ -4689,6 +5790,69 @@
     if (target.closest('[data-pe-ruleadd]')) { ed.ruleAdd = target.value; return; }
     if (target.closest('[data-pe-ruleedit]')) { ed.ruleEditText = target.value; return; }
     if (target.closest('[data-pe-entrykey]')) { ed.entryKeyText = target.value; return; }
+    const catSelect = target.closest('[data-pe-catselect]');
+    if (catSelect) {
+      const path = JSON.parse(catSelect.dataset.pePath);
+      if (catSelect.value === '__pe_unset__') {
+        const parent = peGetAt(ed.draft, path.slice(0, -1));
+        if (peIsObj(parent)) delete parent[path[path.length - 1]];
+      } else {
+        let v = catSelect.value;
+        try { v = JSON.parse(catSelect.value); } catch (e) { /* 原始字符串 */ }
+        peSetAt(path, v);
+      }
+      renderProfileEditor();
+      return;
+    }
+    const fieldSearch = target.closest('[data-pe-fieldsearch]');
+    if (fieldSearch) {
+      ed.fieldQuery = fieldSearch.value;
+      const box = document.querySelector('[data-pe-catbody]');
+      if (box && ed._catFormRender) box.innerHTML = ed._catFormRender();
+      return;
+    }
+    const mapNewKey = target.closest('[data-pe-mapnewkey]');
+    if (mapNewKey) {
+      if (!ed.mapNewKey) ed.mapNewKey = {};
+      ed.mapNewKey[mapNewKey.dataset.peMapnewkey] = mapNewKey.value;
+      return;
+    }
+    const payloadProto = target.closest('[data-pe-payload-proto]');
+    if (payloadProto) {
+      if (!ed.payloadProto) ed.payloadProto = {};
+      ed.payloadProto[payloadProto.dataset.pePayloadProto] = payloadProto.value;
+      return;
+    }
+    const addTypeSelect = target.closest('[data-pe-addtype-select]');
+    if (addTypeSelect) {
+      if (addTypeSelect.value === '__pe_custom__') {
+        ed.addTypeCustom = true;
+        ed.addType = '';
+      } else {
+        ed.addTypeCustom = false;
+        ed.addType = addTypeSelect.value;
+      }
+      renderProfileEditor();
+      return;
+    }
+    const ruleFormInput = target.closest('[data-pe-ruleform]');
+    if (ruleFormInput) {
+      const mode = ruleFormInput.dataset.mode;
+      const form = mode === 'edit' ? ed.ruleEditForm : peEnsureRuleForm();
+      if (!form) return;
+      const field = ruleFormInput.dataset.peRuleform;
+      form[field] = ruleFormInput.value;
+      if (field === 'type') {
+        const m = peRuleTypeMeta(form.type);
+        if (m && !m.needsValue) form.value = '';
+        if (mode === 'edit') peRefreshListResults();
+        else renderProfileEditor();
+      } else {
+        const preview = document.querySelector('[data-pe-rulepreview="' + mode + '"]');
+        if (preview) preview.textContent = peBuildRule(form) || '（填完类型/匹配值/目标后预览）';
+      }
+      return;
+    }
     const input = target.closest('[data-pe-input]');
     if (!input) return;
     const path = JSON.parse(input.dataset.pePath);
@@ -4746,12 +5910,18 @@
       entryKeyText: '',
       subKey: null,
       query: '',
+      fieldQuery: '',
       addOpen: false,
       addName: '',
       addType: '',
+      addTypeCustom: false,
       ruleAdd: '',
+      ruleForm: null,
       ruleEditIndex: null,
       ruleEditText: '',
+      ruleEditForm: null,
+      mapNewKey: {},
+      payloadProto: {},
       errors: [],
       notice: null,
       saveBusy: false,
@@ -4764,6 +5934,7 @@
     openModal('编辑订阅', '');
     renderProfileEditor();
     loadProfileStructure();
+    loadFieldCatalog();
   }
 
   function openProfileInfoModal(index) {
@@ -4980,7 +6151,11 @@
     }).join('\n');
     let html = '';
     if (kind === 'dns') {
-      html += '<div class="card-note" style="margin-top:0">覆盖当前配置的 dns 段，保存后重启内核生效。</div>' +
+      html += '<div class="card-note" style="margin-top:0">' + esc(
+        ks.dns_source === 'app' ? '当前生效：App DNS 设置（覆盖配置）。点「跟随配置」切回订阅配置；表单保存 DNS 也会自动切回。'
+        : ks.dns_source === 'override' ? '当前生效：覆写 DNS（盖住订阅配置）。在此保存改用 App DNS 设置；跟随订阅需先关覆写 dns 段。'
+        : '当前生效：跟随配置（订阅 dns 段原样生效）。在此保存将改用 App DNS 设置覆盖配置。') +
+        (ks.dns_enable_forced ? '配置 enable:false 已被 TUN 强制开启。' : '') + '</div>' +
         '<label class="row gap-10" style="margin:10px 0"><input type="checkbox" id="ksDnsEnable"' + (ks.dns_enable ? ' checked' : '') + '> 启用内置 DNS</label>' +
         '<div class="field"><label class="field-label">DNS 模式</label><select class="input" id="ksDnsMode">' +
           '<option value="fake-ip"' + (ks.dns_mode !== 'redir-host' ? ' selected' : '') + '>fake-ip</option>' +
@@ -4993,7 +6168,10 @@
         '<div class="field"><label class="field-label">域名指定上游（每行：+.example.com=1.1.1.1）</label><textarea class="input" id="ksPolicy" rows="2" placeholder="+.cn=223.5.5.5">' + esc(policyText) + '</textarea></div>' +
         '<label class="row gap-10" style="margin:8px 0"><input type="checkbox" id="ksRespect"' + (ks.respect_rules ? ' checked' : '') + '> DNS 查询按规则分流（respect-rules）</label>';
     } else {
-      html += '<div class="card-note" style="margin-top:0">对 IP 直连的连接嗅探域名，让规则和代理按域名生效。</div>' +
+      html += '<div class="card-note" style="margin-top:0">对 IP 直连的连接嗅探域名。' + esc(
+        ks.sniffer_source === 'app' ? '当前生效：App 嗅探设置。点「跟随配置」切回；表单保存嗅探也会自动切回。'
+        : ks.sniffer_source === 'override' ? '当前生效：覆写嗅探（盖住订阅配置）。'
+        : '当前生效：跟随配置（订阅 sniffer 段原样生效）。') + '</div>' +
         '<label class="row gap-10" style="margin:10px 0"><input type="checkbox" id="ksSnEnable"' + (ks.sniffer_enable ? ' checked' : '') + '> 启用域名嗅探</label>' +
         '<label class="row gap-10" style="margin:8px 0"><input type="checkbox" id="ksSnOverride"' + (ks.sniffer_override ? ' checked' : '') + '> 嗅探结果覆盖目标地址</label>' +
         '<div class="field"><label class="field-label">嗅探协议</label>' +

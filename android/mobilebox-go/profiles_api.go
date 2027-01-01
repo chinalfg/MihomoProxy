@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // defaultSubUA is sent when a profile has no custom user_agent.
@@ -100,6 +102,7 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
+	body.URL = strings.TrimSpace(body.URL)
 	body.UserAgent = strings.TrimSpace(body.UserAgent)
 	if err := validateUserAgent(body.UserAgent); err != nil {
 		writeErr(w, 400, err.Error())
@@ -119,15 +122,18 @@ func (s *appState) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请提供订阅链接或 YAML 内容")
 		return
 	}
-	name, err := s.addProfile(body.Name, content, body.URL, info, body.UserAgent, body.UpdateIntervalMin)
+	name, notes, err := s.addProfile(body.Name, content, body.URL, info, body.UserAgent, body.UpdateIntervalMin)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "name": name, "has_quota": info != nil})
+	if notes == nil {
+		notes = []string{}
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "name": name, "has_quota": info != nil, "notes": notes})
 }
 
-func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, ua string, updateIntervalMin int) (string, error) {
+func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, ua string, updateIntervalMin int) (string, []string, error) {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
 	if strings.TrimSpace(rawName) == "" {
@@ -135,16 +141,16 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, u
 	}
 	name, path, err := s.profilePath(rawName)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	content = normalizeSubscription(content)
 	if err := validateYAML(content); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := os.Stat(path); err == nil {
 		name, path, err = s.profilePath(name + "-" + time.Now().Format("150405"))
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	// 全新配置不继承同名残留的本地修改层/撤销备份。
@@ -153,8 +159,25 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, u
 	// 自定义 Host 启用中：新订阅原文直接带上 Host 再落盘。
 	incoming := s.prepareHostIncoming(name, content, false)
 	content = incoming.content
+	// 带订阅链接导入：同步成代理集合「订阅链接」再落盘，组里能选到。
+	notes := []string{}
+	var syncOldSections, syncNewSections *orderedMap
+	if rawURL = strings.TrimSpace(rawURL); rawURL != "" {
+		synced, syncNotes, oldSections, newSections, syncErr := syncSyncedProviderContent(content, rawURL)
+		if syncErr != nil {
+			notes = append(notes, "订阅链接同步到代理集合失败："+syncErr.Error())
+		} else {
+			content, notes = synced, append(notes, syncNotes...)
+			syncOldSections, syncNewSections = oldSections, newSections
+		}
+	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if syncOldSections != nil {
+		if err := s.recordLayerAfterSave(name, syncOldSections, syncNewSections); err != nil {
+			notes = append(notes, "本地修改层记录失败，下次更新订阅可能覆盖同步条目: "+err.Error())
+		}
 	}
 	if incoming.store {
 		s.storeHostBackup(name, incoming.backup, incoming.hasBackup)
@@ -190,7 +213,7 @@ func (s *appState) addProfile(rawName, content, rawURL string, info *userInfo, u
 			}
 		}
 	}
-	return name, nil
+	return name, notes, nil
 }
 
 func (s *appState) handleProfile(w http.ResponseWriter, r *http.Request) {
@@ -329,15 +352,37 @@ func (s *appState) updateProfile(rawName string, patch profilePatch) (map[string
 			renamed = wasActive
 		}
 	}
+	notes := []string{}
+	syncRestarted := false
 	if urlPtr != nil {
 		url := strings.TrimSpace(*urlPtr)
+		s.mu.Lock()
+		prev := ""
+		if entry := s.meta[finalName]; entry != nil {
+			prev, _ = entry["source_url"].(string)
+		}
+		s.mu.Unlock()
+		// 填了链接就同步进代理集合（同链接重存也自愈补条目/组 use）；
+		// 清空链接删同步条目。同步失败则整次保存报错、meta 不动，
+		// 免得链接存了但代理集合里没有（白填）。
+		if url != "" || prev != "" {
+			_, finalPath, err := s.profilePath(finalName)
+			if err != nil {
+				return nil, err
+			}
+			syncNotes, restarted, err := s.applySyncedProviderToProfile(finalName, finalPath, url)
+			if err != nil {
+				return nil, err
+			}
+			notes = append(notes, syncNotes...)
+			syncRestarted = restarted
+		}
 		s.mu.Lock()
 		entry := s.meta[finalName]
 		if entry == nil {
 			entry = map[string]any{}
 			s.meta[finalName] = entry
 		}
-		prev, _ := entry["source_url"].(string)
 		if url != prev {
 			entry["source_url"] = url
 			// A new URL means a new subscription source; drop stale quota headers.
@@ -371,21 +416,24 @@ func (s *appState) updateProfile(rawName string, patch profilePatch) (map[string
 		s.mu.Unlock()
 	}
 	active := s.activeName() == finalName
-	restarted := false
+	restarted := syncRestarted
 	if active && renamed {
-		restarted, _ = s.recomposeActive(finalName)
+		recomposed, _ := s.recomposeActive(finalName)
+		restarted = restarted || recomposed
 	}
 	s.mu.Lock()
 	entry := s.meta[finalName]
-	ua, interval := "", 0
+	ua, interval, sourceURL := "", 0, ""
 	if entry != nil {
 		ua = strOr(entry["user_agent"], "")
 		interval = int(int64Or(entry["update_interval_min"], 0))
+		sourceURL = strOr(entry["source_url"], "")
 	}
 	s.mu.Unlock()
 	return map[string]any{
 		"ok": true, "name": finalName, "active": active, "restarted": restarted,
 		"user_agent": ua, "update_interval_min": interval,
+		"source_url": sourceURL, "notes": notes,
 	}, nil
 }
 
@@ -491,6 +539,14 @@ func (s *appState) refreshProfileInternal(rawName string) (bool, []string, error
 	incoming := s.prepareHostIncoming(name, content, false)
 	content = incoming.content
 	content, warnings := s.replayStructureLayer(name, content)
+	// 同步条目走修改层重放保留；重放失败保留新原文时也要按 meta
+	// 链接重新同步，不然刷新一次代理集合里的订阅节点就没了。
+	if synced, syncNotes, _, _, syncErr := syncSyncedProviderContent(content, url); syncErr != nil {
+		warnings = append(warnings, "订阅链接同步到代理集合失败："+syncErr.Error())
+	} else {
+		content = synced
+		warnings = append(warnings, syncNotes...)
+	}
 	if err := writeFileAtomicErr(path, []byte(content)); err != nil {
 		return false, warnings, err
 	}
@@ -611,6 +667,242 @@ func (s *appState) maybeAutoRefreshProfiles(now time.Time) {
 			s.appendLog("info", "[app] 自动更新订阅「"+name+"」完成")
 		}
 	}
+}
+
+// ---------------------------------------------------------------- synced subscription provider
+//
+// 基本信息里填的订阅链接同步成 proxy-providers 里的固定条目
+// 「订阅链接」，不然链接只是个更新地址、代理集合里选不到。同步只
+// 认这个固定名：条目不存在就按默认字段创建，已存在只改 url（用户
+// 手改的 filter/header/override 等一律保留）；清空链接则删条目并
+// 清组 use 引用。组侧保证能选到：已有 include-all(-providers) 组
+// 自动包含，否则加进第一个 select 组的 use（无 select 组用第一个
+// 组，无组新建 select 组「订阅」）。
+
+const syncedProviderName = "订阅链接"
+const syncedProviderPath = "./providers/订阅链接.yaml"
+const syncedGroupName = "订阅"
+
+func syncedProviderDefault(url string) *orderedMap {
+	health := newOrderedMap()
+	health.set("enable", true)
+	health.set("url", "http://1.1.1.1/generate_204")
+	health.set("interval", int64(300))
+	health.set("lazy", true)
+	entry := newOrderedMap()
+	entry.set("type", "http")
+	entry.set("url", url)
+	entry.set("path", syncedProviderPath)
+	entry.set("interval", int64(3600))
+	entry.set("health-check", health)
+	return entry
+}
+
+func groupIncludesAllProviders(group *yaml.Node) bool {
+	for _, key := range []string{"include-all", "include-all-providers"} {
+		if v := mapGet(group, key); v != nil && strings.EqualFold(strings.TrimSpace(v.Value), "true") {
+			return true
+		}
+	}
+	return false
+}
+
+func groupUseContains(group *yaml.Node, name string) bool {
+	use := mapGet(group, "use")
+	if use == nil {
+		return false
+	}
+	if use.Kind == yaml.SequenceNode {
+		for _, item := range use.Content {
+			if item.Kind == yaml.ScalarNode && item.Value == name {
+				return true
+			}
+		}
+		return false
+	}
+	return use.Kind == yaml.ScalarNode && use.Value == name
+}
+
+// ensureSyncedProviderUsable makes some group able to select the synced
+// provider, returning a note when it had to change a group.
+func ensureSyncedProviderUsable(root *yaml.Node) []string {
+	groups := seqItemMaps(root, "proxy-groups")
+	for _, group := range groups {
+		if groupIncludesAllProviders(group) || groupUseContains(group, syncedProviderName) {
+			return nil
+		}
+	}
+	if len(groups) == 0 {
+		if existing := mapGet(root, "proxy-groups"); existing != nil && existing.Kind != yaml.SequenceNode {
+			return []string{"「proxy-groups」格式异常，未能把「" + syncedProviderName + "」加入任何代理组，请在配置表单里手动添加 use"}
+		}
+		group := newOrderedMap()
+		group.set("name", syncedGroupName)
+		group.set("type", "select")
+		group.set("use", []any{syncedProviderName})
+		seq := mapGet(root, "proxy-groups")
+		if seq == nil {
+			seq = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			mapSet(root, "proxy-groups", seq)
+		}
+		seq.Content = append(seq.Content, mergeNode(nil, group))
+		return []string{"没有代理组，已新建 select 组「" + syncedGroupName + "」并 use「" + syncedProviderName + "」"}
+	}
+	target := groups[0]
+	for _, group := range groups {
+		if scalarString(group, "type") == "select" {
+			target = group
+			break
+		}
+	}
+	use := mapGet(target, "use")
+	switch {
+	case use == nil:
+		mapSet(target, "use", &yaml.Node{
+			Kind: yaml.SequenceNode, Tag: "!!seq",
+			Content: []*yaml.Node{scalarNode(syncedProviderName)},
+		})
+	case use.Kind == yaml.SequenceNode:
+		use.Content = append(use.Content, scalarNode(syncedProviderName))
+	case use.Kind == yaml.ScalarNode:
+		mapSet(target, "use", &yaml.Node{
+			Kind: yaml.SequenceNode, Tag: "!!seq",
+			Content: []*yaml.Node{use, scalarNode(syncedProviderName)},
+		})
+	default:
+		mapSet(target, "use", &yaml.Node{
+			Kind: yaml.SequenceNode, Tag: "!!seq",
+			Content: []*yaml.Node{scalarNode(syncedProviderName)},
+		})
+	}
+	name := scalarString(target, "name")
+	if name == "" {
+		name = "（未命名组）"
+	}
+	return []string{"已把「" + syncedProviderName + "」加入代理组「" + name + "」的 use，可在该组里选到订阅节点"}
+}
+
+// syncSubscriptionProvider folds the subscription URL into the document:
+// non-empty creates/updates the synced entry and makes it selectable,
+// empty removes the entry and its use references. Notes describe only
+// actual changes.
+func syncSubscriptionProvider(root *yaml.Node, url string) []string {
+	var notes []string
+	providers := derefMapping(mapGet(root, "proxy-providers"))
+	if url == "" {
+		removed := false
+		if providers != nil {
+			if mapGet(providers, syncedProviderName) != nil {
+				mapDelete(providers, syncedProviderName)
+				removed = true
+				if len(providers.Content) == 0 {
+					mapDelete(root, "proxy-providers")
+				} else {
+					mapSet(root, "proxy-providers", providers)
+				}
+			}
+		}
+		cleaned := 0
+		for _, group := range seqItemMaps(root, "proxy-groups") {
+			use := mapGet(group, "use")
+			if use == nil {
+				continue
+			}
+			if use.Kind == yaml.SequenceNode {
+				content := use.Content[:0]
+				for _, item := range use.Content {
+					if item.Kind == yaml.ScalarNode && item.Value == syncedProviderName {
+						cleaned++
+						continue
+					}
+					content = append(content, item)
+				}
+				use.Content = content
+			} else if use.Kind == yaml.ScalarNode && use.Value == syncedProviderName {
+				mapDelete(group, "use")
+				cleaned++
+			}
+		}
+		if removed || cleaned > 0 {
+			notes = append(notes, fmt.Sprintf("已删除同步的代理集合「%s」并清除 %d 处组 use 引用", syncedProviderName, cleaned))
+		}
+		return notes
+	}
+	if providers == nil {
+		if existing := mapGet(root, "proxy-providers"); existing != nil {
+			return []string{"「proxy-providers」格式异常，未能同步订阅链接到代理集合，请在配置表单里检查该分区"}
+		}
+		providers = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapSet(root, "proxy-providers", providers)
+	} else {
+		mapSet(root, "proxy-providers", providers)
+	}
+	entry := derefMapping(mapGet(providers, syncedProviderName))
+	if entry == nil {
+		mapSet(providers, syncedProviderName, mergeNode(nil, syncedProviderDefault(url)))
+		notes = append(notes, "已把订阅链接同步为代理集合「"+syncedProviderName+"」")
+	} else {
+		mapSet(providers, syncedProviderName, entry)
+		if scalarString(entry, "url") != url {
+			mapSet(entry, "url", scalarNode(url))
+			notes = append(notes, "已更新代理集合「"+syncedProviderName+"」的订阅链接（其余字段保留）")
+		}
+	}
+	notes = append(notes, ensureSyncedProviderUsable(root)...)
+	return notes
+}
+
+// syncSyncedProviderContent applies syncSubscriptionProvider to raw
+// profile content. Unchanged content comes back verbatim (no re-encode
+// churn); a sync that would introduce a semantic problem is refused.
+// Old/new sections are returned for local-layer recording.
+func syncSyncedProviderContent(content, url string) (string, []string, *orderedMap, *orderedMap, error) {
+	doc, root, err := parseProfileDoc([]byte(content))
+	if err != nil {
+		return content, nil, nil, nil, err
+	}
+	oldSections := extractAllSections(root)
+	before := validateStructure(root)
+	notes := syncSubscriptionProvider(root, url)
+	newSections := extractAllSections(root)
+	if deepEqualAny(oldSections, newSections) {
+		return content, nil, oldSections, newSections, nil
+	}
+	if introduced, _ := introducedProblems(before, validateStructure(root)); len(introduced) > 0 {
+		return content, nil, nil, nil, errors.New(strings.Join(introduced, "；"))
+	}
+	out, err := encodeProfileDoc(doc)
+	if err != nil {
+		return content, nil, nil, nil, err
+	}
+	return string(out), notes, oldSections, newSections, nil
+}
+
+// applySyncedProviderToProfile syncs the URL into the profile file on
+// disk, records the change in the local edit layer (so subscription
+// refresh replay keeps it) and recomposes when active. Caller holds
+// profileMu.
+func (s *appState) applySyncedProviderToProfile(name, path, url string) ([]string, bool, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	content, notes, oldSections, newSections, err := syncSyncedProviderContent(string(raw), url)
+	if err != nil {
+		return nil, false, fmt.Errorf("同步订阅链接到代理集合失败，未保存: %v", err)
+	}
+	if content == string(raw) {
+		return notes, false, nil
+	}
+	if err := writeFileAtomicErr(path, []byte(content)); err != nil {
+		return nil, false, err
+	}
+	if err := s.recordLayerAfterSave(name, oldSections, newSections); err != nil {
+		notes = append(notes, "本地修改层记录失败，下次更新订阅可能覆盖同步条目: "+err.Error())
+	}
+	restarted, composeWarnings := s.recomposeIfActive(name, []byte(content))
+	notes = append(notes, composeWarnings...)
+	return notes, restarted, nil
 }
 
 func (s *appState) handleRawGet(w http.ResponseWriter, rawName string) {

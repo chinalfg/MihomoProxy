@@ -879,3 +879,91 @@ html[data-theme="dark"] .pe-add-btn { color: #05211D; }
 .pe-delete-section svg { width: 18px; height: 18px; flex: none; }
 .pe-null-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
 .pe-rename-card { margin-bottom: 4px; }
+
+/* ---- 字段目录化编辑：字段卡（同原生逐字段卡片） ---- */
+.pe-cat-banner {
+  margin-top: 10px; border-radius: 14px; padding: 10px 14px;
+  background: var(--blue-soft); color: var(--blue-tint);
+  font-size: 13px; line-height: 1.55;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.pe-cat-banner.danger {
+  background: rgba(194, 65, 65, .10); color: var(--red);
+  border: 1px solid rgba(194, 65, 65, .35);
+}
+.pe-cat-banner .bb-text-btn { flex: none; }
+.pe-field-search { width: 100%; margin-top: 4px; margin-bottom: 10px; }
+.pe-cat-form { display: flex; flex-direction: column; gap: 16px; }
+.pe-fgroup { display: flex; flex-direction: column; gap: 10px; }
+.pe-fgroup-title { font-size: 14px; font-weight: 700; margin-top: 2px; }
+.pe-fgroup-other { border-top: 1px solid var(--line); padding-top: 12px; }
+.pe-fcard {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 11px 12px;
+}
+.pe-nested .pe-fcard, .pe-payload-entry .pe-fcard { background: var(--tile); }
+.pe-fcard.unset { opacity: .92; }
+.pe-fcard-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pe-fcard-label { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.pe-fcard-key {
+  font-size: 11.5px; font-family: var(--mono); color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pe-fcard-badge {
+  flex: none; border-radius: 999px; padding: 2px 8px;
+  background: var(--tile); color: var(--muted); font-size: 11px; font-weight: 600;
+}
+.pe-nested .pe-fcard-badge, .pe-payload-entry .pe-fcard-badge { background: var(--card); }
+.pe-fcard-badge.on { background: var(--blue-soft); color: var(--blue-tint); }
+.pe-fcard-clear {
+  margin-left: auto; flex: none; border: none; cursor: pointer;
+  border-radius: 999px; padding: 4px 10px;
+  background: rgba(194, 65, 65, .08); color: var(--red);
+  font-size: 12px; font-weight: 600;
+}
+.pe-fcard-desc { font-size: 12px; color: var(--muted); line-height: 1.55; margin-top: 4px; }
+.pe-fcard-body { margin-top: 8px; }
+.pe-fcard-body .pe-input, .pe-fcard-body .pe-select { width: 100%; }
+.pe-fcard-unset {
+  width: 100%; border: 1px dashed var(--line); cursor: pointer;
+  border-radius: 10px; padding: 9px 12px; text-align: left;
+  background: none; color: var(--muted); font-size: 13px;
+}
+.pe-fcard-unset:active { background: var(--blue-soft); color: var(--blue-tint); }
+.pe-fcard-readonly { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 650; }
+.pe-fcard-readonly .pe-hint { margin-top: 0; font-weight: 500; }
+.pe-seg {
+  display: flex; background: var(--tile); border-radius: 999px; padding: 3px; gap: 3px;
+}
+.pe-nested .pe-seg, .pe-payload-entry .pe-seg { background: var(--card); }
+.pe-seg-btn {
+  flex: 1; border: none; cursor: pointer; border-radius: 999px;
+  padding: 7px 4px; background: none; color: var(--muted);
+  font-size: 13px; font-weight: 600;
+}
+.pe-seg-btn.on { background: var(--blue); color: #fff; }
+html[data-theme="dark"] .pe-seg-btn.on { color: #05211D; }
+.pe-select { appearance: auto; }
+.pe-maplist { display: flex; flex-direction: column; gap: 10px; }
+.pe-map-entry { border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+.pe-map-key { font-family: var(--mono); font-size: 13px; }
+.pe-map-value { margin-top: 8px; }
+.pe-payload-list { display: flex; flex-direction: column; gap: 12px; }
+.pe-payload-entry {
+  border: 1px solid var(--line); border-radius: 14px; padding: 11px 12px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.pe-payload-entry > .pe-fcard-head .pe-mini { margin-left: auto; }
+.pe-rule-type {
+  flex: none; border-radius: 999px; padding: 2px 8px;
+  background: var(--blue-soft); color: var(--blue-tint);
+  font-size: 11.5px; font-weight: 650; white-space: nowrap;
+}
+.pe-rule-form { display: flex; flex-direction: column; gap: 4px; }
+.pe-rule-form .field { margin-top: 8px; }
+.pe-rule-preview {
+  margin-top: 10px; border-radius: 10px; padding: 8px 11px;
+  background: var(--card); font-family: var(--mono); font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.pe-rule-add-form .modal-actions { margin-top: 12px; }

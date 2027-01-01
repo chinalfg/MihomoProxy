@@ -1078,8 +1078,15 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     tab == "dns" -> {
                         NoteText(
                             p,
-                            "覆盖当前配置的 dns 段，保存后重启内核生效。" +
-                                if (dnsConfigured) "（已保存自定义）" else "（当前跟随配置）",
+                            when (ksBase?.optString("dns_source")) {
+                                "app" -> "当前生效：App DNS 设置（覆盖配置 dns 段）。点「跟随配置」切回订阅配置；" +
+                                    "表单里保存 DNS 也会自动切回。"
+                                "override" -> "当前生效：覆写 DNS（盖住订阅配置）。在此保存将改用 App DNS 设置；" +
+                                    "要跟随订阅配置需先关覆写的 dns 段。"
+                                else -> "当前生效：跟随配置（订阅 dns 段原样生效）。" +
+                                    "在此保存将改用 App DNS 设置覆盖配置。"
+                            } + if (ksBase?.optBoolean("dns_enable_forced") == true)
+                                "配置写了 enable:false，TUN 必需已强制开启内置 DNS。" else "",
                         )
                         S2Card(p) {
                             SwitchRow(p, "启用内置 DNS", dnsEnable) { dnsEnable = it }
@@ -1142,8 +1149,13 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                     else -> {
                         NoteText(
                             p,
-                            "对 IP 直连的连接嗅探域名，让规则和代理按域名生效。" +
-                                if (snifferConfigured) "（已保存自定义）" else "（当前跟随配置）",
+                            "对 IP 直连的连接嗅探域名，让规则和代理按域名生效。" + when (
+                                ksBase?.optString("sniffer_source")
+                            ) {
+                                "app" -> "当前生效：App 嗅探设置。点「跟随配置」切回订阅配置；表单保存嗅探也会自动切回。"
+                                "override" -> "当前生效：覆写嗅探（盖住订阅配置）。"
+                                else -> "当前生效：跟随配置（订阅 sniffer 段原样生效）。"
+                            },
                         )
                         S2Card(p) {
                             SwitchRow(p, "启用域名嗅探", snEnable) { snEnable = it }

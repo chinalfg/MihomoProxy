@@ -46,7 +46,8 @@ var structureSections = []string{
 }
 
 // sectionTopKey maps a section to its top-level YAML key (global has none:
-// it is the set of top-level scalar keys outside every other section).
+// it is the set of all top-level keys outside every other section,
+// scalar or not — tun/profile/hosts/ntp/geox-url/authentication/...).
 var sectionTopKey = map[string]string{
 	"dns": "dns", "sniffer": "sniffer", "listeners": "listeners",
 	"proxies": "proxies", "proxy-providers": "proxy-providers",
@@ -471,13 +472,12 @@ func mergeNode(existing *yaml.Node, v any) *yaml.Node {
 
 // ---------------------------------------------------------------- sections
 
-func isScalarNode(n *yaml.Node) bool {
-	return n != nil && n.Kind == yaml.ScalarNode
-}
-
 // extractSection reads one section out of the root mapping as a JSON
 // value. Absent seq/map sections read as empty (so the form always gets
-// a list/object), absent dns/sniffer read as null.
+// a list/object), absent dns/sniffer read as null. The global section
+// is every non-section top-level key, non-scalar ones included
+// (tun/profile/hosts/ntp/tls/geox-url/external-controller-cors/
+// lan-allowed-ips/authentication/...), matching the field catalog.
 func extractSection(root *yaml.Node, section string) any {
 	if section == "global" {
 		m := newOrderedMap()
@@ -486,9 +486,7 @@ func extractSection(root *yaml.Node, section string) any {
 			if _, isSection := sectionTopKey[key]; isSection {
 				continue
 			}
-			if isScalarNode(root.Content[i+1]) {
-				m.set(key, nodeToJSONValue(root.Content[i+1]))
-			}
+			m.set(key, nodeToJSONValue(root.Content[i+1]))
 		}
 		return m
 	}
@@ -549,13 +547,12 @@ func checkSectionType(section string, v any) error {
 			return fmt.Errorf("「%s」必须是键值对象", section)
 		}
 		if section == "global" {
+			// global 收全部非分区顶层键，值可以是非标量
+			// （tun/profile/hosts 等对象、authentication 等列表）；
+			// 只有分区键不许混进来，免得和对应分区的草稿互相覆盖。
 			for _, k := range om.keys {
 				if _, isSection := sectionTopKey[k]; isSection {
 					return fmt.Errorf("「%s」是独立分区，请在对应分区里修改，不要放进 global", k)
-				}
-				switch om.vals[k].(type) {
-				case *orderedMap, map[string]any, []any:
-					return fmt.Errorf("global 只接受顶层标量键，「%s」的值不是标量", k)
 				}
 			}
 		}
@@ -603,9 +600,11 @@ func checkSectionType(section string, v any) error {
 	return nil
 }
 
-// applyGlobalSection writes the global scalar set: keys absent from the
-// draft are deleted, non-scalar top-level keys (tun/profile/hosts/...)
-// are never touched.
+// applyGlobalSection writes the global key set: every non-section
+// top-level key in the draft is written back through mergeNode (so
+// tun/hosts/... keep their comments and key order), and non-section
+// keys absent from the draft are deleted, scalar or not. Section keys
+// are never touched here.
 func applyGlobalSection(root *yaml.Node, v any) error {
 	if v == nil {
 		v = newOrderedMap()
@@ -615,11 +614,11 @@ func applyGlobalSection(root *yaml.Node, v any) error {
 		return fmt.Errorf("「global」必须是键值对象")
 	}
 	for _, k := range om.keys {
-		if existing := mapGet(root, k); existing != nil && !isScalarNode(existing) {
-			return fmt.Errorf("「%s」在原文里不是标量键，不能在 global 里改", k)
+		if _, isSection := sectionTopKey[k]; isSection {
+			return fmt.Errorf("「%s」是独立分区，请在对应分区里修改，不要放进 global", k)
 		}
 	}
-	// 删除草稿里没有的标量键（分区键与非标量键不动）
+	// 删除草稿里没有的非分区键（标量与非标量都删，分区键不动）
 	keep := map[string]bool{}
 	for _, k := range om.keys {
 		keep[k] = true
@@ -628,7 +627,7 @@ func applyGlobalSection(root *yaml.Node, v any) error {
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		key := root.Content[i].Value
 		_, isSection := sectionTopKey[key]
-		if !isSection && isScalarNode(root.Content[i+1]) && !keep[key] {
+		if !isSection && !keep[key] {
 			continue
 		}
 		content = append(content, root.Content[i], root.Content[i+1])
@@ -742,6 +741,96 @@ func detectRenames(oldItems, newItems []any, explicit map[string]string) map[str
 	return renames
 }
 
+// detectMapRenames is detectRenames for the map-keyed sections
+// (proxy-providers / rule-providers / sub-rules), where the entry name
+// is the map key instead of a name field. An explicit rename counts for
+// this section only when the old key disappeared from the submitted
+// draft and the new key appeared in it, so a provider rename never
+// claims a same-named node/group (or vice versa); without an explicit
+// rename, a removed key pairs with an added key only when the value is
+// otherwise identical.
+func detectMapRenames(oldMap, newMap *orderedMap, explicit map[string]string) map[string]string {
+	renames := map[string]string{}
+	claimed := map[string]bool{}
+	for old, renamed := range explicit {
+		if renamed == "" || renamed == old || claimed[renamed] {
+			continue
+		}
+		if _, inOld := oldMap.get(old); !inOld {
+			continue
+		}
+		if _, stillThere := newMap.get(old); stillThere {
+			continue
+		}
+		if _, inNew := newMap.get(renamed); !inNew {
+			continue
+		}
+		renames[old] = renamed
+		claimed[renamed] = true
+	}
+	var removed, added []string
+	for _, k := range oldMap.keys {
+		if _, ok := newMap.get(k); !ok {
+			if _, done := renames[k]; !done {
+				removed = append(removed, k)
+			}
+		}
+	}
+	for _, k := range newMap.keys {
+		if _, ok := oldMap.get(k); !ok && !claimed[k] {
+			added = append(added, k)
+		}
+	}
+	for _, old := range removed {
+		var candidates []string
+		for _, addedKey := range added {
+			if !claimed[addedKey] && deepEqualAny(oldMap.vals[old], newMap.vals[addedKey]) {
+				candidates = append(candidates, addedKey)
+			}
+		}
+		if len(candidates) == 1 {
+			renames[old] = candidates[0]
+			claimed[candidates[0]] = true
+		}
+	}
+	return renames
+}
+
+// structureRenames keeps the four rename namespaces apart: nodes/groups
+// share one, and each map-keyed section has its own. A name may exist in
+// several namespaces at once (a provider and a node both called "hk"),
+// and each rename must rewrite only its own references.
+type structureRenames struct {
+	nodes         map[string]string
+	providers     map[string]string
+	ruleProviders map[string]string
+	subRules      map[string]string
+}
+
+func newStructureRenames() structureRenames {
+	return structureRenames{
+		nodes:         map[string]string{},
+		providers:     map[string]string{},
+		ruleProviders: map[string]string{},
+		subRules:      map[string]string{},
+	}
+}
+
+// mapSectionRenames binds a map-keyed section to its rename namespace.
+func (r *structureRenames) mapSectionRenames() []struct {
+	section string
+	dst     *map[string]string
+} {
+	return []struct {
+		section string
+		dst     *map[string]string
+	}{
+		{"proxy-providers", &r.providers},
+		{"rule-providers", &r.ruleProviders},
+		{"sub-rules", &r.subRules},
+	}
+}
+
 // ruleTargetIndex returns the field index of a rule's target, or -1.
 // Rules are comma-joined; payloads may contain commas (regex, logic
 // rules), but the target is always last except MATCH (field 1) and
@@ -773,45 +862,85 @@ func ruleTargetIndex(fields []string) int {
 	return idx
 }
 
-func rewriteRuleTarget(rule string, renames map[string]string) (string, bool) {
+// rewriteRuleRefs rewrites every renamed reference inside one rule
+// string and reports how many fields changed: the node/group target,
+// the rule-provider name in RULE-SET,<name>,<target>, and the sub-rules
+// name in SUB-RULE,... (the last field, which also covers the
+// bare SUB-RULE,<name> form). Each name is looked up only in its own
+// namespace, so a provider/rule-provider/sub-rules rename never touches
+// a same-named node target and vice versa.
+func rewriteRuleRefs(rule string, ren structureRenames) (string, int) {
 	fields := strings.Split(rule, ",")
-	idx := ruleTargetIndex(fields)
-	if idx < 0 || idx >= len(fields) {
-		return rule, false
+	if len(fields) < 2 {
+		return rule, 0
 	}
-	target := strings.TrimSpace(fields[idx])
-	if renamed, ok := renames[target]; ok {
-		fields[idx] = renamed
-		return strings.Join(fields, ","), true
+	changed := 0
+	switch strings.ToUpper(strings.TrimSpace(fields[0])) {
+	case "RULE-SET":
+		if len(fields) >= 3 {
+			if renamed, ok := ren.ruleProviders[strings.TrimSpace(fields[1])]; ok {
+				fields[1] = renamed
+				changed++
+			}
+		}
+	case "SUB-RULE":
+		idx := len(fields) - 1
+		if renamed, ok := ren.subRules[strings.TrimSpace(fields[idx])]; ok {
+			fields[idx] = renamed
+			changed++
+		}
+		if changed == 0 {
+			return rule, 0
+		}
+		return strings.Join(fields, ","), changed
 	}
-	return rule, false
+	if idx := ruleTargetIndex(fields); idx >= 0 && idx < len(fields) {
+		if renamed, ok := ren.nodes[strings.TrimSpace(fields[idx])]; ok {
+			fields[idx] = renamed
+			changed++
+		}
+	}
+	if changed == 0 {
+		return rule, 0
+	}
+	return strings.Join(fields, ","), changed
 }
 
-// syncRenamesAndDeletes rewrites references after nodes/groups were
-// renamed or deleted: group proxies lists, dialer-proxy fields and rule
-// targets follow renames; deleted names are stripped from group lists
-// and dialer-proxy. Rules targeting a deleted name are left alone so
-// validation reports them instead of silently dropping user rules.
-func syncRenamesAndDeletes(root *yaml.Node, renames map[string]string, deleted map[string]bool) []string {
+// syncRenamesAndDeletes rewrites references after entries were renamed
+// or deleted: group proxies lists, dialer-proxy fields and rule targets
+// follow node/group renames, group use lists follow proxy-provider
+// renames, and RULE-SET / SUB-RULE names inside rules and sub-rules
+// follow rule-provider / sub-rules renames. Deleted nodes/groups and
+// deleted providers are stripped from the group lists (proxies / use)
+// and dialer-proxy, mirroring each other. References inside rule
+// strings (a deleted target, RULE-SET provider or SUB-RULE set) are
+// left alone so validation reports them instead of silently dropping
+// user rules.
+func syncRenamesAndDeletes(root *yaml.Node, ren structureRenames, deletedNodes, deletedProviders map[string]bool) []string {
 	var notes []string
 	renamedRefs, cleanedRefs := 0, 0
-	for _, group := range seqItemMaps(root, "proxy-groups") {
-		if list := mapGet(group, "proxies"); list != nil && list.Kind == yaml.SequenceNode {
-			content := list.Content[:0]
-			for _, item := range list.Content {
-				if item.Kind == yaml.ScalarNode {
-					if renamed, ok := renames[item.Value]; ok {
-						item.Value = renamed
-						renamedRefs++
-					} else if deleted[item.Value] {
-						cleanedRefs++
-						continue
-					}
-				}
-				content = append(content, item)
-			}
-			list.Content = content
+	rewriteList := func(list *yaml.Node, renames map[string]string, deleted map[string]bool) {
+		if list == nil || list.Kind != yaml.SequenceNode {
+			return
 		}
+		content := list.Content[:0]
+		for _, item := range list.Content {
+			if item.Kind == yaml.ScalarNode {
+				if renamed, ok := renames[item.Value]; ok {
+					item.Value = renamed
+					renamedRefs++
+				} else if deleted[item.Value] {
+					cleanedRefs++
+					continue
+				}
+			}
+			content = append(content, item)
+		}
+		list.Content = content
+	}
+	for _, group := range seqItemMaps(root, "proxy-groups") {
+		rewriteList(mapGet(group, "proxies"), ren.nodes, deletedNodes)
+		rewriteList(mapGet(group, "use"), ren.providers, deletedProviders)
 	}
 	for _, key := range []string{"proxies", "proxy-groups"} {
 		for _, item := range seqItemMaps(root, key) {
@@ -819,10 +948,10 @@ func syncRenamesAndDeletes(root *yaml.Node, renames map[string]string, deleted m
 			if dialer == "" {
 				continue
 			}
-			if renamed, ok := renames[dialer]; ok {
+			if renamed, ok := ren.nodes[dialer]; ok {
 				mapSet(item, "dialer-proxy", scalarNode(renamed))
 				renamedRefs++
-			} else if deleted[dialer] {
+			} else if deletedNodes[dialer] {
 				mapDelete(item, "dialer-proxy")
 				cleanedRefs++
 			}
@@ -836,9 +965,9 @@ func syncRenamesAndDeletes(root *yaml.Node, renames map[string]string, deleted m
 			if item.Kind != yaml.ScalarNode {
 				continue
 			}
-			if rewritten, changed := rewriteRuleTarget(item.Value, renames); changed {
+			if rewritten, changed := rewriteRuleRefs(item.Value, ren); changed > 0 {
 				item.Value = rewritten
-				renamedRefs++
+				renamedRefs += changed
 			}
 		}
 	}
@@ -849,10 +978,10 @@ func syncRenamesAndDeletes(root *yaml.Node, renames map[string]string, deleted m
 		}
 	}
 	if renamedRefs > 0 {
-		notes = append(notes, fmt.Sprintf("已同步 %d 处改名引用（代理组/规则/dialer-proxy）", renamedRefs))
+		notes = append(notes, fmt.Sprintf("已同步 %d 处改名引用（代理组 proxies/use、规则、dialer-proxy）", renamedRefs))
 	}
 	if cleanedRefs > 0 {
-		notes = append(notes, fmt.Sprintf("已清除 %d 处指向已删节点/组的引用（代理组/dialer-proxy）", cleanedRefs))
+		notes = append(notes, fmt.Sprintf("已清除 %d 处指向已删节点/组/provider 的引用（代理组 proxies/use、dialer-proxy）", cleanedRefs))
 	}
 	return notes
 }
@@ -860,10 +989,29 @@ func syncRenamesAndDeletes(root *yaml.Node, renames map[string]string, deleted m
 // applyStructureDraft folds submitted sections into the parsed document.
 // Renames are detected (or taken from the request) before merging so the
 // renamed entry reuses its old YAML node, then references are synced.
+//
+// The flat explicit renames {old: new} carry no namespace, so each one
+// is attributed by the submitted sections: it belongs to a section only
+// when that section's draft dropped the old name and gained the new one
+// (list sections by entry name, map sections by key). A claimed rename
+// is never re-applied to another namespace, so renaming a provider that
+// shares its name with a node leaves the node's references alone. An
+// explicit rename no submitted section claims is applied in place only
+// when the old name exists in exactly one namespace; if it exists in
+// several, the request is ambiguous and rejected instead of guessing.
 func applyStructureDraft(root *yaml.Node, sections *orderedMap, explicitRenames map[string]string) ([]string, error) {
 	oldSections := extractAllSections(root)
-	renames := map[string]string{}
-	deleted := map[string]bool{}
+	ren := newStructureRenames()
+	deletedNodes := map[string]bool{}
+	deletedProviders := map[string]bool{}
+	claimedExplicit := map[string]bool{}
+	markClaimed := func(detected map[string]string) {
+		for old, renamed := range detected {
+			if explicitRenames[old] == renamed {
+				claimedExplicit[old] = true
+			}
+		}
+	}
 	for _, section := range []string{"proxies", "proxy-groups"} {
 		submitted, present := sections.get(section)
 		if !present {
@@ -871,50 +1019,129 @@ func applyStructureDraft(root *yaml.Node, sections *orderedMap, explicitRenames 
 		}
 		oldItems, _ := oldSections.vals[section].([]any)
 		newItems, _ := submitted.([]any)
-		for old, renamed := range detectRenames(oldItems, newItems, explicitRenames) {
-			renames[old] = renamed
+		detected := detectRenames(oldItems, newItems, explicitRenames)
+		for old, renamed := range detected {
+			ren.nodes[old] = renamed
 		}
+		markClaimed(detected)
 		newNames := namesOf(newItems)
 		for _, item := range oldItems {
 			name := itemNameValue(item)
 			if name != "" && !newNames[name] {
-				if _, isRename := renames[name]; !isRename {
-					deleted[name] = true
+				if _, isRename := ren.nodes[name]; !isRename {
+					deletedNodes[name] = true
 				}
 			}
 		}
 	}
-	// 请求里显式给的改名、但对应分区没提交：直接改原文里的条目名。
-	for old, renamed := range explicitRenames {
-		if _, done := renames[old]; done || renamed == "" || renamed == old {
+	for _, spec := range ren.mapSectionRenames() {
+		submitted, present := sections.get(spec.section)
+		if !present {
 			continue
 		}
-		exists := false
-		taken := false
+		oldMap, _ := toOrdered(oldSections.vals[spec.section])
+		if oldMap == nil {
+			oldMap = newOrderedMap()
+		}
+		newMap, _ := toOrdered(submitted)
+		if newMap == nil {
+			newMap = newOrderedMap() // null = 删除整区
+		}
+		detected := detectMapRenames(oldMap, newMap, explicitRenames)
+		for old, renamed := range detected {
+			(*spec.dst)[old] = renamed
+		}
+		markClaimed(detected)
+		if spec.section == "proxy-providers" {
+			// 删 provider 与删节点同理：清掉组 use 里的引用。删
+			// rule-provider / sub-rules 的引用在规则字符串里，与删
+			// 规则目标同理不自动删规则，留给语义校验拦截。
+			for _, k := range oldMap.keys {
+				if _, ok := newMap.get(k); !ok {
+					if _, isRename := ren.providers[k]; !isRename {
+						deletedProviders[k] = true
+					}
+				}
+			}
+		}
+	}
+	// 请求里显式给的改名、但没有任何提交分区认领：旧名只在一个命名
+	// 空间里存在时直接改原文里的条目；多个空间同名则不猜，报错让
+	// 前端在对应分区里改名后连分区一起提交。
+	for old, renamed := range explicitRenames {
+		if claimedExplicit[old] || renamed == "" || renamed == old {
+			continue
+		}
+		var candidates []string
+		nodeExists, nodeTaken := false, false
 		for _, section := range []string{"proxies", "proxy-groups"} {
 			items, _ := oldSections.vals[section].([]any)
 			names := namesOf(items)
 			if names[old] {
-				exists = true
+				nodeExists = true
 			}
 			if names[renamed] {
-				taken = true
+				nodeTaken = true
 			}
 		}
-		if exists && !taken {
-			renames[old] = renamed
-			delete(deleted, old)
+		if nodeExists && !nodeTaken {
+			candidates = append(candidates, "nodes")
+		}
+		for _, spec := range ren.mapSectionRenames() {
+			oldMap, _ := toOrdered(oldSections.vals[spec.section])
+			if oldMap == nil {
+				continue
+			}
+			_, hasOld := oldMap.get(old)
+			_, hasNew := oldMap.get(renamed)
+			if hasOld && !hasNew {
+				candidates = append(candidates, spec.section)
+			}
+		}
+		if len(candidates) > 1 {
+			return nil, fmt.Errorf("改名「%s」→「%s」不明确：同名条目同时存在于多个分区（%s），请在对应分区里改名后连该分区一起保存", old, renamed, strings.Join(candidates, "、"))
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		switch candidates[0] {
+		case "nodes":
+			ren.nodes[old] = renamed
+			delete(deletedNodes, old)
+		case "proxy-providers":
+			ren.providers[old] = renamed
+			delete(deletedProviders, old)
+		case "rule-providers":
+			ren.ruleProviders[old] = renamed
+		case "sub-rules":
+			ren.subRules[old] = renamed
 		}
 	}
-	// 先把原文条目名改掉，合并时按新名命中旧节点（注释不丢）。
+	// 先把原文条目名/键名改掉，合并时按新名命中旧节点（注释不丢）。
 	for _, key := range []string{"proxies", "proxy-groups"} {
 		for _, item := range seqItemMaps(root, key) {
-			if renamed, ok := renames[scalarString(item, "name")]; ok {
+			if renamed, ok := ren.nodes[scalarString(item, "name")]; ok {
 				if nameNode := mapGet(item, "name"); nameNode != nil {
 					nameNode.Value = renamed
 				}
 			}
 		}
+	}
+	for _, spec := range ren.mapSectionRenames() {
+		if len(*spec.dst) == 0 {
+			continue
+		}
+		topKey := sectionTopKey[spec.section]
+		m := derefMapping(mapGet(root, topKey))
+		if m == nil {
+			continue
+		}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if renamed, ok := (*spec.dst)[m.Content[i].Value]; ok {
+				m.Content[i].Value = renamed
+			}
+		}
+		mapSet(root, topKey, m)
 	}
 	for _, section := range structureSections {
 		v, present := sections.get(section)
@@ -925,9 +1152,21 @@ func applyStructureDraft(root *yaml.Node, sections *orderedMap, explicitRenames 
 			return nil, err
 		}
 	}
-	notes := syncRenamesAndDeletes(root, renames, deleted)
-	for old, renamed := range renames {
+	notes := syncRenamesAndDeletes(root, ren, deletedNodes, deletedProviders)
+	for old, renamed := range ren.nodes {
 		notes = append(notes, fmt.Sprintf("「%s」已改名为「%s」", old, renamed))
+	}
+	for old, renamed := range ren.providers {
+		notes = append(notes, fmt.Sprintf("proxy-provider「%s」已改名为「%s」", old, renamed))
+		if old == syncedProviderName {
+			notes = append(notes, "「"+syncedProviderName+"」改名后脱离订阅链接同步（基本信息链接保留）；下次在基本信息保存订阅链接时会重新创建「"+syncedProviderName+"」条目")
+		}
+	}
+	for old, renamed := range ren.ruleProviders {
+		notes = append(notes, fmt.Sprintf("rule-provider「%s」已改名为「%s」", old, renamed))
+	}
+	for old, renamed := range ren.subRules {
+		notes = append(notes, fmt.Sprintf("子规则集「%s」已改名为「%s」", old, renamed))
 	}
 	sort.Strings(notes)
 	return notes, nil
@@ -1844,6 +2083,24 @@ func (s *appState) runtimePayload(name string) map[string]any {
 	return out
 }
 
+// snifferSourcePayload 嗅探来源：App 设置 > 覆写 > 配置原文。
+func snifferSourcePayload(s *appState, rawSections, effSections *orderedMap) map[string]any {
+	rawVal, _ := rawSections.get("sniffer")
+	effVal, _ := effSections.get("sniffer")
+	overridden := !deepEqualAny(rawVal, effVal)
+	source := "config"
+	if overridden {
+		source = "override"
+	}
+	app := kernelGroupConfigured(s.kernelSettings(), "sniffer_configured")
+	if app {
+		source = "app"
+	}
+	return map[string]any{
+		"source": source, "override_sniffer": overridden, "app_configured": app,
+	}
+}
+
 func (s *appState) effectivePayload(name string, raw []byte, rawSections *orderedMap) map[string]any {
 	rawCounts := sectionCounts(rawSections)
 	composed, warnings := composeConfig(name, raw)
@@ -1863,7 +2120,43 @@ func (s *appState) effectivePayload(name string, raw []byte, rawSections *ordere
 			"present": true, "enabled": ov.Enabled, "kind": ov.Kind, "name": ov.Name,
 		}
 	}
+	// DNS 来源：App 设置 > 覆写 > 配置原文，与启动链优先级一致。
+	rawDNSVal, _ := rawSections.get("dns")
+	effDNSVal, _ := effSections.get("dns")
+	overrideDNS := !deepEqualAny(rawDNSVal, effDNSVal)
+	dnsSource := "config"
+	if overrideDNS {
+		dnsSource = "override"
+	}
+	appDNS := kernelGroupConfigured(s.kernelSettings(), "dns_configured")
+	if appDNS {
+		dnsSource = "app"
+	}
+	enableForced := false
+	if effDNSObj, ok := toOrdered(effDNSVal); ok {
+		if en, isBool := effDNSObj.vals["enable"].(bool); isBool && !en {
+			enableForced = true
+		}
+	}
+	// 同步条目标注：present=原文有「订阅链接」条目，synced=其 url 与
+	// 基本信息订阅链接一致（前端显示「同步自订阅链接」徽标看 synced）。
+	syncedURL, syncedPresent := syncedProviderURL(rawSections)
+	s.mu.Lock()
+	metaURL := ""
+	if entry := s.meta[name]; entry != nil {
+		metaURL = strOr(entry["source_url"], "")
+	}
+	s.mu.Unlock()
 	return map[string]any{
+		"synced_provider": map[string]any{
+			"name": syncedProviderName, "present": syncedPresent,
+			"synced": syncedPresent && metaURL != "" && syncedURL == metaURL,
+		},
+		"dns": map[string]any{
+			"source": dnsSource, "override_dns": overrideDNS,
+			"app_configured": appDNS, "enable_forced": enableForced,
+		},
+		"sniffer":           snifferSourcePayload(s, rawSections, effSections),
 		"counts":            effCounts,
 		"override":          override,
 		"resources_present": !loadProfileResources(name).isEmpty() || len(loadGlobalRules()) > 0,
@@ -1898,11 +2191,112 @@ func (s *appState) handleStructureGet(w http.ResponseWriter, rawName string) {
 		"sections":      sections,
 		"notes": map[string]string{
 			"proxies": "计数与条目仅顶层 proxies，不含 proxy-providers 展开的节点",
-			"global":  "仅顶层标量键；tun/profile/hosts 等非标量顶层键不在此区，保存时不会被改动",
+			"global":  "全部非分区顶层键（含 tun/profile/hosts/ntp/geox-url/authentication 等非标量键）；dns/sniffer/proxies 等分区键在各自区修改",
 		},
 		"local_edits": s.localEditsPayload(name),
 		"effective":   s.effectivePayload(name, raw, sections),
 	})
+}
+
+// syncedProviderURL reads the synced entry's url from a sections view.
+func syncedProviderURL(sections *orderedMap) (string, bool) {
+	providers, ok := toOrdered(sections.vals["proxy-providers"])
+	if !ok {
+		return "", false
+	}
+	entry, present := providers.get(syncedProviderName)
+	if !present {
+		return "", false
+	}
+	entryMap, ok := toOrdered(entry)
+	if !ok {
+		return "", true
+	}
+	return strValue(entryMap.vals["url"]), true
+}
+
+// reverseSyncSyncedProvider mirrors form edits of the synced entry back
+// to the profile meta, so basic-info and the provider never disagree:
+// editing its url updates meta source_url, deleting it clears meta
+// (otherwise the next basic-info save would resurrect the entry), and
+// renaming it detaches it (meta kept; the detached note itself comes
+// from applyStructureDraft). Only runs when the proxy-providers section
+// was submitted. Caller holds profileMu.
+func (s *appState) reverseSyncSyncedProvider(name string, oldSections, newSections *orderedMap, explicitRenames map[string]string) []string {
+	oldURL, oldPresent := syncedProviderURL(oldSections)
+	newURL, newPresent := syncedProviderURL(newSections)
+	if !oldPresent && !newPresent {
+		return nil
+	}
+	s.mu.Lock()
+	metaURL := ""
+	if entry := s.meta[name]; entry != nil {
+		metaURL = strOr(entry["source_url"], "")
+	}
+	s.mu.Unlock()
+	setMetaURL := func(url string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		entry := s.meta[name]
+		if entry == nil {
+			entry = map[string]any{}
+			s.meta[name] = entry
+		}
+		if strOr(entry["source_url"], "") != url {
+			entry["source_url"] = url
+			delete(entry, "subscription")
+			s.saveMeta()
+		}
+	}
+	if newPresent {
+		if newURL == metaURL {
+			return nil
+		}
+		setMetaURL(newURL)
+		if newURL == "" {
+			return []string{"「" + syncedProviderName + "」的链接已清空，基本信息订阅链接已同步清空"}
+		}
+		return []string{"「" + syncedProviderName + "」的链接已同步回基本信息订阅链接"}
+	}
+	// 条目没了：改名（显式 renames 或同 url 新键）视为脱离同步，
+	// meta 保留；真删除才清 meta。删除的条目 url 与 meta 不一致
+	// 说明它早已脱离，meta 是另一条链接，不动。
+	renamedTo := ""
+	if target := explicitRenames[syncedProviderName]; target != "" {
+		if providers, ok := toOrdered(newSections.vals["proxy-providers"]); ok {
+			if _, present := providers.get(target); present {
+				renamedTo = target
+			}
+		}
+	}
+	if renamedTo == "" && oldURL != "" {
+		oldProviders, _ := toOrdered(oldSections.vals["proxy-providers"])
+		if newProviders, ok := toOrdered(newSections.vals["proxy-providers"]); ok {
+			for _, k := range newProviders.keys {
+				if oldProviders != nil {
+					if _, existed := oldProviders.get(k); existed {
+						continue
+					}
+				}
+				if entryMap, ok := toOrdered(newProviders.vals[k]); ok &&
+					strValue(entryMap.vals["url"]) == oldURL {
+					renamedTo = k
+					break
+				}
+			}
+		}
+	}
+	if renamedTo != "" {
+		return nil // 脱离提示已由 applyStructureDraft 的改名 note 说明
+	}
+	if metaURL == "" {
+		return nil
+	}
+	if oldURL != metaURL {
+		return []string{"删除的「" + syncedProviderName + "」与基本信息订阅链接不一致，基本信息链接保留，下次保存基本信息时会重新同步该条目"}
+	}
+	setMetaURL("")
+	return []string{"已删除同步条目「" + syncedProviderName + "」，基本信息订阅链接已清空，避免下次保存复活"}
 }
 
 func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, rawName string) {
@@ -2007,6 +2401,12 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 		return
 	}
 	newSections := extractAllSections(root)
+	if _, submitted := sections.get("proxy-providers"); submitted {
+		notes = append(notes, s.reverseSyncSyncedProvider(name, oldSections, newSections, renames)...)
+	}
+	if notes == nil {
+		notes = []string{}
+	}
 	warnings := append([]string{}, notes...)
 	for _, p := range preexisting {
 		warnings = append(warnings, "原文已有问题（未拦截本次保存）："+p)
@@ -2014,16 +2414,49 @@ func (s *appState) handleStructurePut(w http.ResponseWriter, r *http.Request, ra
 	if err := s.recordLayerAfterSave(name, oldSections, newSections); err != nil {
 		warnings = append(warnings, "本地修改层记录失败，下次更新订阅可能覆盖本次修改: "+err.Error())
 	}
+	// 表单保存了 DNS 区 = 用户要配置 DNS 生效：自动切回跟随配置，
+	// App DNS 存档保留但停用，否则启动时被存档覆盖、改了像没改。
+	dnsFollow := false
+	snifferFollow := false
+	for _, grp := range []struct {
+		section, flag, label string
+		out                  *bool
+	}{
+		{"dns", "dns_configured", "DNS", &dnsFollow},
+		{"sniffer", "sniffer_configured", "域名嗅探", &snifferFollow},
+	} {
+		if _, has := sections.get(grp.section); !has {
+			continue
+		}
+		s.mu.Lock()
+		if ks, _ := s.profileState["kernel_settings"].(map[string]any); ks != nil &&
+			kernelGroupConfigured(ks, grp.flag) {
+			ks[grp.flag] = false
+			ks["configured"] = kernelGroupConfigured(ks, "dns_configured") ||
+				kernelGroupConfigured(ks, "sniffer_configured") ||
+				kernelGroupConfigured(ks, "options_configured")
+			s.saveState()
+			*grp.out = true
+		}
+		s.mu.Unlock()
+		if *grp.out {
+			warnings = append(warnings, "已切回跟随配置"+grp.label+"（App 设置保留但已停用，设置页可重新启用）")
+			s.appendLog("info", "[app] 表单保存"+grp.label+"，已切回跟随配置")
+		}
+	}
 	restarted, composeWarnings := s.recomposeIfActive(name, out)
 	warnings = append(warnings, composeWarnings...)
 	writeJSON(w, 200, map[string]any{
-		"ok":          true,
-		"name":        name,
-		"active":      s.activeName() == name,
-		"restarted":   restarted,
-		"warnings":    warnings,
-		"counts":      sectionCounts(newSections),
-		"local_edits": s.localEditsPayload(name),
+		"ok":                    true,
+		"name":                  name,
+		"active":                s.activeName() == name,
+		"restarted":             restarted,
+		"warnings":              warnings,
+		"notes":                 notes,
+		"counts":                sectionCounts(newSections),
+		"local_edits":           s.localEditsPayload(name),
+		"dns_follow_config":     dnsFollow,
+		"sniffer_follow_config": snifferFollow,
 	})
 }
 

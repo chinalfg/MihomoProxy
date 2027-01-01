@@ -143,7 +143,7 @@ func TestStructureGetTenSectionsAndCounts(t *testing.T) {
 	out := structureGet(t, s)
 	counts, _ := out["counts"].(map[string]any)
 	want := map[string]float64{
-		"global": 4, "dns": 3, "sniffer": 1, "listeners": 1, "proxies": 2,
+		"global": 5, "dns": 3, "sniffer": 1, "listeners": 1, "proxies": 2,
 		"proxy-providers": 1, "proxy-groups": 2, "rules": 3,
 		"rule-providers": 1, "sub-rules": 1,
 	}
@@ -157,8 +157,13 @@ func TestStructureGetTenSectionsAndCounts(t *testing.T) {
 	if global["mixed-port"] != float64(7890) || global["mode"] != "rule" {
 		t.Fatalf("global = %v", global)
 	}
-	if _, hasTun := global["tun"]; hasTun {
-		t.Fatalf("tun (non-scalar) leaked into global: %v", global)
+	// 非标量顶层键也在 global 区（目录里 tun 是 object 字段）
+	tun, _ := global["tun"].(map[string]any)
+	if tun["enable"] != true || tun["stack"] != "system" {
+		t.Fatalf("global tun = %v (global: %v)", tun, global)
+	}
+	if _, hasDNS := global["dns"]; hasDNS {
+		t.Fatalf("section key dns leaked into global: %v", global)
 	}
 	proxies, _ := sections["proxies"].([]any)
 	if len(proxies) != 2 || proxies[0].(map[string]any)["name"] != "hk-1" {
@@ -172,7 +177,7 @@ func TestStructureGetTenSectionsAndCounts(t *testing.T) {
 func TestStructurePutRoundtripPreservesCommentsAndOrder(t *testing.T) {
 	s, path := structureTestState(t, structureSample)
 	code, out := structurePut(t, s, `{"sections":{
-		"global":{"mixed-port":7891,"allow-lan":true,"mode":"rule","log-level":"info"},
+		"global":{"mixed-port":7891,"allow-lan":true,"mode":"rule","log-level":"info","tun":{"enable":true,"stack":"system"}},
 		"dns":{"enable":true,"listen":":1053","nameserver":["223.5.5.5","8.8.8.8"]}
 	}}`)
 	if code != 200 {
@@ -253,8 +258,8 @@ func TestStructureValidationBlocksAndDoesNotWrite(t *testing.T) {
 			{"name":"hk-1","type":"ss","server":"203.0.113.9","port":8388,"cipher":"aes-128-gcm","password":"y"}]}}`, "节点重名"},
 		{"rule target", `{"sections":{"rules":["MATCH,no-such"]}}`, "规则目标不存在"},
 		{"rule-set ref", `{"sections":{"rules":["RULE-SET,nope,DIRECT","MATCH,PROXY"]}}`, "rule-provider"},
-		{"port conflict", `{"sections":{"global":{"mixed-port":10808,"allow-lan":false,"mode":"rule","log-level":"info"}}}`, "端口冲突"},
-		{"port range", `{"sections":{"global":{"mixed-port":70000,"allow-lan":false,"mode":"rule","log-level":"info"}}}`, "超出范围"},
+		{"port conflict", `{"sections":{"global":{"mixed-port":10808,"allow-lan":false,"mode":"rule","log-level":"info","tun":{"enable":true,"stack":"system"}}}}`, "端口冲突"},
+		{"port range", `{"sections":{"global":{"mixed-port":70000,"allow-lan":false,"mode":"rule","log-level":"info","tun":{"enable":true,"stack":"system"}}}}`, "超出范围"},
 		{"unknown section", `{"sections":{"nope":{}}}`, "未知分区"},
 	}
 	for _, tc := range cases {
@@ -419,8 +424,11 @@ func TestStructureReplayFailureKeepsFreshAndWarns(t *testing.T) {
 		t.Fatalf("refresh: %v", err)
 	}
 	raw := readProfile(t, path)
-	if raw != structureSampleV2 {
-		t.Fatalf("fresh subscription not kept verbatim:\n%s", raw)
+	// 重放失败保留订阅新原文（本地规则不进），但同步条目按 meta
+	// 链接重新同步：新原文的节点在、本地规则不在、订阅链接集合在。
+	if !strings.Contains(raw, "us-1") || strings.Contains(raw, "local.example.com") ||
+		!strings.Contains(raw, "订阅链接:") {
+		t.Fatalf("fresh subscription not kept (plus synced provider):\n%s", raw)
 	}
 	if len(warnings) == 0 || !strings.Contains(warnings[0], "重放失败") {
 		t.Fatalf("warnings = %v", warnings)
@@ -891,5 +899,667 @@ func TestStructureEffectiveRuntimeCapAndInactive(t *testing.T) {
 	runtime = effSection(t, structureGet(t, s), "runtime")
 	if runtime["present"] != false {
 		t.Fatalf("runtime for inactive profile = %v", runtime)
+	}
+}
+
+func TestStructurePutDNSSwitchesToFollowConfig(t *testing.T) {
+	s, _ := structureTestState(t, structureSample)
+	s.profileState["kernel_settings"] = map[string]any{
+		"dns_configured": true, "configured": true,
+		"nameserver": []any{"223.5.5.5"},
+	}
+	code, out := structurePut(t, s, `{"sections":{"dns":{"enable":true,"listen":":1053","nameserver":["9.9.9.9"]}}}`)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	if out["dns_follow_config"] != true {
+		t.Fatalf("dns_follow_config = %v, want true", out["dns_follow_config"])
+	}
+	ks, _ := s.profileState["kernel_settings"].(map[string]any)
+	if ks["dns_configured"] != false {
+		t.Fatalf("dns_configured = %v, want false after form save", ks["dns_configured"])
+	}
+	if ks["nameserver"] == nil {
+		t.Fatalf("app DNS archive should be kept, got %v", ks)
+	}
+	// GET effective.dns 来源应为 config
+	got := structureGet(t, s)
+	eff, _ := got["effective"].(map[string]any)
+	dnsInfo, _ := eff["dns"].(map[string]any)
+	if dnsInfo["source"] != "config" || dnsInfo["app_configured"] != false {
+		t.Fatalf("effective.dns = %v, want source=config", dnsInfo)
+	}
+}
+
+func TestStructureEffectiveDNSSourceOverride(t *testing.T) {
+	s, _ := structureTestState(t, structureSample)
+	isolateResources(t, s)
+	if err := saveGlobalOverride(&GlobalOverride{
+		Name: "覆写", Enabled: true, Kind: "yaml",
+		Content: "dns:\n  enable: true\n  nameserver:\n    - 1.1.1.1\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := structureGet(t, s)
+	eff, _ := out["effective"].(map[string]any)
+	dnsInfo, _ := eff["dns"].(map[string]any)
+	if dnsInfo["source"] != "override" || dnsInfo["override_dns"] != true {
+		t.Fatalf("effective.dns = %v, want source=override", dnsInfo)
+	}
+	// App 设置开启时优先级最高
+	s.profileState["kernel_settings"] = map[string]any{"dns_configured": true}
+	out = structureGet(t, s)
+	eff, _ = out["effective"].(map[string]any)
+	dnsInfo, _ = eff["dns"].(map[string]any)
+	if dnsInfo["source"] != "app" {
+		t.Fatalf("effective.dns = %v, want source=app", dnsInfo)
+	}
+}
+
+func TestStructurePutSnifferSwitchesToFollowConfig(t *testing.T) {
+	s, _ := structureTestState(t, structureSample)
+	s.profileState["kernel_settings"] = map[string]any{
+		"sniffer_configured": true, "configured": true, "sniffer_enable": false,
+	}
+	code, out := structurePut(t, s, `{"sections":{"sniffer":{"enable":true,"parse-pure-ip":true,"skip-domain":["+.example.com"]}}}`)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	if out["sniffer_follow_config"] != true {
+		t.Fatalf("sniffer_follow_config = %v, want true", out["sniffer_follow_config"])
+	}
+	ks, _ := s.profileState["kernel_settings"].(map[string]any)
+	if ks["sniffer_configured"] != false {
+		t.Fatalf("sniffer_configured = %v, want false", ks["sniffer_configured"])
+	}
+	got := structureGet(t, s)
+	eff, _ := got["effective"].(map[string]any)
+	snInfo, _ := eff["sniffer"].(map[string]any)
+	if snInfo["source"] != "config" {
+		t.Fatalf("effective.sniffer = %v, want source=config", snInfo)
+	}
+}
+
+const structureProviderFullSample = `mixed-port: 7890
+mode: rule
+proxies:
+  - name: hk-1
+    type: ss
+    server: 203.0.113.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret1
+proxy-providers:
+  # 机场集合注释
+  airport: # 条目注释
+    type: http
+    url: https://example.com/sub?token=fake
+    path: ./providers/airport.yaml
+    interval: 3600
+    proxy: hk-1
+    filter: "HK|JP"
+    exclude-filter: "expired"
+    exclude-type: "ss|trojan"
+    header:
+      User-Agent:
+        - "fake-agent/1.0"
+      X-Custom:
+        - "fake-value"
+    health-check:
+      enable: true
+      url: https://example.com/generate_204
+      interval: 300
+      timeout: 5000
+      lazy: true
+      expected-status: 204
+    override:
+      additional-prefix: "[airport] "
+      skip-cert-verify: true
+      udp: true
+      custom-override-key: keep-me
+    skip-cert-verify: false
+    udp: true
+    x-custom-key: anything
+    x-custom-obj:
+      nested: [1, 2]
+proxy-groups:
+  - name: AUTO
+    type: url-test
+    use: [airport]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+rules:
+  - MATCH,AUTO
+`
+
+// provider 全字段往返：通用字段表单拿到什么就回什么，未知键/嵌套对象
+// 一个不能丢，注释保留。
+func TestStructureProviderFullFieldsRoundtrip(t *testing.T) {
+	s, path := structureTestState(t, structureProviderFullSample)
+	out := structureGet(t, s)
+	sections, _ := out["sections"].(map[string]any)
+	providers, _ := sections["proxy-providers"].(map[string]any)
+	airport, _ := providers["airport"].(map[string]any)
+	override, _ := airport["override"].(map[string]any)
+	if override["additional-prefix"] != "[airport] " || override["custom-override-key"] != "keep-me" {
+		t.Fatalf("GET override = %v", override)
+	}
+	if airport["x-custom-key"] != "anything" {
+		t.Fatalf("GET unknown key lost: %v", airport)
+	}
+	// 只改 interval，其余原样回传（模拟通用字段表单保存）
+	airport["interval"] = 7200
+	body, _ := json.Marshal(map[string]any{"sections": map[string]any{"proxy-providers": providers}})
+	code, putOut := structurePut(t, s, string(body))
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, putOut)
+	}
+	raw := readProfile(t, path)
+	for _, want := range []string{
+		"# 机场集合注释", "# 条目注释",
+		"type: http", "path: ./providers/airport.yaml", "interval: 7200",
+		"proxy: hk-1", "HK|JP", "exclude-filter:", "expired",
+		"exclude-type:", "ss|trojan",
+		"header:", "User-Agent:", "fake-agent/1.0", "X-Custom:", "fake-value",
+		"health-check:", "timeout: 5000", "lazy: true", "expected-status: 204",
+		"override:", "additional-prefix:", "[airport]",
+		"skip-cert-verify: true", "udp: true",
+		"custom-override-key: keep-me", "skip-cert-verify: false",
+		"x-custom-key: anything", "x-custom-obj:", "nested:",
+		"use: [airport]",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("saved profile missing %q:\n%s", want, raw)
+		}
+	}
+}
+
+const structureSameNameSample = `mixed-port: 7890
+mode: rule
+proxies:
+  - name: shared
+    type: ss
+    server: 203.0.113.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret1
+  - name: hk-1
+    type: ss
+    server: 203.0.113.2
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret2
+proxy-providers:
+  # 集合注释
+  shared:
+    type: http
+    url: https://example.com/sub?token=fake
+    interval: 3600
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [shared, hk-1]
+  - name: AUTO
+    type: url-test
+    use: [shared]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+rules:
+  - DOMAIN-SUFFIX,example.com,shared
+  - MATCH,PROXY
+`
+
+// provider 改名只同步组 use；同名节点的组引用/规则目标不动。
+func TestStructureProviderRenameSyncsUseOnly(t *testing.T) {
+	s, path := structureTestState(t, structureSameNameSample)
+	code, out := structurePut(t, s, `{"sections":{"proxy-providers":{
+		"shared-renamed":{"type":"http","url":"https://example.com/sub?token=fake","interval":3600}
+	}},"renames":{"shared":"shared-renamed"}}`)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	raw := readProfile(t, path)
+	if !strings.Contains(raw, "# 集合注释") || !strings.Contains(raw, "shared-renamed:") {
+		t.Fatalf("provider rename/comment lost:\n%s", raw)
+	}
+	doc := parseDocMap(t, []byte(raw))
+	groups, _ := doc["proxy-groups"].([]any)
+	proxies, _ := groups[0].(map[string]any)["proxies"].([]any)
+	if len(proxies) != 2 || proxies[0] != "shared" {
+		t.Fatalf("node ref in group proxies was rewritten: %v\n%s", proxies, raw)
+	}
+	use, _ := groups[1].(map[string]any)["use"].([]any)
+	if len(use) != 1 || use[0] != "shared-renamed" {
+		t.Fatalf("group use not synced: %v\n%s", use, raw)
+	}
+	rules, _ := doc["rules"].([]any)
+	if rules[0] != "DOMAIN-SUFFIX,example.com,shared" {
+		t.Fatalf("rule target was rewritten: %v", rules)
+	}
+	if !strings.Contains(raw, "name: shared") {
+		t.Fatalf("same-named node renamed:\n%s", raw)
+	}
+
+	// 只给 renames、不提交分区且同名跨命名空间：不猜，报错且不写文件。
+	s2, path2 := structureTestState(t, structureSameNameSample)
+	code, out = structurePut(t, s2, `{"renames":{"shared":"shared2"}}`)
+	if code != 400 {
+		t.Fatalf("ambiguous rename PUT -> %d %v, want 400", code, out)
+	}
+	if detail, _ := out["detail"].(string); !strings.Contains(detail, "不明确") {
+		t.Fatalf("detail = %q", detail)
+	}
+	if raw := readProfile(t, path2); raw != structureSameNameSample {
+		t.Fatalf("file written despite ambiguous rename:\n%s", raw)
+	}
+
+	// 只给 renames 且名字只在一个命名空间：原地改名并同步 use。
+	s3, path3 := structureTestState(t, structureSample)
+	code, out = structurePut(t, s3, `{"renames":{"airport":"airport2"}}`)
+	if code != 200 {
+		t.Fatalf("explicit-only provider rename -> %d %v", code, out)
+	}
+	raw = readProfile(t, path3)
+	if !strings.Contains(raw, "airport2:") || !strings.Contains(raw, "- airport2") || strings.Contains(raw, "airport\n") {
+		t.Fatalf("explicit-only rename not synced:\n%s", raw)
+	}
+}
+
+const structureRuleRefsSample = `mixed-port: 7890
+mode: rule
+proxies:
+  - name: hk-1
+    type: ss
+    server: 203.0.113.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret1
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [hk-1, DIRECT]
+rules:
+  - RULE-SET,cn,PROXY
+  - SUB-RULE,(NETWORK,UDP),sub1
+  - SUB-RULE,sub1
+  - MATCH,PROXY
+rule-providers:
+  cn:
+    type: http
+    behavior: domain
+    url: https://example.com/cn.yaml
+    interval: 86400
+  other:
+    type: http
+    behavior: domain
+    url: https://example.com/other.yaml
+    interval: 86400
+sub-rules:
+  sub1:
+    - RULE-SET,cn,DIRECT
+    - MATCH,DIRECT
+  sub2:
+    - SUB-RULE,(DOMAIN,example.com),sub1
+    - MATCH,DIRECT
+`
+
+func TestStructureRuleProviderRenameSyncsRuleSet(t *testing.T) {
+	s, path := structureTestState(t, structureRuleRefsSample)
+	code, out := structurePut(t, s, `{"sections":{"rule-providers":{
+		"cn-renamed":{"type":"http","behavior":"domain","url":"https://example.com/cn.yaml","interval":86400},
+		"other":{"type":"http","behavior":"domain","url":"https://example.com/other.yaml","interval":86400}
+	}},"renames":{"cn":"cn-renamed"}}`)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	raw := readProfile(t, path)
+	for _, want := range []string{"cn-renamed:", "RULE-SET,cn-renamed,PROXY", "RULE-SET,cn-renamed,DIRECT"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("missing %q:\n%s", want, raw)
+		}
+	}
+	if strings.Contains(raw, "RULE-SET,cn,") {
+		t.Fatalf("old RULE-SET ref remains:\n%s", raw)
+	}
+}
+
+func TestStructureSubRulesRenameSyncsSubRule(t *testing.T) {
+	s, path := structureTestState(t, structureRuleRefsSample)
+	code, out := structurePut(t, s, `{"sections":{"sub-rules":{
+		"sub1-renamed":["RULE-SET,cn,DIRECT","MATCH,DIRECT"],
+		"sub2":["SUB-RULE,(DOMAIN,example.com),sub1","MATCH,DIRECT"]
+	}},"renames":{"sub1":"sub1-renamed"}}`)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	raw := readProfile(t, path)
+	for _, want := range []string{
+		"sub1-renamed:",
+		"SUB-RULE,(NETWORK,UDP),sub1-renamed",
+		"SUB-RULE,sub1-renamed",
+		"SUB-RULE,(DOMAIN,example.com),sub1-renamed",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("missing %q:\n%s", want, raw)
+		}
+	}
+	if strings.Contains(raw, ",sub1\n") || strings.Contains(raw, "  sub1:") {
+		t.Fatalf("old SUB-RULE ref remains:\n%s", raw)
+	}
+}
+
+// 删除语义与删节点一致：provider 删了清组 use；rule-provider /
+// sub-rules 的引用在规则字符串里，不自动删规则，校验拦截。
+func TestStructureDeleteProviderAndRuleRefs(t *testing.T) {
+	s, path := structureTestState(t, structureSample)
+	code, out := structurePut(t, s, `{"sections":{"proxy-providers":{}}}`)
+	if code != 200 {
+		t.Fatalf("delete provider PUT -> %d %v", code, out)
+	}
+	if raw := readProfile(t, path); strings.Contains(raw, "airport") {
+		t.Fatalf("deleted provider or its use ref remains:\n%s", raw)
+	}
+
+	s2, path2 := structureTestState(t, structureSample)
+	code, out = structurePut(t, s2, `{"sections":{"rule-providers":{}}}`)
+	if code != 400 {
+		t.Fatalf("delete rule-provider PUT -> %d %v, want 400", code, out)
+	}
+	if detail, _ := out["detail"].(string); !strings.Contains(detail, "rule-provider") {
+		t.Fatalf("detail = %q", detail)
+	}
+	if raw := readProfile(t, path2); raw != structureSample {
+		t.Fatalf("file written despite validation failure:\n%s", raw)
+	}
+
+	s3, path3 := structureTestState(t, structureRuleRefsSample)
+	code, out = structurePut(t, s3, `{"sections":{"sub-rules":{
+		"sub2":["SUB-RULE,(DOMAIN,example.com),sub1","MATCH,DIRECT"]
+	}}}`)
+	if code != 400 {
+		t.Fatalf("delete sub-rules PUT -> %d %v, want 400", code, out)
+	}
+	if detail, _ := out["detail"].(string); !strings.Contains(detail, "子规则集") {
+		t.Fatalf("detail = %q", detail)
+	}
+	if raw := readProfile(t, path3); raw != structureRuleRefsSample {
+		t.Fatalf("file written despite validation failure:\n%s", raw)
+	}
+}
+
+// global 区含非标量顶层键（字段目录里 tun/profile/ntp/tls/geox-url/
+// external-controller-cors 是 object、hosts 是 map、lan-allowed-ips/
+// authentication 是 list）：GET 要读得到、PUT 要写得回，草稿缺失的
+// 键要真删，分区键混进 global 仍拒绝。
+const structureGlobalSample = `mixed-port: 7890
+mode: rule
+tun: # TUN 注释
+  enable: true
+  stack: system # 栈注释
+  mtu: 9000
+hosts:
+  nas.home.arpa: 192.168.1.2
+  multi.home.arpa: [192.168.1.3, 192.168.1.4]
+profile:
+  store-selected: true
+ntp:
+  enable: true
+  server: time.apple.com
+geox-url:
+  geoip: https://example.com/geoip.dat
+external-controller-cors:
+  allow-origins: ['*']
+lan-allowed-ips:
+  - 192.168.0.0/16
+authentication:
+  - alice:secret1
+tls:
+  certificate: /tmp/cert.pem
+dns:
+  enable: true
+  listen: :1053
+proxies:
+  - name: hk-1
+    type: ss
+    server: 203.0.113.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret1
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [hk-1, DIRECT]
+rules:
+  - MATCH,PROXY
+`
+
+// 订阅新版：tun.mtu/hosts 被订阅改了、profile 新增 store-fake-ip。
+const structureGlobalSampleV2 = `mixed-port: 7890
+mode: rule
+tun:
+  enable: true
+  stack: system
+  mtu: 1280
+hosts:
+  nas.home.arpa: 192.168.1.99
+profile:
+  store-selected: true
+  store-fake-ip: true
+ntp:
+  enable: true
+  server: time.apple.com
+geox-url:
+  geoip: https://example.com/geoip.dat
+external-controller-cors:
+  allow-origins: ['*']
+lan-allowed-ips:
+  - 192.168.0.0/16
+authentication:
+  - alice:secret1
+tls:
+  certificate: /tmp/cert.pem
+dns:
+  enable: true
+  listen: :1053
+proxies:
+  - name: hk-1
+    type: ss
+    server: 203.0.113.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret1
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [hk-1, DIRECT]
+rules:
+  - MATCH,PROXY
+`
+
+func globalDraft(t *testing.T, s *appState) map[string]any {
+	t.Helper()
+	out := structureGet(t, s)
+	sections, _ := out["sections"].(map[string]any)
+	global, _ := sections["global"].(map[string]any)
+	if global == nil {
+		t.Fatalf("global missing in GET: %v", out)
+	}
+	return global
+}
+
+func putGlobalDraft(t *testing.T, s *appState, global map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"sections": map[string]any{"global": global}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return structurePut(t, s, string(body))
+}
+
+func TestStructureGlobalNonScalarRoundtrip(t *testing.T) {
+	s, path := structureTestState(t, structureGlobalSample)
+	out := structureGet(t, s)
+	counts, _ := out["counts"].(map[string]any)
+	if counts["global"] != float64(11) {
+		t.Fatalf("counts[global] = %v, want 11 (all: %v)", counts["global"], counts)
+	}
+	global := globalDraft(t, s)
+	tun, _ := global["tun"].(map[string]any)
+	if tun["enable"] != true || tun["stack"] != "system" || tun["mtu"] != float64(9000) {
+		t.Fatalf("global tun = %v", tun)
+	}
+	hosts, _ := global["hosts"].(map[string]any)
+	if hosts["nas.home.arpa"] != "192.168.1.2" {
+		t.Fatalf("global hosts = %v", hosts)
+	}
+	if multi, _ := hosts["multi.home.arpa"].([]any); len(multi) != 2 {
+		t.Fatalf("global hosts multi = %v", hosts["multi.home.arpa"])
+	}
+	for _, key := range []string{"profile", "ntp", "geox-url", "external-controller-cors", "tls"} {
+		if _, isObj := global[key].(map[string]any); !isObj {
+			t.Fatalf("global[%s] = %v, want object", key, global[key])
+		}
+	}
+	for _, key := range []string{"lan-allowed-ips", "authentication"} {
+		if list, isList := global[key].([]any); !isList || len(list) != 1 {
+			t.Fatalf("global[%s] = %v, want 1-item list", key, global[key])
+		}
+	}
+	for _, key := range []string{"dns", "proxies", "proxy-groups", "rules"} {
+		if _, leaked := global[key]; leaked {
+			t.Fatalf("section key %s leaked into global: %v", key, global)
+		}
+	}
+	if notes, _ := out["notes"].(map[string]any); !strings.Contains(notes["global"].(string), "tun") {
+		t.Fatalf("notes.global = %v", notes["global"])
+	}
+
+	// 原样往返保存：非标量键与注释都在
+	code, putOut := putGlobalDraft(t, s, global)
+	if code != 200 {
+		t.Fatalf("roundtrip PUT -> %d %v", code, putOut)
+	}
+	raw := readProfile(t, path)
+	for _, want := range []string{
+		"# TUN 注释", "# 栈注释", "mtu: 9000", "nas.home.arpa",
+		"store-selected: true", "time.apple.com", "geoip.dat",
+		"192.168.0.0/16", "alice:secret1", "/tmp/cert.pem",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("roundtrip saved profile missing %q:\n%s", want, raw)
+		}
+	}
+}
+
+func TestStructureGlobalEditTunMtuAndAddListKey(t *testing.T) {
+	s, path := structureTestState(t, structureGlobalSample)
+	global := globalDraft(t, s)
+	global["tun"].(map[string]any)["mtu"] = float64(1400)
+	global["skip-auth-prefixes"] = []any{"127.0.0.1/8"}
+	code, out := putGlobalDraft(t, s, global)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	raw := readProfile(t, path)
+	for _, want := range []string{"mtu: 1400", "# 栈注释", "skip-auth-prefixes", "127.0.0.1/8", "nas.home.arpa"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("saved profile missing %q:\n%s", want, raw)
+		}
+	}
+	if strings.Contains(raw, "mtu: 9000") {
+		t.Fatalf("old mtu remains:\n%s", raw)
+	}
+	if tun, _ := globalDraft(t, s)["tun"].(map[string]any); tun["mtu"] != float64(1400) {
+		t.Fatalf("tun after save = %v", tun)
+	}
+}
+
+func TestStructureGlobalDeleteHostsKey(t *testing.T) {
+	s, path := structureTestState(t, structureGlobalSample)
+	global := globalDraft(t, s)
+	delete(global, "hosts")
+	code, out := putGlobalDraft(t, s, global)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	raw := readProfile(t, path)
+	if strings.Contains(raw, "hosts:") || strings.Contains(raw, "nas.home.arpa") {
+		t.Fatalf("hosts not deleted:\n%s", raw)
+	}
+	// 其余非标量键不受影响
+	for _, want := range []string{"tun:", "mtu: 9000", "profile:", "authentication:"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("saved profile missing %q:\n%s", want, raw)
+		}
+	}
+	if _, has := globalDraft(t, s)["hosts"]; has {
+		t.Fatal("hosts back in GET after delete")
+	}
+}
+
+func TestStructureGlobalRejectsSectionKeys(t *testing.T) {
+	for _, key := range []string{"dns", "sniffer", "proxies", "proxy-groups", "rules", "rule-providers"} {
+		t.Run(key, func(t *testing.T) {
+			s, path := structureTestState(t, structureGlobalSample)
+			global := globalDraft(t, s)
+			global[key] = map[string]any{"enable": true}
+			code, out := putGlobalDraft(t, s, global)
+			if code != 400 {
+				t.Fatalf("PUT global with %s -> %d %v, want 400", key, code, out)
+			}
+			if detail, _ := out["detail"].(string); !strings.Contains(detail, "独立分区") {
+				t.Fatalf("detail = %q", detail)
+			}
+			if raw := readProfile(t, path); raw != structureGlobalSample {
+				t.Fatalf("file written despite rejection:\n%s", raw)
+			}
+		})
+	}
+}
+
+func TestStructureGlobalDeleteWholeSection(t *testing.T) {
+	s, path := structureTestState(t, structureGlobalSample)
+	code, out := structurePut(t, s, `{"sections":{"global":null}}`)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	raw := readProfile(t, path)
+	for _, gone := range []string{"mixed-port:", "tun:", "hosts:", "profile:", "authentication:"} {
+		if strings.Contains(raw, gone) {
+			t.Fatalf("%q remains after global delete:\n%s", gone, raw)
+		}
+	}
+	for _, want := range []string{"dns:", "proxies:", "proxy-groups:", "rules:"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("section %q lost after global delete:\n%s", want, raw)
+		}
+	}
+}
+
+// 本地改 tun.mtu + 删 hosts 后订阅更新：本地改动保留、本地没碰的
+// profile 跟随新订阅。
+func TestStructureGlobalLocalEditsSurviveRefresh(t *testing.T) {
+	s, path := structureTestState(t, structureGlobalSample)
+	global := globalDraft(t, s)
+	global["tun"].(map[string]any)["mtu"] = float64(1400)
+	delete(global, "hosts")
+	code, out := putGlobalDraft(t, s, global)
+	if code != 200 {
+		t.Fatalf("PUT -> %d %v", code, out)
+	}
+	srv := subServer(t, structureGlobalSampleV2, nil, nil)
+	s.meta["sub"]["source_url"] = srv.URL
+	if _, _, err := s.refreshProfileInternal("sub"); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	raw := readProfile(t, path)
+	if !strings.Contains(raw, "mtu: 1400") || strings.Contains(raw, "mtu: 1280") {
+		t.Fatalf("local tun.mtu not kept after refresh:\n%s", raw)
+	}
+	if strings.Contains(raw, "hosts:") || strings.Contains(raw, "nas.home.arpa") {
+		t.Fatalf("locally deleted hosts came back after refresh:\n%s", raw)
+	}
+	if !strings.Contains(raw, "store-fake-ip: true") {
+		t.Fatalf("untouched profile did not follow subscription:\n%s", raw)
 	}
 }

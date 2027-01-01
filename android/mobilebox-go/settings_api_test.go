@@ -224,7 +224,7 @@ func TestPatchConfigKernelSettings(t *testing.T) {
 
 func TestPatchConfigKernelOptions(t *testing.T) {
 	raw := []byte("mixed-port: 7890\nproxies:\n  - name: a\n    type: trojan\n    server: example.com\n    port: 443\n    password: x\n    skip-cert-verify: true\nproxy-providers:\n  sub:\n    type: http\n    url: https://example.com/sub\nrules:\n  - MATCH,DIRECT\n")
-	// 默认：阻止 QUIC 开、跳过证书关（覆盖节点自带 true）
+	// 未保存选项：有配置走配置，不插 QUIC 规则、不改节点 skip-cert-verify
 	out, err := patchConfigWith(raw, 3, "tun", patchOptions{})
 	if err != nil {
 		t.Fatalf("patchConfigWith: %v", err)
@@ -234,12 +234,12 @@ func TestPatchConfigKernelOptions(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	rules, _ := doc["rules"].([]any)
-	if len(rules) != 2 || rules[0] != "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT" {
-		t.Fatalf("rules = %v", rules)
+	if len(rules) != 1 {
+		t.Fatalf("rules = %v, want config only", rules)
 	}
 	proxies, _ := doc["proxies"].([]any)
-	if p0, _ := proxies[0].(map[string]any); p0["skip-cert-verify"] != false {
-		t.Fatalf("skip-cert-verify = %v, want false", p0["skip-cert-verify"])
+	if p0, _ := proxies[0].(map[string]any); p0["skip-cert-verify"] != true {
+		t.Fatalf("skip-cert-verify = %v, want config true preserved", p0["skip-cert-verify"])
 	}
 	// 全开：证书跳过 + HTTP/2，QUIC 关则不插规则
 	ks := map[string]any{"options_configured": true, "opt_skip_cert_verify": true, "opt_block_quic": false, "opt_http2": true}
@@ -269,5 +269,133 @@ func TestPatchConfigKernelOptions(t *testing.T) {
 	exprs, _ := override["override-expr"].([]any)
 	if len(exprs) != 2 {
 		t.Fatalf("override-expr = %v", exprs)
+	}
+}
+
+func TestPatchConfigDNSFollowsConfig(t *testing.T) {
+	raw := []byte("mixed-port: 7890\ndns:\n  enable: false\n  enhanced-mode: redir-host\n  nameserver:\n    - https://dns.example/dns-query\n  fallback:\n    - 9.9.9.9\n")
+	out, err := patchConfigWith(raw, 3, "tun", patchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	dns, _ := doc["dns"].(map[string]any)
+	if dns["enable"] != true {
+		t.Fatalf("enable = %v, want forced true (TUN 必需)", dns["enable"])
+	}
+	if dns["enhanced-mode"] != "redir-host" {
+		t.Fatalf("enhanced-mode = %v, want config redir-host", dns["enhanced-mode"])
+	}
+	ns, _ := dns["nameserver"].([]any)
+	if len(ns) != 1 || ns[0] != "https://dns.example/dns-query" {
+		t.Fatalf("nameserver = %v, want config value verbatim", dns["nameserver"])
+	}
+	if _, ok := dns["fake-ip-range"]; ok {
+		t.Fatalf("fake-ip-range injected over config: %v", dns)
+	}
+	// App DNS 设置明确开启时才覆盖配置
+	ks := map[string]any{"dns_configured": true, "dns_enable": true,
+		"nameserver": []any{"223.5.5.5"}}
+	out, err = patchConfigWith(raw, 3, "tun", patchOptions{kernel: ks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	dns, _ = doc["dns"].(map[string]any)
+	ns, _ = dns["nameserver"].([]any)
+	if len(ns) != 1 || ns[0] != "223.5.5.5" {
+		t.Fatalf("app nameserver = %v, want override when configured", dns["nameserver"])
+	}
+	// 存档保留但 dns_configured=false：跟随配置，不覆盖
+	ks["dns_configured"] = false
+	out, err = patchConfigWith(raw, 3, "tun", patchOptions{kernel: ks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	dns, _ = doc["dns"].(map[string]any)
+	ns, _ = dns["nameserver"].([]any)
+	if len(ns) != 1 || ns[0] != "https://dns.example/dns-query" {
+		t.Fatalf("nameserver = %v, want config when app DNS disabled", dns["nameserver"])
+	}
+}
+
+func TestPatchConfigSnifferAndHostsFollowConfig(t *testing.T) {
+	raw := []byte("mixed-port: 7890\nhosts:\n  example.com: 1.2.3.4\ndns:\n  enable: true\n  nameserver: [9.9.9.9]\n  direct-nameserver: [223.5.5.5]\n  fake-ip-filter: ['+.lan']\nsniffer:\n  enable: true\n  parse-pure-ip: true\n  force-dns-mapping: true\n  override-destination: false\n  skip-domain: ['+.example.com']\n  sniff:\n    TLS: [443, 8443]\n")
+	out, err := patchConfigWith(raw, 3, "tun", patchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	sniff, _ := doc["sniffer"].(map[string]any)
+	if sniff["parse-pure-ip"] != true || sniff["force-dns-mapping"] != true {
+		t.Fatalf("sniffer domain fields lost: %v", sniff)
+	}
+	if hosts, _ := doc["hosts"].(map[string]any); hosts["example.com"] != "1.2.3.4" {
+		t.Fatalf("hosts = %v, want config preserved", doc["hosts"])
+	}
+	dns, _ := doc["dns"].(map[string]any)
+	if dn, _ := dns["direct-nameserver"].([]any); len(dn) != 1 || dn[0] != "223.5.5.5" {
+		t.Fatalf("direct-nameserver = %v", dns["direct-nameserver"])
+	}
+	// App 嗅探明确开启：只覆盖 enable/override/端口，域名项保留
+	ks := map[string]any{"sniffer_configured": true, "sniffer_enable": true,
+		"sniffer_override": true, "sniff_tls": true, "sniff_http": true}
+	out, err = patchConfigWith(raw, 3, "tun", patchOptions{kernel: ks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	sniff, _ = doc["sniffer"].(map[string]any)
+	if sniff["override-destination"] != true || sniff["parse-pure-ip"] != true {
+		t.Fatalf("app sniffer merge lost domain fields: %v", sniff)
+	}
+	if sd, _ := sniff["skip-domain"].([]any); len(sd) != 1 {
+		t.Fatalf("skip-domain = %v, want preserved", sniff["skip-domain"])
+	}
+}
+
+func TestPatchConfigGlobalFollowsConfig(t *testing.T) {
+	raw := []byte("mixed-port: 7891\nallow-lan: true\nbind-address: 127.0.0.1\nipv6: false\nlog-level: silent\nmode: global\n")
+	out, err := patchConfigWith(raw, 3, "tun", patchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["mixed-port"] != 7891 || doc["allow-lan"] != true ||
+		doc["bind-address"] != "127.0.0.1" || doc["ipv6"] != false ||
+		doc["log-level"] != "silent" || doc["mode"] != "global" {
+		t.Fatalf("config overwritten: %v", doc)
+	}
+	// 配置没写才补默认
+	out, err = patchConfigWith([]byte("proxies: []\n"), 3, "tun", patchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = nil
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["mixed-port"] != 7890 || doc["allow-lan"] != false ||
+		doc["ipv6"] != true || doc["log-level"] != "info" {
+		t.Fatalf("defaults not filled: %v", doc)
 	}
 }
