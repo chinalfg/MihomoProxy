@@ -840,7 +840,6 @@ internal fun ProfileEditPage(
     onBack: () -> Unit,
     onOpenYaml: (Profile) -> Unit,
     onOpenResources: (String, Boolean) -> Unit,
-    onOpenHost: () -> Unit,
     // YAML 弹窗保存成功后父级递增：本页只刷新 structure，
     // 不整页重建；分区草稿以新基准重建，
     // 防旧草稿保存时覆盖刚粘贴的内容。
@@ -1265,23 +1264,6 @@ internal fun ProfileEditPage(
                         ) + eff.warnings,
                         danger = false,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(SoftColor.copy(alpha = 0.55f))
-                            .clickable { onOpenResources(currentName, true) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LineIcon("resource", TealDark, 16.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "去覆写与扩展", fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold, color = TealDark,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        LineIcon("chev", TextSub, 14.dp)
-                    }
                     Spacer(Modifier.height(4.dp))
                 } else {
                     Text(
@@ -1333,9 +1315,9 @@ internal fun ProfileEditPage(
                     topBtn(
                         "resource",
                         if (structure?.effective?.overrideEnabled == true) {
-                            "覆写·开"
+                            "覆写与扩展·开"
                         } else {
-                            "覆写"
+                            "覆写与扩展"
                         },
                     ) { onOpenResources(currentName, true) }
                     topBtn(
@@ -1441,36 +1423,6 @@ internal fun ProfileEditPage(
                 }
             }
 
-            WhiteCard {
-                @Composable
-                fun jumpRow(
-                    icon: String,
-                    title: String,
-                    scopeDesc: String,
-                    act: () -> Unit,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { act() }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LineIcon(icon, TealDark, 19.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                title, fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold, color = TextMain,
-                            )
-                            Text(scopeDesc, fontSize = 12.sp, color = TextSub)
-                        }
-                        LineIcon("chev", TextSub, 16.dp)
-                    }
-                }
-                jumpRow("globe", "自定义 Host", "作用域：全局，写入所有订阅原文") {
-                    onOpenHost()
-                }
-            }
             Spacer(Modifier.height(8.dp))
         }
     }

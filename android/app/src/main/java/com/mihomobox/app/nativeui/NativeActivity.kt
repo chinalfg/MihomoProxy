@@ -664,14 +664,6 @@ fun AppShell(openPage: String? = null) {
                 val back = { subPage = null }
                 when {
                     sub == "traffic" -> TrafficPage(state, back)
-                    sub.startsWith("kernel:") -> KernelSettingsPage(
-                        state, back, initialTab = sub.removePrefix("kernel:")
-                    )
-                    sub == "perapp" -> PerAppProxyPage(state, back)
-                    sub == "options" -> OptionsPage(state, back)
-                    sub == "general" -> GeneralPage(state, back)
-                    sub == "theme" -> ThemePage(state, back)
-                    sub == "about" -> AboutPage(state, back)
                     sub == "resources" -> ResourcesPage(resProfile, resExtend, back)
                     else -> { subPage = null }
                 }
@@ -694,7 +686,6 @@ fun AppShell(openPage: String? = null) {
                 Tab.PROXIES -> ProxiesPage(state)
                 Tab.PROFILES -> ProfilesPage(
                     state,
-                    onOpenHost = { sheetPage = "host" },
                     onOpenResources = { profile, extend ->
                         resProfile = profile
                         resExtend = extend
@@ -1589,10 +1580,6 @@ private fun HomePage(
                 Triple(
                     "自定义 Host", LineIconKind.BOLT,
                     if (dark) Color(0xFFE4B45C) else Color(0xFFA9771C),
-                ),
-                Triple(
-                    "活跃连接", LineIconKind.GLOBE,
-                    if (dark) Color(0xFF63D49B) else Color(0xFF1E8E5A),
                 ),
                 Triple(
                     "日志", LineIconKind.RULES,

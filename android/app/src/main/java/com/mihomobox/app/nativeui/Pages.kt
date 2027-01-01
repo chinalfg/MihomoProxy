@@ -1008,7 +1008,6 @@ internal data class Profile(
 @Composable
 fun ProfilesPage(
     state: AppState,
-    onOpenHost: () -> Unit = {},
     onOpenResources: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
@@ -1035,7 +1034,6 @@ fun ProfilesPage(
     var diagnoseVerdict by remember { mutableStateOf("") }
     var diagnoseText by remember { mutableStateOf("") }
     var menuProfile by remember { mutableStateOf<Profile?>(null) }
-    var menuMore by remember { mutableStateOf(false) }
     // 长按手指在窗口中的坐标（px），浮动菜单按此定位，同 旧版界面 ctxMenu。
     var menuAnchor by remember { mutableStateOf(IntOffset.Zero) }
     var editYamlProfile by remember { mutableStateOf<Profile?>(null) }
@@ -1051,8 +1049,6 @@ fun ProfilesPage(
     var yamlSavedEpoch by remember { mutableIntStateOf(0) }
     // 编辑整页（配置表单十区，订阅链接在代理集合条目 url），非空时整页替换订阅列表
     var editingProfile by remember { mutableStateOf<Profile?>(null) }
-    var refreshAllBusy by remember { mutableStateOf(false) }
-    var refreshAllSummary by remember { mutableStateOf<String?>(null) }
     var infoProfile by remember { mutableStateOf<Profile?>(null) }
     val clipboard = LocalClipboardManager.current
     var showQuotaManual by remember { mutableStateOf(false) }
@@ -1294,57 +1290,6 @@ fun ProfilesPage(
                 showErrorToast(context, e)
             } finally {
                 importing = false
-            }
-        }
-    }
-
-    // 全部更新：后端逐条刷新有链接的订阅，无链接跳过；汇总弹窗展示
-    fun refreshAll() {
-        if (refreshAllBusy || busyName != null || importing) return
-        refreshAllBusy = true
-        scope.launch {
-            try {
-                val out = Api.request(
-                    "POST", "/api/profiles/refresh-all", JSONObject(), 180_000,
-                )
-                val total = out.optInt("total")
-                val success = out.optInt("success")
-                val failed = out.optInt("failed")
-                val skipped = out.optInt("skipped")
-                val lines = mutableListOf(
-                    "共 $total 条：成功 $success，失败 $failed，跳过 $skipped（无订阅链接）"
-                )
-                val results = out.optJSONArray("results")
-                if (results != null) {
-                    for (i in 0 until results.length()) {
-                        val r = results.optJSONObject(i) ?: continue
-                        val rName = r.optString("name")
-                        when {
-                            r.optBoolean("skipped") -> lines.add("· $rName：跳过（无订阅链接）")
-                            r.optBoolean("ok") -> {
-                                lines.add(
-                                    "· $rName：已更新" +
-                                        if (r.optBoolean("restarted")) "（已重启内核）" else ""
-                                )
-                                val warns = r.optJSONArray("warnings")
-                                if (warns != null) {
-                                    for (j in 0 until warns.length()) {
-                                        lines.add("    " + warns.optString(j))
-                                    }
-                                }
-                            }
-                            else -> lines.add(
-                                "· $rName：失败 " + r.optString("error", "未知错误")
-                            )
-                        }
-                    }
-                }
-                refreshAllSummary = lines.joinToString("\n")
-                load()
-            } catch (e: Exception) {
-                showErrorToast(context, e)
-            } finally {
-                refreshAllBusy = false
             }
         }
     }
@@ -1891,7 +1836,7 @@ fun ProfilesPage(
                     }
                 }
             },
-            onDismissRequest = { menuProfile = null; menuMore = false },
+            onDismissRequest = { menuProfile = null; },
             properties = PopupProperties(focusable = true),
         ) {
             Column(
@@ -1937,118 +1882,51 @@ fun ProfilesPage(
                         if (chev) LineIcon("chev", TextSub, 16.dp)
                     }
                 }
-                if (!menuMore) {
-                    menuRow("edit", "编辑") {
+                if (p.sourceUrl.isNotBlank()) {
+                    menuRow("refresh", "刷新配额") {
                         menuProfile = null
-                        editingProfile = p
-                    }
-                    menuRow("resource", "扩展") {
-                        menuProfile = null
-                        onOpenResources(p.name, true)
-                    }
-                    menuRow("refresh", "同步", enabled = p.sourceUrl.isNotBlank()) {
-                        menuProfile = null
-                        busyName = p.name
+                        quotaBusy = true
                         scope.launch {
                             try {
-                                Api.request(
-                                    "POST",
-                                    "/api/profiles/" + Api.enc(p.name) + "/refresh",
-                                    JSONObject(), 60_000,
-                                )
-                                Toast.makeText(context, "订阅已更新", Toast.LENGTH_SHORT).show()
-                                load()
+                                Api.request("POST", "/api/profiles/" + Api.enc(p.name) + "/quota/refresh", JSONObject(), 30_000)
+                                Toast.makeText(context, "配额已刷新", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
                                 showErrorToast(context, e)
                             } finally {
-                                busyName = null
+                                quotaBusy = false
+                                load()
                             }
                         }
                     }
-                    menuRow("more", "更多", chev = true) { menuMore = true }
-                    menuRow("trash", "删除", danger = true) {
+                }
+                if (p.active) {
+                    menuRow("edit", "手动设置配额") {
                         menuProfile = null
-                        deleting = p
-                    }
-                } else {
-                    menuRow("back", "返回", muted = true) { menuMore = false }
-                    if (!p.active) {
-                        menuRow("power", "设为当前配置") {
-                            menuProfile = null; menuMore = false
-                            busyName = p.name
-                            scope.launch {
-                                try {
-                                    val out = Api.request(
-                                        "POST",
-                                        "/api/profiles/" + Api.enc(p.name) + "/activate",
-                                        JSONObject(), 60_000,
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        if (out.optBoolean("restarted"))
-                                            "已启用 ${p.name}，内核已重启"
-                                        else "已启用 ${p.name}",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    load()
-                                } catch (e: Exception) {
-                                    showErrorToast(context, e)
-                                } finally {
-                                    busyName = null
-                                }
-                            }
+                        val gb = 1024.0 * 1024.0 * 1024.0
+                        val qTotal = if (p.quotaTotal > 0) p.quotaTotal
+                            else quota?.optLong("total") ?: 0L
+                        val qUsed = if (p.quotaTotal > 0) p.quotaUsed
+                            else quota?.optLong("used") ?: 0L
+                        val qExpire = if (p.quotaTotal > 0) p.quotaExpire
+                            else quota?.optLong("expire") ?: 0L
+                        manualUsed = if (qTotal > 0) String.format(Locale.US, "%.2f", qUsed / gb) else ""
+                        manualTotal = if (qTotal > 0) String.format(Locale.US, "%.2f", qTotal / gb) else ""
+                        manualExpire = if (qExpire > 0) {
+                            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(qExpire * 1000))
+                        } else {
+                            ""
                         }
+                        showQuotaManual = true
                     }
-                    menuRow("code", "编辑 YAML") {
-                        menuProfile = null; menuMore = false
-                        openEditYaml(p)
-                    }
-                    if (p.sourceUrl.isNotBlank()) {
-                        menuRow("refresh", "刷新配额") {
-                            menuProfile = null; menuMore = false
-                            quotaBusy = true
-                            scope.launch {
-                                try {
-                                    Api.request("POST", "/api/profiles/" + Api.enc(p.name) + "/quota/refresh", JSONObject(), 30_000)
-                                    Toast.makeText(context, "配额已刷新", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    showErrorToast(context, e)
-                                } finally {
-                                    quotaBusy = false
-                                    load()
-                                }
-                            }
-                        }
-                    }
-                    if (p.active) {
-                        menuRow("edit", "手动设置配额") {
-                            menuProfile = null; menuMore = false
-                            val gb = 1024.0 * 1024.0 * 1024.0
-                            val qTotal = if (p.quotaTotal > 0) p.quotaTotal
-                                else quota?.optLong("total") ?: 0L
-                            val qUsed = if (p.quotaTotal > 0) p.quotaUsed
-                                else quota?.optLong("used") ?: 0L
-                            val qExpire = if (p.quotaTotal > 0) p.quotaExpire
-                                else quota?.optLong("expire") ?: 0L
-                            manualUsed = if (qTotal > 0) String.format(Locale.US, "%.2f", qUsed / gb) else ""
-                            manualTotal = if (qTotal > 0) String.format(Locale.US, "%.2f", qTotal / gb) else ""
-                            manualExpire = if (qExpire > 0) {
-                                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(qExpire * 1000))
-                            } else {
-                                ""
-                            }
-                            showQuotaManual = true
-                        }
-                    }
-                    menuRow("copy", "复制订阅链接", enabled = p.sourceUrl.isNotBlank()) {
-                        menuProfile = null; menuMore = false
-                        clipboard.setText(AnnotatedString(p.sourceUrl))
-                        Toast.makeText(context, "已复制订阅链接", Toast.LENGTH_SHORT).show()
-                    }
-                    menuRow("info", "配置详情") {
-                        menuProfile = null; menuMore = false
-                        infoProfile = p
-                    }
+                }
+                menuRow("copy", "复制订阅链接", enabled = p.sourceUrl.isNotBlank()) {
+                    menuProfile = null
+                    clipboard.setText(AnnotatedString(p.sourceUrl))
+                    Toast.makeText(context, "已复制订阅链接", Toast.LENGTH_SHORT).show()
+                }
+                menuRow("info", "配置详情") {
+                    menuProfile = null
+                    infoProfile = p
                 }
             }
         }
@@ -2080,23 +1958,6 @@ fun ProfilesPage(
         )
     }
 
-    refreshAllSummary?.let { summary ->
-        AlertDialog(
-            onDismissRequest = { refreshAllSummary = null },
-            title = { Text("全部更新完成") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(summary, fontSize = 13.sp, color = TextMain)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { refreshAllSummary = null }) {
-                    Text("知道了", color = TealDark)
-                }
-            },
-        )
-    }
-
     // 编辑整页（子页路由）：覆盖订阅列表，返回时刷新列表
     editingProfile?.let { p ->
         ProfileEditPage(
@@ -2107,7 +1968,6 @@ fun ProfilesPage(
             },
             onOpenYaml = { openEditYaml(it) },
             onOpenResources = onOpenResources,
-            onOpenHost = onOpenHost,
             yamlSavedEpoch = yamlSavedEpoch,
         )
         return
@@ -2141,19 +2001,6 @@ fun ProfilesPage(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                enabled = !importing,
-                onClick = { importFromClipboard() },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    if (importing) "导入中…" else "从剪贴板导入",
-                    color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                )
-            }
-            // 上传配置入口已删，文件导入保留在右上角导入+菜单里
-        }
         // 覆写横幅/关闭覆写已迁配置表单顶部，列表页不显示
         // 自定义 Host 行（保存后订阅页能看到，同 旧版界面）
         val hh = hostOverride
@@ -2182,10 +2029,6 @@ fun ProfilesPage(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                TextButton(
-                    onClick = onOpenHost,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 4.dp),
-                ) { Text("修改", color = TealDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -2237,7 +2080,7 @@ fun ProfilesPage(
                                 onClick = {
                                     // Mishka 版式：点卡启用，使用中点击无操作；
                                     // 卡内图标钮各自 clickable 消费事件，不穿透。
-                                    if (!p.active && busyName == null && !refreshAllBusy) {
+                                    if (!p.active && busyName == null) {
                                         busyName = p.name
                                         scope.launch {
                                             try {
@@ -2267,7 +2110,7 @@ fun ProfilesPage(
                                         (cardWindowPos.x + touchInCard.x).toInt(),
                                         (cardWindowPos.y + touchInCard.y).toInt(),
                                     )
-                                    menuProfile = p; menuMore = false
+                                    menuProfile = p; 
                                 },
                             )
                     ) {
@@ -2449,12 +2292,12 @@ fun ProfilesPage(
                             }
                             cardIconBtn(
                                 "more",
-                                enabled = busyName == null && !refreshAllBusy,
+                                enabled = busyName == null,
                             ) { editingProfile = p }
                             cardIconBtn(
                                 "refresh",
                                 enabled = p.sourceUrl.isNotBlank() &&
-                                    busyName == null && !refreshAllBusy,
+                                    busyName == null,
                             ) {
                                 busyName = p.name
                                 scope.launch {
@@ -2485,7 +2328,7 @@ fun ProfilesPage(
                             // 删除：使用中禁用（先切到别的配置再删）
                             cardIconBtn(
                                 "trash",
-                                enabled = !p.active && busyName == null && !refreshAllBusy,
+                                enabled = !p.active && busyName == null,
                                 danger = true,
                             ) { deleting = p }
                         }
@@ -2527,28 +2370,6 @@ private fun OptSwitchRow(
     }
 }
 
-@Composable
-fun OptionsPage(state: AppState, onBack: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(SoftColor.copy(alpha = 0.55f))
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center,
-            ) { LineIcon("back", TextMain, 18.dp) }
-            Spacer(Modifier.width(10.dp))
-            Text("选项", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
-        }
-        WhiteCard(contentPadding = 14.dp) { OptionsBody(state) }
-    }
-}
-
-/** 选项内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。 */
 @Composable
 private fun OptionsBody(state: AppState) {
     val context = LocalContext.current
@@ -2611,39 +2432,12 @@ private fun OptionsBody(state: AppState) {
                         "HTTP/2", "全部节点 ALPN 优先 h2",
                         data.optBoolean("opt_http2"), busyKey == null,
                     ) { toggle("opt_http2", it) }
-                    HorizontalDivider(color = BorderColor)
-                    // 内核没有 MITM，死开关如实标注不支持（同 旧版界面）
-                    OptSwitchRow(
-                        "本机未信任时也解密", "内核不支持 MITM 解密，此项不可用",
-                        false, enabled = false,
-                    ) {}
                 }
         }
         Text(
             "切换后保存并自动重启内核。", fontSize = 11.5.sp, color = TextSub,
             modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
         )
-    }
-}
-
-@Composable
-fun GeneralPage(state: AppState, onBack: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(SoftColor.copy(alpha = 0.55f))
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center,
-            ) { LineIcon("back", TextMain, 18.dp) }
-            Spacer(Modifier.width(10.dp))
-            Text("常规", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
-        }
-        GeneralBody(state)
     }
 }
 
