@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1174,7 +1176,8 @@ private fun HomePage(
     }
 
     val dark = LiveTheme.palette.dark
-    var expandedGroup by remember { mutableStateOf<String?>(null) }
+    var sheetGroup by remember { mutableStateOf<String?>(null) }
+    var lastSheetGroup by remember { mutableStateOf<String?>(null) }
     var switching by remember { mutableStateOf<String?>(null) }
     var testingAll by remember { mutableStateOf(false) }
     // 策略组竖三点菜单：原版代理页全部选项（风格/排序/布局/尺寸/图标/隐藏超时），复用旧偏好
@@ -1419,7 +1422,7 @@ private fun HomePage(
                     if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            expandedGroup = if (expandedGroup == g.name) null else g.name
+                            lastSheetGroup = g.name; sheetGroup = g.name
                         }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1438,58 +1441,7 @@ private fun HomePage(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text(if (expandedGroup == g.name) "▴" else "▾", color = TextSub, fontSize = 16.sp)
-                    }
-                    if (expandedGroup == g.name) {
-                        // 展开节点：原版选项全生效（排序/隐藏超时/风格/尺寸/图标/布局）
-                        val shownNodes = sortNodes(
-                            if (hideTimeout) g.all.filter { it == g.now || delays[it] != 0 } else g.all,
-                            sortMode, delays,
-                        )
-                        if (shownNodes.isEmpty()) {
-                            Text("没有匹配的节点", color = TextSub, fontSize = 13.sp,
-                                modifier = Modifier.padding(vertical = 8.dp))
-                        }
-                        shownNodes.take(60).chunked(nodeCols).forEach { rowNodes ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowNodes.forEach { node ->
-                                    Box(Modifier.weight(1f)) {
-                                        NodeCell(
-                                            node = node, isNow = node == g.now,
-                                            delay = delays[node],
-                                            testing = node in testingNodes,
-                                            style = viewStyle, size = viewSize,
-                                            iconStyle = viewIcon,
-                                            onClick = { selectNode(g, node) },
-                                            onTest = {
-                                                if (node !in testingNodes) {
-                                                    testingNodes = testingNodes + node
-                                                    AppScope.launch {
-                                                        try { speedTestNode(node) }
-                                                        finally {
-                                                            testingNodes = testingNodes - node
-                                                            delayTick++
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                                repeat(nodeCols - rowNodes.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                        if (shownNodes.size > 60) {
-                            Text(
-                                "查看全部节点（共 ${shownNodes.size} 个）›",
-                                color = TealDark, fontSize = 13.sp,
-                                modifier = Modifier.clickable { onOpenProxies() }.padding(10.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
+                        Text("›", color = TextSub, fontSize = 18.sp)
                     }
                 }
             }
@@ -1602,4 +1554,134 @@ private fun HomePage(
         }
     }
 
+    // 策略组底部弹窗选节点（截图样式）：点组从底部上滑白底圆角弹窗，
+    // 标题组名+右上×，节点单列行（当前青字加粗+✓，右侧延迟色点+ms），
+    // 点节点切换并关弹窗，点遮罩/×/返回关闭；排序/隐藏超时/布局仍生效
+    // （布局双/三列时弹窗内分列 NodeCell）。
+    BackHandler(enabled = sheetGroup != null) { sheetGroup = null }
+    AnimatedVisibility(
+        visible = sheetGroup != null,
+        enter = fadeIn(tween(200)), exit = fadeOut(tween(180)),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f))
+            .clickable { sheetGroup = null })
+    }
+    AnimatedVisibility(
+        visible = sheetGroup != null,
+        enter = slideInVertically(tween(300)) { it } + fadeIn(tween(200)),
+        exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(150)),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            val g = groups.firstOrNull { it.name == lastSheetGroup }
+            if (g != null) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .heightIn(max = 620.dp)
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(Color.White)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(g.name, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            color = Color.Black, modifier = Modifier.weight(1f), maxLines = 1)
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape)
+                                .background(Color(0xFFF0F4F2))
+                                .clickable { sheetGroup = null },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("×", fontSize = 20.sp, color = Color.Black) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val shownNodes = sortNodes(
+                        if (hideTimeout) g.all.filter { it == g.now || delays[it] != 0 } else g.all,
+                        sortMode, delays,
+                    )
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if (shownNodes.isEmpty()) {
+                            Text("没有匹配的节点", color = TextSub, fontSize = 14.sp,
+                                modifier = Modifier.padding(vertical = 16.dp))
+                        }
+                        if (nodeCols <= 1) {
+                            shownNodes.take(60).forEach { node ->
+                                val isNow = node == g.now
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { selectNode(g, node); sheetGroup = null }
+                                        .padding(vertical = 15.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        node, fontSize = 17.sp, maxLines = 1,
+                                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isNow) Color(0xFF0F766E) else Color.Black,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    delays[node]?.takeIf { it > 0 }?.let { d ->
+                                        Text("●", fontSize = 10.sp, color = when {
+                                            d < 100 -> Color(0xFF22C55E)
+                                            d < 200 -> Color(0xFFF59E0B)
+                                            else -> Color(0xFFE5484D)
+                                        })
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("$d" + "ms", fontSize = 14.sp, color = TextSub)
+                                    }
+                                    if (delays[node] == 0) {
+                                        Text("超时", fontSize = 14.sp, color = Color(0xFFE5484D))
+                                    }
+                                    if (isNow) {
+                                        Spacer(Modifier.width(10.dp))
+                                        Icon(Icons.Filled.Check, contentDescription = "当前",
+                                            tint = Color(0xFF0F766E), modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                            }
+                        } else {
+                            shownNodes.take(60).chunked(nodeCols).forEach { rowNodes ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    rowNodes.forEach { node ->
+                                        Box(Modifier.weight(1f)) {
+                                            NodeCell(
+                                                node = node, isNow = node == g.now,
+                                                delay = delays[node],
+                                                testing = node in testingNodes,
+                                                style = viewStyle, size = viewSize,
+                                                iconStyle = viewIcon,
+                                                onClick = { selectNode(g, node); sheetGroup = null },
+                                                onTest = {
+                                                    if (node !in testingNodes) {
+                                                        testingNodes = testingNodes + node
+                                                        AppScope.launch {
+                                                            try { speedTestNode(node) }
+                                                            finally {
+                                                                testingNodes = testingNodes - node
+                                                                delayTick++
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    repeat(nodeCols - rowNodes.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+                        if (shownNodes.size > 60) {
+                            Text(
+                                "查看全部节点（共 ${shownNodes.size} 个）›",
+                                color = TealDark, fontSize = 14.sp,
+                                modifier = Modifier.clickable {
+                                    sheetGroup = null; onOpenProxies()
+                                }.padding(vertical = 14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
