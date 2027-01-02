@@ -1824,7 +1824,7 @@ private fun HomePage(
                 .clickable { cycleMode() },
             contentAlignment = Alignment.Center,
         ) {
-            PinwheelIcon(mode = state.mode, size = 40.dp)
+            PinwheelIcon(mode = state.mode, iconSize = 40.dp)
         }
     }
 }
@@ -1832,13 +1832,13 @@ private fun HomePage(
 
 /** QX 风车：三叶扇形，颜色随运行模式（规则=三色 / 全局=蓝 / 直连=黄）。 */
 @Composable
-private fun PinwheelIcon(mode: String, size: androidx.compose.ui.unit.Dp) {
+private fun PinwheelIcon(mode: String, iconSize: androidx.compose.ui.unit.Dp) {
     val colors = when (mode) {
         "global" -> listOf(Color(0xFF0A84FF), Color(0xFF64D2FF), Color(0xFF0A84FF))
         "direct" -> listOf(Color(0xFFFFCC00), Color(0xFFFFD60A), Color(0xFFFFCC00))
         else -> listOf(Color(0xFFFF453A), Color(0xFFFFCC00), Color(0xFF30D158))
     }
-    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+    androidx.compose.foundation.Canvas(Modifier.size(iconSize)) {
         val r = size.minDimension / 2f
         val cx = size.width / 2f
         val cy = size.height / 2f
