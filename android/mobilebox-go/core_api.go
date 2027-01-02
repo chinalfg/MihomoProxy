@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // handleCoreAction starts/stops/restarts the core in the background and
@@ -912,6 +914,15 @@ func (s *appState) triggerRestartAndWait(timeout time.Duration) (bool, error) {
 				if pidBefore > 0 && s.coreGen.Load() == genBefore && s.corePID() == pidBefore {
 					break
 				}
+				// 进程换了不等于节点就绪：dance-rs controller 先起、
+				// http provider 后台逐个填充，重启立刻报成功时国外组
+				// 可能还是 0 节点/选中节点不存在，流量进空组全超时，
+				// 手动关开因间隔+provider 缓存热了才正常。等节点填充
+				// 确认（或超时明示）才报重启成功。
+				if err := s.waitNodesReady(nodesReadyWait); err != nil {
+					return true, err
+				}
+				s.invalidateProxyGroupsCache()
 				return true, nil
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -922,4 +933,109 @@ func (s *appState) triggerRestartAndWait(timeout time.Duration) (bool, error) {
 		s.appendLog("warn", "[app] 重启未换进程（旧配置仍在跑），自动重试一次")
 	}
 	return true, errors.New("内核重启未生效（进程未更换，新配置未加载），请手动停止再启动")
+}
+
+// nodesReadyWait 重启后等 provider 节点填充的上限。var 便于单测缩短。
+var nodesReadyWait = 20 * time.Second
+
+// activeProviderNames 读当前配置的 proxy-providers 名单。无 provider
+// 的配置（纯内联节点）重启后节点立即可用，不必等。
+func (s *appState) activeProviderNames() []string {
+	raw, err := os.ReadFile(s.activePath)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if yaml.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil
+	}
+	providers, _ := doc["proxy-providers"].(map[string]any)
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// nodesReady 判定代理组是否已填充：有 provider 时任一非 GLOBAL 组
+// 为空、或选中节点不在成员里，都算未就绪（流量进空组必超时）。
+// GLOBAL 是合成组、成员含全部组名，不参与判定。
+func nodesReady(groups []proxyGroupItem, hasProviders bool) bool {
+	if !hasProviders || len(groups) == 0 {
+		return true
+	}
+	for _, g := range groups {
+		if g.Name == "GLOBAL" {
+			continue
+		}
+		if len(g.All) == 0 {
+			return false
+		}
+		if g.Now != "" {
+			found := false
+			for _, m := range g.All {
+				if m == g.Now {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// waitNodesReady 轮询内核 /proxies 等 provider 填充完成；中途主动
+// PUT /providers/proxies/{name} 触发一次刷新（provider 首拉失败
+// 时不等 interval 干等）。控制接口始终无响应时不误报失败——
+// controller 就绪已由启动路径校验，这里只管节点填充。
+func (s *appState) waitNodesReady(timeout time.Duration) error {
+	providers := s.activeProviderNames()
+	if len(providers) == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	refreshed := false
+	sawProxies := false
+	for {
+		if resp := s.ctlGet("/proxies"); resp != nil {
+			sawProxies = true
+			if raw, err := json.Marshal(resp["proxies"]); err == nil {
+				groups, _ := trimProxyGroups(raw)
+				if nodesReady(groups, true) {
+					return nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			if !sawProxies {
+				return nil
+			}
+			return errors.New("内核已重启但节点未就绪（provider 未填充，代理组为空），请稍后刷新订阅或查看日志")
+		}
+		if !refreshed && time.Until(deadline) < timeout-2*time.Second {
+			refreshed = true
+			for _, name := range providers {
+				s.ctlPutProviderRefresh(name)
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func (s *appState) ctlPutProviderRefresh(name string) {
+	req, err := http.NewRequest(http.MethodPut,
+		fmt.Sprintf("http://%s:%d/providers/proxies/%s", ctlHost, ctlPort, url.PathEscape(name)), nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	resp, err := ctlHTTPClient.Do(req)
+	if err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
 }

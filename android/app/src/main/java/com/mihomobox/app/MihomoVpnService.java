@@ -17,6 +17,7 @@ import mobilebox.Mobilebox;
 public class MihomoVpnService extends VpnService {
     public static final String ACTION_START = "com.mihomobox.app.START";
     public static final String ACTION_STOP = "com.mihomobox.app.STOP";
+    public static final String ACTION_RESTART = "com.mihomobox.app.RESTART";
     public static final String ACTION_REFRESH_NOTIFICATION = "com.mihomobox.app.REFRESH_NOTIFICATION";
     // 与流量通知共用同一频道+同一 ID：两个前台服务只挂一条通知，
     // 就是「流量通知」那条，不再另出「Mihomo Proxy 运行中」。
@@ -73,6 +74,10 @@ public class MihomoVpnService extends VpnService {
     // shutdown 先置 IDLE、后 stopSelf，新启动入队后被 stopSelf/
     // onDestroy 的 coreStop 杀掉或吞掉，保存重启不生效）。
     private volatile boolean pendingStart = false;
+    // 原子重启代次：restartTunnel 开始/完成各 +1，VpnController 据此
+    // 等真重启完成，不靠 running 闪烁（停-起太快会漏检 false 窗口）。
+    private static volatile int restartSeq = 0;
+    public static int getRestartSeq() { return restartSeq; }
     // coreStart 同步等 controller 就绪最长 30 秒，绝不能在主线程跑（ANR）
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -146,6 +151,16 @@ public class MihomoVpnService extends VpnService {
                     UnicomOverlayService.refreshNotification();
                 } catch (Throwable ignored) { }
             }
+            return START_STICKY;
+        }
+        if (ACTION_RESTART.equals(action)) {
+            // 原子重启：同一服务实例内停内核->重建 TUN，全程不
+            // stopSelf。旧路 stop 后立刻 start 会与 stopSelf/onDestroy
+            // 竞态：新 TUN 刚建好就被 onDestroy 的 coreStop 杀掉或
+            // 路由被系统回收，表现为重启后节点全无网、手动关开才好。
+            log("info", "VPN 服务收到重启指令（服务内原子重启）");
+            state.set(ST_STOPPING);
+            worker.execute(this::restartTunnel);
             return START_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
@@ -298,6 +313,39 @@ public class MihomoVpnService extends VpnService {
                 }
             }
             log("info", "分应用代理：" + ok + " 个选中应用不走代理");
+        }
+    }
+
+    /** 服务内原子重启：停内核后直接重建 TUN，不 stopSelf、不销毁服务。 */
+    private void restartTunnel() {
+        restartSeq++;
+        started = false;
+        try {
+            Mobilebox.coreStop();
+        } catch (Throwable ignored) {
+        }
+        pendingStart = false;
+        state.set(ST_STARTING);
+        started = true;
+        lastError = "";
+        try {
+            startForeground(NOTIFY_ID, buildNotification());
+            foreground = true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            startTunnel();
+            lastError = "";
+            state.set(ST_RUNNING);
+            restartSeq++;
+            log("info", "VPN 原子重启完成");
+        } catch (Throwable t) {
+            lastError = String.valueOf(t.getMessage());
+            log("error", "重启建立 TUN 失败: " + t);
+            state.set(ST_IDLE);
+            started = false;
+            restartSeq++;
+            stopSelf();
         }
     }
 

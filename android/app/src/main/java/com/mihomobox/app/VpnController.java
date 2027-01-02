@@ -73,21 +73,33 @@ public class VpnController implements Callbacks {
 
     @Override
     public void restartVPN() throws Exception {
-        stopVPN();
-        // 确认旧内核真停了再启动：还活着时 startVPN 会因 running
-        // 直接返回，重启变假成功、旧配置继续跑。
-        if (Mobilebox.running()) {
-            log("warning", "重启时旧内核未停，直接停止后重试");
-            Mobilebox.coreStop();
-            if (!waitFor(false, 5000)) {
-                throw new IllegalStateException("旧内核未能停止，重启未生效");
-            }
-        }
-        Thread.sleep(150);
-        startVPN();
         if (!Mobilebox.running()) {
-            throw new IllegalStateException("重启后内核未运行");
+            startVPN();
+            return;
         }
+        // 服务内原子重启：不再 stop+start 两段式。两段式与
+        // stopSelf/onDestroy 竞态，新启动会被销毁流程吞掉/杀掉，
+        // 重启后节点无网、必须手动关开（2027-01-02 真机）。
+        log("info", "请求原子重启 VPN 服务");
+        int seqBefore = MihomoVpnService.getRestartSeq();
+        Intent intent = new Intent(app, MihomoVpnService.class);
+        intent.setAction(MihomoVpnService.ACTION_RESTART);
+        app.startForegroundService(intent);
+        long deadline = System.currentTimeMillis() + 45000;
+        while (System.currentTimeMillis() < deadline) {
+            if (MihomoVpnService.getRestartSeq() >= seqBefore + 2) {
+                break;
+            }
+            Thread.sleep(100);
+        }
+        if (MihomoVpnService.getRestartSeq() < seqBefore + 2 || !Mobilebox.running()) {
+            String err = MihomoVpnService.getLastError();
+            if (err != null && !err.isEmpty()) {
+                throw new IllegalStateException("重启失败: " + err);
+            }
+            throw new IllegalStateException("重启超时或未生效，请查看「工具 → 实时日志」");
+        }
+        log("info", "内核已原子重启");
     }
 
     private boolean waitFor(boolean running, long timeoutMs) throws InterruptedException {

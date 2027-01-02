@@ -174,7 +174,7 @@ func fetchSubscriptionUserInfo(rawURL, ua string) (*userInfo, error) {
 		ua = defaultSubUA
 	}
 	req.Header.Set("User-Agent", ua)
-	resp, err := directHTTPClient(20 * time.Second).Do(req)
+	resp, err := directHTTPClient(45 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("获取订阅信息失败: %v", err)
 	}

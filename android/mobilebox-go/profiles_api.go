@@ -85,9 +85,15 @@ func (s *appState) fetchWithInfo(rawURL, ua string) (string, *userInfo, error) {
 		ua = defaultSubUA
 	}
 	req.Header.Set("User-Agent", ua)
-	resp, err := directHTTPClient(20 * time.Second).Do(req)
+	resp, err := directHTTPClient(45 * time.Second).Do(req)
 	if err != nil {
-		return "", nil, fmt.Errorf("下载订阅失败: %v", err)
+		// 直连慢/超时自动重试一次（冷启动常见），仍直连不擅自走代理
+		req2, _ := http.NewRequest(http.MethodGet, rawURL, nil)
+		req2.Header.Set("User-Agent", ua)
+		resp, err = directHTTPClient(45 * time.Second).Do(req2)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("下载订阅失败（本地直连超时，已重试一次）: %v；可先挂代理再点更新重试，或换优选入口域名", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
