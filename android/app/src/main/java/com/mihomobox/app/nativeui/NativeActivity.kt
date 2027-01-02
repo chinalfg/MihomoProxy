@@ -452,11 +452,8 @@ object NativePageState {
     val homePowerBusy = mutableStateOf(false)
     val homeEgressBusy = mutableStateOf(false)
     val homeLatencyBusy = mutableStateOf(false)
-    val homeStackBusy = mutableStateOf(false)
-    val homeTunStackTypeBusy = mutableStateOf(false)
-    // 模式/接管切换序号：只认最后一次点击的结果，旧请求晚回不打回。
+    // 模式切换序号：只认最后一次点击的结果，旧请求晚回不打回。
     var homeModeSeq: Int = 0
-    var homeStackSeq: Int = 0
 }
 
 /** 全局共享状态：overview 轮询结果 + 当前节点名。 */
@@ -801,7 +798,7 @@ fun AppShell(openPage: String? = null) {
                 Tab.PROXIES -> NewTabShell("代理", "策略组与节点") {
                     NewProxiesContent(state)
                 }
-                Tab.PROFILES -> NewTabShell("订阅", "配置列表与添加") {
+                Tab.PROFILES -> NewTabShell("编辑配置", "配置列表 · 表单 · YAML") {
                     NewProfilesContent(initialAdd = false)
                 }
                 Tab.SETTINGS -> NewTabShell("设置", "内核与常用功能") {
@@ -1072,26 +1069,25 @@ private fun HomePage(
 ) {
     val context = LocalContext.current
     var busy by remember { NativePageState.homePowerBusy }
-    var tunStack by remember { mutableStateOf<String?>(null) } // 接管方式 tun/ebpf/tproxy，null=未拉到先不亮
-    var tunStackType by remember { mutableStateOf<String?>(null) } // TUN 栈 mips/system/mixed，null=未拉到先不亮
-    var tunStackTypeBusy by remember { NativePageState.homeTunStackTypeBusy }
+    // 默认且只用 TUN + mips：其他接管方式/TUN 栈先不显示（风车只留
+    // 全局/规则/直连）。旧保存值若是 eBPF/TProxy/system/mixed，首页
+    // 加载时自动纠正回 TUN+mips 并同步本地镜像，免得隐藏了还在跑；
+    // 后端 PUT 在内核运行时会自动重启生效。
     LaunchedEffect(Unit) {
-        val seqAtStart = NativePageState.homeStackSeq
         try {
-            // 初始高亮跟后端实际接管方式走，并同步本地镜像给 VpnService；
-            // 加载期间用户已手动切换则不覆盖新选择。
             val tunData = Api.request("GET", "/api/tun-stack")
-            if (seqAtStart != NativePageState.homeStackSeq) return@LaunchedEffect
-            val stack = tunData.optString("stack", "tun")
-            tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-            val ts = tunData.optString("tun_stack", "mips")
-            tunStackType = when (ts) { "system", "gvisor" -> "system"; "mixed" -> "mixed"; else -> "mips" } // 旧 gvisor 已由 system 替换
-            TakeoverModeStore.setMode(context, tunStack)
-        } catch (e: Exception) {
-            if (seqAtStart == NativePageState.homeStackSeq && tunStack == null) {
-                tunStack = TakeoverModeStore.getMode(context) // 拉不到按本地镜像
+            if (tunData.optString("stack", "tun") != "tun" ||
+                tunData.optString("tun_stack", "mips") != "mips"
+            ) {
+                Api.request(
+                    "PUT", "/api/tun-stack",
+                    JSONObject().put("stack", "tun").put("tun_stack", "mips"), 60_000,
+                )
             }
+        } catch (e: Exception) {
+            // 拉不到不拦首页，本地镜像按默认 TUN
         }
+        TakeoverModeStore.setMode(context, TakeoverModeStore.MODE_TUN)
     }
     fun togglePower() {
         if (busy) return
@@ -1170,79 +1166,10 @@ private fun HomePage(
         }
     }
 
-    fun switchStack(choice: String) {
-        // 接管方式三选一：TUN 建 VPN，eBPF/TProxy 不建（需 root）。
-        // 切换中（含切 tab 返回）不接受新点击，防并发 PUT 乱序落盘。
-        if (choice == tunStack || NativePageState.homeStackBusy.value) return
-        val prev = tunStack
-        val seq = ++NativePageState.homeStackSeq
-        NativePageState.homeStackBusy.value = true
-        tunStack = choice // 先高亮，失败回滚
-        TakeoverModeStore.setMode(context, choice)
-        AppScope.launch {
-            try {
-                val res = Api.request("PUT", "/api/tun-stack", JSONObject().put("stack", choice), 60_000)
-                val stack = res.optString("stack", choice)
-                tunStack = if (stack == "ebpf" || stack == "tproxy") stack else "tun"
-                TakeoverModeStore.setMode(context, tunStack)
-                val label = TakeoverModeStore.label(tunStack)
-                val suffix = if (tunStack == "tun") "" else "（需要 root）"
-                val rerr = res.optString("restart_error")
-                val restartSuffix = if (rerr.isNotEmpty()) "，但重启未生效：$rerr" else if (res.optBoolean("restarted")) "，内核已重启" else ""
-                Toast.makeText(context, "接管方式已切换为 $label$suffix$restartSuffix", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                if (seq == NativePageState.homeStackSeq) {
-                    tunStack = prev
-                    if (prev != null) TakeoverModeStore.setMode(context, prev)
-                    showErrorToast(context, e, long = false)
-                }
-            } finally {
-                NativePageState.homeStackBusy.value = false
-            }
-        }
-    }
-
-    fun switchTunStackType(choice: String) {
-        // TUN 栈三选一（主页三合一卡第三行）：
-        // system TCP 交手机内核终止、UDP 直通；mixed TCP+UDP 都走协议栈；
-        // mips TCP 走协议栈、UDP 直通。旧 gvisor 已由 system 替换。
-        // 接管方式为 TUN 时生效，切换后后端自动重启内核。
-        if (choice == tunStackType || tunStackTypeBusy) return
-        val prev = tunStackType
-        tunStackType = choice // 先高亮，失败回滚
-        tunStackTypeBusy = true
-        AppScope.launch {
-            try {
-                val res = Api.request(
-                    "PUT", "/api/tun-stack",
-                    JSONObject().put("tun_stack", choice), 60_000,
-                )
-                tunStackType = res.optString("tun_stack", choice).ifBlank { choice }
-                Toast.makeText(
-                    context,
-                    if (res.optString("restart_error").isNotEmpty()) {
-                        "TUN 栈已保存，但重启未生效：" + res.optString("restart_error")
-                    } else if (res.optBoolean("restarted")) {
-                        "TUN 栈已切换为 $choice，内核已重启"
-                    } else {
-                        "TUN 栈已切换为 $choice"
-                    },
-                    Toast.LENGTH_SHORT,
-                ).show()
-            } catch (e: Exception) {
-                tunStackType = prev
-                showErrorToast(context, e, long = false)
-            } finally {
-                tunStackTypeBusy = false
-            }
-        }
-    }
-
     val dark = LiveTheme.palette.dark
     var expandedGroup by remember { mutableStateOf<String?>(null) }
     var switching by remember { mutableStateOf<String?>(null) }
-    var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var testingAll by remember { mutableStateOf(false) }
     var delayTick by remember { mutableStateOf(0) }
     // overview 每2秒轮询触发重组，这里直读预热缓存，组/选中随之刷新
     val groups = NativePageState.proxyGroupsCache ?: emptyList()
@@ -1265,31 +1192,40 @@ private fun HomePage(
         }
     }
 
-    fun testGroup(g: ProxyGroup) {
-        if (g.name in testingGroups) return
-        testingGroups = testingGroups + g.name
-        expandedGroup = g.name
+    fun testAll() {
+        if (testingAll) return
+        if (groups.isEmpty()) {
+            Toast.makeText(context, "没有可测试的节点", Toast.LENGTH_SHORT).show()
+            return
+        }
+        testingAll = true
         AppScope.launch {
             try {
-                val n = speedTestGroup(g, groups)
+                var n = 0
+                for (g in groups) { n += speedTestGroup(g, groups); delayTick++ }
                 if (n == 0) Toast.makeText(context, "没有可测试的节点", Toast.LENGTH_SHORT).show()
                 else Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) { showErrorToast(context, e) }
-            finally { testingGroups = testingGroups - g.name; delayTick++ }
+            finally { testingAll = false; delayTick++ }
         }
     }
 
-    fun testSingle(node: String) {
-        if (node in testingNodes) return
-        testingNodes = testingNodes + node; delayTick++
-        AppScope.launch {
-            try {
-                val d = speedTestNode(node)
-                if (d <= 0) Toast.makeText(context, "「$node」测速超时", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) { showErrorToast(context, e) }
-            finally { testingNodes = testingNodes - node; delayTick++ }
-        }
+    // 开启时标题显示国外节点（截图样式：国家大字 + ★运营商小字）：
+    // 先显当前国外节点名，出口查询回来换国家英文名/运营商；切节点/模式重查。
+    var egressInfo by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(state.running, state.egressTick, state.mode) {
+        if (!state.running || state.mode == "direct") { egressInfo = null; return@LaunchedEffect }
+        try {
+            val res = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 15_000)
+            egressInfo = res.optJSONObject("proxied")
+        } catch (_: Exception) { /* 查不到保留节点名显示 */ }
     }
+    val foreignNode = (groups.firstOrNull { it.name.contains("国外") }
+        ?: groups.firstOrNull { it.all.size > 1 })?.now.orEmpty()
+    val egressCountry = egressInfo?.optString("country_en", "").orEmpty()
+        .ifBlank { egressInfo?.optString("country", "").orEmpty() }
+    val egressOrg = egressInfo?.optString("org", "").orEmpty()
+        .ifBlank { egressInfo?.optString("isp", "").orEmpty() }
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -1300,10 +1236,22 @@ private fun HomePage(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (busy) "处理中…" else if (state.running) "已连接" else "已停止",
-                        fontSize = 34.sp, fontWeight = FontWeight.Bold, color = TextMain,
+                        when {
+                            busy -> "处理中…"
+                            !state.running -> "已停止"
+                            state.mode == "direct" -> "已连接"
+                            egressCountry.isNotBlank() -> egressCountry
+                            foreignNode.isNotBlank() -> foreignNode
+                            else -> "已连接"
+                        },
+                        fontSize = 34.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1,
                     )
-                    Text(coreLabel, fontSize = 13.sp, color = TextSub, maxLines = 1)
+                    Text(
+                        if (state.running && state.mode != "direct" && egressOrg.isNotBlank())
+                            "★ " + egressOrg.uppercase()
+                        else coreLabel,
+                        fontSize = 13.sp, color = TextSub, maxLines = 1,
+                    )
                 }
                 // 开关：绿开灰关，点按启停内核
                 Box(
@@ -1338,7 +1286,20 @@ private fun HomePage(
                     }
                 }
             }
-            Text("策略组", fontSize = 14.sp, color = TextSub, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "策略组", fontSize = 14.sp, color = TextSub,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (testingAll) "测速中…" else "⚡测速",
+                    fontSize = 12.sp, color = TealDark, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(SoftColor)
+                        .clickable(enabled = !testingAll) { testAll() }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardColor)
                     .border(1.dp, GlassBorder, RoundedCornerShape(20.dp)).padding(horizontal = 14.dp),
@@ -1371,15 +1332,6 @@ private fun HomePage(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text(
-                            if (g.name in testingGroups) "测速中…" else "⚡测速",
-                            fontSize = 12.sp, color = TealDark, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(SoftColor)
-                                .clickable(enabled = g.name !in testingGroups) { testGroup(g) }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
                         Text(if (expandedGroup == g.name) "▴" else "▾", color = TextSub, fontSize = 16.sp)
                     }
                     if (expandedGroup == g.name) {
@@ -1403,17 +1355,6 @@ private fun HomePage(
                                     )
                                 }
                                 if (node == g.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
-                                if (node !in setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        if (node in testingNodes || delays[node] == -1) "测速中" else "⚡",
-                                        fontSize = 13.sp, color = TealDark,
-                                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                                            .background(SoftColor)
-                                            .clickable(enabled = node !in testingNodes && delays[node] != -1) { testSingle(node) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                }
                             }
                         }
                         if (g.all.size > 60) {
@@ -1429,7 +1370,7 @@ private fun HomePage(
             }
         }
         // 右下风车：点按轮切规则→全局→直连，长按弹出弧形菜单
-        // （内圈模式/中圈接管/外圈 TUN 栈）
+        // （只留全局/规则/直连）
         Box(
             Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 18.dp)
                 .size(62.dp).shadow(8.dp, CircleShape, clip = false).clip(CircleShape)
@@ -1476,14 +1417,12 @@ private fun HomePage(
         }
     }
     BackHandler(enabled = showModeSheet) { onShowModeSheetChange(false) }
-    // 长按风车弧形菜单：右下四分之一弧，以风车为圆心三圈展开（按截图排，
-    // 不是居中半圆/上下排）：内圈 直连/规则/全局，中圈 TProxy/eBPF/TUN，
-    // 外圈 mixed/system/mips，每圈西→西北→北。角度展开成扇面（太直已改）：外两圈向西/北张开，
-    // 三圈圆跟「规则」一样大（圆径统一 66dp、字号统一 14sp），
-    // 跨圈圆贴住（内圈 0/45/90°，中圈 8/45/82°，
-    // 外圈 16/45/74°，半径 78/144/210dp）；
-    // 三圈后各垫一圈白色四分之一弧框，半径同三圈、线宽统一 14dp。选中深色圆白字加粗，未选白圆深字；
-    // 点选项直接切换，菜单不关，点空白/返回关闭。点按风车仍轮切模式。
+    // 长按风车弧形菜单：右下四分之一弧，以风车为圆心只留一圈
+    // 直连/规则/全局（西→西北→北，半径 78dp，圆径统一 66dp、
+    // 字号统一 14sp）；接管方式/TUN 栈已删（默认 TUN+mips，不显示）。
+    // 选中深色圆白字加粗，
+    // 未选白圆深字；点选项直接切换，菜单不关，点空白/返回关闭。
+    // 点按风车仍轮切模式。
     AnimatedVisibility(
         visible = showModeSheet,
         enter = fadeIn(tween(200)),
@@ -1494,47 +1433,15 @@ private fun HomePage(
                 Modifier.fillMaxSize().background(Color(0xFFF4F8F6).copy(alpha = 0.55f))
                     .clickable { onShowModeSheetChange(false) }
             )
-            // 三圈白色弧框：半径递增、线宽统一 14dp，垫在选项圆后；
-            // 圆心与风车重合（右 49dp、下 49dp），只画西→北四分之一弧
-            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                val center = Offset(size.width - 49.dp.toPx(), size.height - 49.dp.toPx())
-                listOf(78f to 14f, 144f to 14f, 210f to 14f).forEach { (frameRadius, frameWidth) ->
-                    val r = frameRadius.dp.toPx()
-                    // 轻阴影，让白框在浅底上分得清
-                    drawArc(
-                        color = Color(0xFFD8E2DD).copy(alpha = 0.65f),
-                        startAngle = 180f, sweepAngle = 90f, useCenter = false,
-                        topLeft = Offset(center.x - r, center.y - r + 3.dp.toPx()),
-                        size = Size(r * 2, r * 2),
-                        style = Stroke(width = frameWidth.dp.toPx(), cap = StrokeCap.Round),
-                    )
-                    drawArc(
-                        color = Color.White.copy(alpha = 0.96f),
-                        startAngle = 180f, sweepAngle = 90f, useCenter = false,
-                        topLeft = Offset(center.x - r, center.y - r),
-                        size = Size(r * 2, r * 2),
-                        style = Stroke(width = frameWidth.dp.toPx(), cap = StrokeCap.Round),
-                    )
-                }
-            }
             // (半径dp, 角度° 0=西 45=西北 90=北, 标签, 是否选中, 点击)
             val arcItems: List<Triple<Float, Float, Triple<String, Boolean, () -> Unit>>> = listOf(
-                // 内圈：规则模式
                 Triple(78f, 0f, Triple("直连", state.mode == "direct") { switchMode("direct") }),
                 Triple(78f, 45f, Triple("规则", state.mode == "rule") { switchMode("rule") }),
                 Triple(78f, 90f, Triple("全局", state.mode == "global") { switchMode("global") }),
-                // 中圈：接管方式（角度展开成扇面）
-                Triple(144f, 8f, Triple("TProxy", tunStack == "tproxy") { switchStack("tproxy") }),
-                Triple(144f, 45f, Triple("eBPF", tunStack == "ebpf") { switchStack("ebpf") }),
-                Triple(144f, 82f, Triple("TUN", tunStack == "tun") { switchStack("tun") }),
-                // 外圈：TUN 栈（角度展开成扇面）
-                Triple(210f, 16f, Triple("mixed", tunStackType == "mixed") { switchTunStackType("mixed") }),
-                Triple(210f, 45f, Triple("system", tunStackType == "system") { switchTunStackType("system") }),
-                Triple(210f, 74f, Triple("mips", tunStackType == "mips") { switchTunStackType("mips") }),
             )
             arcItems.forEach { (radius, pos, item) ->
                 val (label, selected, action) = item
-                // 三圈跟「规则」一样大：圆径统一 66dp，字号统一 14sp
+                // 圆径统一 66dp，字号统一 14sp
                 val itemSize = 66f
                 val itemFont = 14
                 val rad = Math.toRadians(pos.toDouble())

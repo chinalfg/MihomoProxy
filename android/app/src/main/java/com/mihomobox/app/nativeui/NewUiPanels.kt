@@ -81,7 +81,8 @@ private fun panelMeta(panel: String): PanelMeta = when (panel) {
     "files" -> PanelMeta("文件管理", "内置配置", Color(0xFF0D9488), "▤")
     "logs" -> PanelMeta("日志", "内核运行日志", Color(0xFF7C5CFC), "☰")
     "conns" -> PanelMeta("活跃连接", "当前会话", Color(0xFF0EA5E9), "◎")
-    "profiles", "profiles-add", "profiles-form" -> PanelMeta("订阅", "配置列表与添加", Color(0xFF0F766E), "▦")
+    "profiles", "profiles-form" -> PanelMeta("编辑配置", "配置列表 · 表单 · YAML", Color(0xFF0F766E), "▦")
+    "profiles-add" -> PanelMeta("导入订阅", "文件 · 链接 · 剪贴板 · 空白配置", Color(0xFF0F766E), "▦")
     "proxies" -> PanelMeta("代理", "策略组与节点", Color(0xFF10B981), "→")
     "live" -> PanelMeta("实时流量", "速率 / 出口 / 延迟", Color(0xFF10B981), "▥")
     "settings" -> PanelMeta("设置", "网络与常规", Color(0xFF64748B), "⚙")
@@ -878,7 +879,6 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
     val scope = rememberCoroutineScope()
     var profiles by remember { mutableStateOf<List<NewProfile>?>(null) }
     var busyName by remember { mutableStateOf<String?>(null) }
-    var showAdd by remember { mutableStateOf(initialAdd) }
     var showImportLink by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
@@ -1080,8 +1080,9 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("＋ 导入订阅", showAdd) { showAdd = !showAdd }
+        // 加号面板只做导入（四项），配置列表卡统一在底部第一个铅笔里；
+        // 铅笔面板不再放导入入口，只留全部更新/刷新 + 配置列表。
+        if (!initialAdd) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("全部更新", false) {
                 act("__all__") {
                     Api.request("POST", "/api/profiles/refresh-all", JSONObject(), 60_000)
@@ -1090,7 +1091,7 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
             }
             Chip("刷新", false) { scope.launch { load() } }
         }
-        if (showAdd) {
+        if (initialAdd) {
             PanelCard {
                 Text("导入订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
                 @Composable
@@ -1133,11 +1134,11 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
                 choiceRow("新建空白配置") { newBlankConfig() }
             }
         }
-        PanelCard {
+        if (!initialAdd) PanelCard {
             val list = profiles
             when {
                 list == null -> LoadingRow()
-                list.isEmpty() -> Text("暂无订阅，点上方添加", color = TextSub)
+                list.isEmpty() -> Text("暂无配置，点底部加号导入", color = TextSub)
                 else -> list.forEachIndexed { idx, p ->
                     if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
                     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
