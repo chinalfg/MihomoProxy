@@ -69,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
@@ -221,9 +222,9 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** 底部图标栏 5 个（截图样式）：编辑框铅笔 / ＋ / 流量柱 / 地球 / 蓝色风车（设置）。
+/** 底部图标栏 5 个（截图样式）：编辑框铅笔 / ＋ / 流量柱 / 地球 / 三杠列表（设置）。
  *  纯图标无文字，Canvas 自绘，24 网格。 */
-enum class BottomIconKind { EDIT, PLUS, BARS, GLOBE, PINWHEEL }
+enum class BottomIconKind { EDIT, PLUS, BARS, GLOBE, LIST }
 
 @Composable
 fun BottomBarIcon(kind: BottomIconKind, modifier: Modifier = Modifier) {
@@ -290,26 +291,12 @@ fun BottomBarIcon(kind: BottomIconKind, modifier: Modifier = Modifier) {
                     quadraticTo(12f * u, 13.6f * u, 19.4f * u, 15.8f * u)
                 }
             }
-            BottomIconKind.PINWHEEL -> {
-                // 蓝色三叶风车
-                val blue = Color(0xFF29B6F6)
-                fun blade(rot: Float) {
-                    val rad = Math.toRadians(rot.toDouble())
-                    val cos = kotlin.math.cos(rad).toFloat(); val sin = kotlin.math.sin(rad).toFloat()
-                    fun r(x: Float, y: Float): Offset {
-                        val dx = x - 12f; val dy = y - 12f
-                        return pt(12f + dx * cos - dy * sin, 12f + dx * sin + dy * cos)
-                    }
-                    val path = Path()
-                    val a = r(12f, 12f); path.moveTo(a.x, a.y)
-                    val b = r(15.5f, 4.5f); val c1 = r(13.5f, 8f)
-                    path.quadraticTo(c1.x, c1.y, b.x, b.y)
-                    val d = r(16.5f, 11f); val c2 = r(16f, 7.5f)
-                    path.quadraticTo(c2.x, c2.y, d.x, d.y)
-                    path.close()
-                    drawPath(path, blue)
-                }
-                blade(0f); blade(120f); blade(240f)
+            BottomIconKind.LIST -> {
+                // 三杠列表 + 右下小箭头（之前截图样式）
+                line(4f, 6.5f, 20f, 6.5f, width = 2f * u)
+                line(4f, 12f, 20f, 12f, width = 2f * u)
+                line(4f, 17.5f, 14.5f, 17.5f, width = 2f * u)
+                path(fill = true) { move(16f, 14.8f); to(16f, 20.2f); to(20.5f, 17.5f); close() }
             }
         }
     }
@@ -756,7 +743,7 @@ fun AppShell(openPage: String? = null) {
             // 底部导航只留上面那排图标栏 5 个（编辑/添加/实时流量/活跃/设置，与磁贴/策略组不重复），
             // 最底原 UI 四页底栏已删；点按在新 UI 内开对应面板，关面板回首页。
             // 截图样式：白底大圆角悬浮条，纯图标无文字
-            // 编辑框铅笔 / ＋ / 流量柱 / 地球 / 蓝色风车（设置）
+            // 编辑框铅笔 / ＋ / 流量柱 / 地球 / 三杠列表（设置）
             Row(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -771,7 +758,7 @@ fun AppShell(openPage: String? = null) {
                     Triple(BottomIconKind.PLUS, "添加订阅") { tab = Tab.HOME; panel = "profiles-add" },
                     Triple(BottomIconKind.BARS, "实时流量") { tab = Tab.HOME; panel = "live" },
                     Triple(BottomIconKind.GLOBE, "活跃连接") { tab = Tab.HOME; panel = "conns" },
-                    Triple(BottomIconKind.PINWHEEL, "设置") { tab = Tab.HOME; panel = "settings" },
+                    Triple(BottomIconKind.LIST, "设置") { tab = Tab.HOME; panel = "settings" },
                 )
                 items.forEach { (icon, label, action) ->
                     Box(
@@ -1254,9 +1241,12 @@ private fun HomePage(
     val dark = LiveTheme.palette.dark
     var expandedGroup by remember { mutableStateOf<String?>(null) }
     var switching by remember { mutableStateOf<String?>(null) }
+    var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var delayTick by remember { mutableStateOf(0) }
     // overview 每2秒轮询触发重组，这里直读预热缓存，组/选中随之刷新
     val groups = NativePageState.proxyGroupsCache ?: emptyList()
-    val delays = NativePageState.proxyDelays
+    val delays = remember(delayTick) { NativePageState.proxyDelays }
     val coreLabel = state.coreName + if (state.version.isNotBlank()) " " + state.version.substringAfterLast(' ') else ""
 
     fun selectNode(group: ProxyGroup, node: String) {
@@ -1272,6 +1262,32 @@ private fun HomePage(
                 Toast.makeText(context, "已切换到 $node", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) { showErrorToast(context, e) }
             finally { switching = null }
+        }
+    }
+
+    fun testGroup(g: ProxyGroup) {
+        if (g.name in testingGroups) return
+        testingGroups = testingGroups + g.name
+        expandedGroup = g.name
+        AppScope.launch {
+            try {
+                val n = speedTestGroup(g, groups)
+                if (n == 0) Toast.makeText(context, "没有可测试的节点", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { testingGroups = testingGroups - g.name; delayTick++ }
+        }
+    }
+
+    fun testSingle(node: String) {
+        if (node in testingNodes) return
+        testingNodes = testingNodes + node; delayTick++
+        AppScope.launch {
+            try {
+                val d = speedTestNode(node)
+                if (d <= 0) Toast.makeText(context, "「$node」测速超时", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { testingNodes = testingNodes - node; delayTick++ }
         }
     }
 
@@ -1300,17 +1316,17 @@ private fun HomePage(
                     Box(Modifier.size(30.dp).clip(CircleShape).background(Color.White))
                 }
             }
-            // 4 彩色磁贴
+            // 4 彩色磁贴：青/紫/粉/橙渐变，左上带白、右下饱和
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(
-                    Triple("流量监控", LineIconKind.GLOBE, Color(0xFF10B981)),
-                    Triple("覆写混淆", LineIconKind.BOLT, Color(0xFFF59E0B)),
-                    Triple("文件管理", LineIconKind.FOLDER, Color(0xFF0D9488)),
-                    Triple("日志", LineIconKind.RULES, Color(0xFF7C5CFC)),
-                ).forEach { (label, kind, color) ->
+                    Triple("流量监控", LineIconKind.GLOBE, listOf(Color(0xFF67E8D9), Color(0xFF14B8A6), Color(0xFF0F766E))),
+                    Triple("覆写混淆", LineIconKind.BOLT, listOf(Color(0xFFA78BFA), Color(0xFF7C3AED), Color(0xFF5B21B6))),
+                    Triple("文件管理", LineIconKind.FOLDER, listOf(Color(0xFFF9A8D4), Color(0xFFEC4899), Color(0xFFBE185D))),
+                    Triple("日志", LineIconKind.RULES, listOf(Color(0xFFFDBA74), Color(0xFFF97316), Color(0xFFC2410C))),
+                ).forEach { (label, kind, colors) ->
                     Column(
                         Modifier.weight(1f).height(92.dp).clip(RoundedCornerShape(18.dp))
-                            .background(color)
+                            .background(Brush.linearGradient(colors))
                             .clickable {
                                 onOpenTool(if (label == "覆写混淆") "自定义 Host" else label)
                             }
@@ -1355,6 +1371,15 @@ private fun HomePage(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
+                        Text(
+                            if (g.name in testingGroups) "测速中…" else "⚡测速",
+                            fontSize = 12.sp, color = TealDark, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(SoftColor)
+                                .clickable(enabled = g.name !in testingGroups) { testGroup(g) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(if (expandedGroup == g.name) "▴" else "▾", color = TextSub, fontSize = 16.sp)
                     }
                     if (expandedGroup == g.name) {
@@ -1378,6 +1403,17 @@ private fun HomePage(
                                     )
                                 }
                                 if (node == g.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
+                                if (node !in setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (node in testingNodes || delays[node] == -1) "测速中" else "⚡",
+                                        fontSize = 13.sp, color = TealDark,
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                            .background(SoftColor)
+                                            .clickable(enabled = node !in testingNodes && delays[node] != -1) { testSingle(node) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                         if (g.all.size > 60) {
@@ -1442,12 +1478,11 @@ private fun HomePage(
     BackHandler(enabled = showModeSheet) { onShowModeSheetChange(false) }
     // 长按风车弧形菜单：右下四分之一弧，以风车为圆心三圈展开（按截图排，
     // 不是居中半圆/上下排）：内圈 直连/规则/全局，中圈 TProxy/eBPF/TUN，
-    // 外圈 mixed/system/mips，每圈西→西北→北。红线收拢：外两圈角度收紧，
-    // 图标一圈比一圈大（圆径 66/78/90dp、字号 14/16/18sp），
-    // 外圈撑开成半圆扇面，圆跟圆贴住（内圈 0/45/90°，中圈 15/45/75°，
-    // 外圈 24/45/66°，半径 78/150/234dp）；
-    // 三圈后各垫一圈白色四分之一弧框，半径同三圈、线宽 10/14/18dp，
-    // 一圈比一圈大。选中深色圆白字加粗，未选白圆深字；
+    // 外圈 mixed/system/mips，每圈西→西北→北。角度展开成扇面（太直已改）：外两圈向西/北张开，
+    // 三圈圆跟「规则」一样大（圆径统一 66dp、字号统一 14sp），
+    // 跨圈圆贴住（内圈 0/45/90°，中圈 8/45/82°，
+    // 外圈 16/45/74°，半径 78/144/210dp）；
+    // 三圈后各垫一圈白色四分之一弧框，半径同三圈、线宽统一 14dp。选中深色圆白字加粗，未选白圆深字；
     // 点选项直接切换，菜单不关，点空白/返回关闭。点按风车仍轮切模式。
     AnimatedVisibility(
         visible = showModeSheet,
@@ -1459,11 +1494,11 @@ private fun HomePage(
                 Modifier.fillMaxSize().background(Color(0xFFF4F8F6).copy(alpha = 0.55f))
                     .clickable { onShowModeSheetChange(false) }
             )
-            // 三圈白色弧框：一圈比一圈大（半径与线宽同步递增），垫在选项圆后；
+            // 三圈白色弧框：半径递增、线宽统一 14dp，垫在选项圆后；
             // 圆心与风车重合（右 49dp、下 49dp），只画西→北四分之一弧
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                 val center = Offset(size.width - 49.dp.toPx(), size.height - 49.dp.toPx())
-                listOf(78f to 10f, 150f to 14f, 234f to 18f).forEach { (frameRadius, frameWidth) ->
+                listOf(78f to 14f, 144f to 14f, 210f to 14f).forEach { (frameRadius, frameWidth) ->
                     val r = frameRadius.dp.toPx()
                     // 轻阴影，让白框在浅底上分得清
                     drawArc(
@@ -1488,20 +1523,20 @@ private fun HomePage(
                 Triple(78f, 0f, Triple("直连", state.mode == "direct") { switchMode("direct") }),
                 Triple(78f, 45f, Triple("规则", state.mode == "rule") { switchMode("rule") }),
                 Triple(78f, 90f, Triple("全局", state.mode == "global") { switchMode("global") }),
-                // 中圈：接管方式（角度收拢，圆贴圆）
-                Triple(150f, 15f, Triple("TProxy", tunStack == "tproxy") { switchStack("tproxy") }),
-                Triple(150f, 45f, Triple("eBPF", tunStack == "ebpf") { switchStack("ebpf") }),
-                Triple(150f, 75f, Triple("TUN", tunStack == "tun") { switchStack("tun") }),
-                // 外圈：TUN 栈（角度收拢，圆贴圆）
-                Triple(234f, 24f, Triple("mixed", tunStackType == "mixed") { switchTunStackType("mixed") }),
-                Triple(234f, 45f, Triple("system", tunStackType == "system") { switchTunStackType("system") }),
-                Triple(234f, 66f, Triple("mips", tunStackType == "mips") { switchTunStackType("mips") }),
+                // 中圈：接管方式（角度展开成扇面）
+                Triple(144f, 8f, Triple("TProxy", tunStack == "tproxy") { switchStack("tproxy") }),
+                Triple(144f, 45f, Triple("eBPF", tunStack == "ebpf") { switchStack("ebpf") }),
+                Triple(144f, 82f, Triple("TUN", tunStack == "tun") { switchStack("tun") }),
+                // 外圈：TUN 栈（角度展开成扇面）
+                Triple(210f, 16f, Triple("mixed", tunStackType == "mixed") { switchTunStackType("mixed") }),
+                Triple(210f, 45f, Triple("system", tunStackType == "system") { switchTunStackType("system") }),
+                Triple(210f, 74f, Triple("mips", tunStackType == "mips") { switchTunStackType("mips") }),
             )
             arcItems.forEach { (radius, pos, item) ->
                 val (label, selected, action) = item
-                // 图标一圈比一圈大：内 66 / 中 78 / 外 90dp，字号同步递增
-                val itemSize = when { radius < 100f -> 66f; radius < 200f -> 78f; else -> 90f }
-                val itemFont = when { radius < 100f -> 14; radius < 200f -> 16; else -> 18 }
+                // 三圈跟「规则」一样大：圆径统一 66dp，字号统一 14sp
+                val itemSize = 66f
+                val itemFont = 14
                 val rad = Math.toRadians(pos.toDouble())
                 val dx = (radius * kotlin.math.cos(rad)).toFloat()
                 val dy = (radius * kotlin.math.sin(rad)).toFloat()

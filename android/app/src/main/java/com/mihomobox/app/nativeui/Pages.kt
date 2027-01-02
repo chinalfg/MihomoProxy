@@ -340,6 +340,66 @@ private fun NodeCell(
     }
 }
 
+
+/** 新 UI 共用测速：单节点 delay，-1 测速中，0 超时，结果写共享延迟表。 */
+suspend fun speedTestNode(node: String): Int {
+    NativePageState.proxyDelays = NativePageState.proxyDelays + (node to -1)
+    val timeoutMs = ThemeStore.delayTimeoutMs()
+    val delay = try {
+        Api.request(
+            "GET",
+            "/api/mihomo/proxies/" + Api.enc(node) + "/delay?timeout=" + timeoutMs +
+                "&url=" + Api.enc("https://www.gstatic.com/generate_204"),
+            timeoutMs = timeoutMs + 3_000,
+        ).optInt("delay", 0)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        NativePageState.proxyDelays = NativePageState.proxyDelays - node
+        throw e
+    } catch (e: Exception) { 0 }
+    NativePageState.proxyDelays = NativePageState.proxyDelays + (node to delay)
+    return delay
+}
+
+/** 组测速：先内核批量 /group/{name}/delay，失败回退逐节点 4 并发。返回可测节点数。 */
+suspend fun speedTestGroup(g: ProxyGroup, allGroups: List<ProxyGroup>): Int {
+    val skip = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")
+    val nodes = g.all.filter { it !in skip }
+    if (nodes.isEmpty()) return 0
+    val timeoutMs = ThemeStore.delayTimeoutMs()
+    val out = try {
+        Api.request(
+            "GET",
+            "/api/mihomo/group/" + Api.enc(g.name) + "/delay?timeout=" + timeoutMs +
+                "&url=" + Api.enc("https://www.gstatic.com/generate_204"),
+            timeoutMs = timeoutMs + 10_000,
+        )
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+      catch (e: Exception) { null }
+    var got = 0
+    if (out != null && out.length() > 0 && !(out.length() == 1 && out.has("message"))) {
+        val tested = mutableSetOf<String>()
+        val keys = out.keys()
+        var map = NativePageState.proxyDelays
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k !in nodes) continue
+            val d = out.optInt(k, 0)
+            map = map + (k to if (d > 0) d else 0); tested.add(k); got++
+        }
+        if (got > 0) {
+            val groupNames = allGroups.map { it.name }.toSet()
+            nodes.forEach { if (it !in groupNames && it !in tested) map = map + (it to 0) }
+            NativePageState.proxyDelays = map
+            return nodes.size
+        }
+    }
+    val semaphore = Semaphore(4)
+    coroutineScope {
+        nodes.map { node -> async { semaphore.withPermit { speedTestNode(node) } } }.awaitAll()
+    }
+    return nodes.size
+}
+
 @Composable
 fun ProxiesPage(state: AppState) {
     val context = LocalContext.current

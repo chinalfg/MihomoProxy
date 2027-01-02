@@ -1,5 +1,8 @@
 package com.mihomobox.app.nativeui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -57,7 +60,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -73,7 +78,7 @@ private data class PanelMeta(val title: String, val sub: String, val color: Colo
 private fun panelMeta(panel: String): PanelMeta = when (panel) {
     "traffic" -> PanelMeta("流量监控", "联通 / 电信用量", Color(0xFF10B981), "◎")
     "host" -> PanelMeta("覆写混淆", "自定义 Host 与 SNI 同步", Color(0xFFF59E0B), "⚡")
-    "files" -> PanelMeta("文件管理", "App 数据目录", Color(0xFF0D9488), "▤")
+    "files" -> PanelMeta("文件管理", "内置配置", Color(0xFF0D9488), "▤")
     "logs" -> PanelMeta("日志", "内核运行日志", Color(0xFF7C5CFC), "☰")
     "conns" -> PanelMeta("活跃连接", "当前会话", Color(0xFF0EA5E9), "◎")
     "profiles", "profiles-add", "profiles-form" -> PanelMeta("订阅", "配置列表与添加", Color(0xFF0F766E), "▦")
@@ -541,91 +546,50 @@ fun NewHostContent(state: AppState) {
 }
 
 // ---------------------------------------------------------------- 文件管理
-
-private data class NewFileEntry(
-    val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long,
-)
+// 原版内容整表恢复：内置配置 conflg.yaml / 免流配置.yaml 两份整文件，
+// 不拆数据目录文件夹。点卡预览整文件，导入为订阅配置，分享整文件。
 
 @Composable
 fun NewFilesContent() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var path by remember { mutableStateOf("") }
-    var parent by remember { mutableStateOf("") }
-    var hasParent by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<NewFileEntry>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var viewing by remember { mutableStateOf<NewFileEntry?>(null) }
-    var viewText by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf<NewFileEntry?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var sizes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var loadError by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<Pair<BuiltinConfig, String>?>(null) }
 
-    suspend fun load(p: String) {
-        try {
-            val data = Api.request("GET", "/api/files?path=" + Api.enc(p))
-            path = data.optString("path", "")
-            parent = data.optString("parent", "")
-            hasParent = data.optBoolean("hasParent", false)
-            val arr = data.optJSONArray("items")
-            val list = mutableListOf<NewFileEntry>()
-            if (arr != null) for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                list.add(
-                    NewFileEntry(
-                        o.optString("name"), o.optString("path"),
-                        o.optBoolean("dir"), o.optLong("size"), o.optLong("mtime"),
-                    )
-                )
-            }
-            items = list; error = null
-        } catch (e: Exception) {
-            error = friendlyError(e)
-            if (items == null) items = emptyList()
-        }
+    suspend fun readConfig(c: BuiltinConfig): String = withContext(Dispatchers.IO) {
+        context.assets.open("configs/" + c.asset).use { it.readBytes().toString(Charsets.UTF_8) }
     }
-    LaunchedEffect(Unit) { load("") }
 
-    deleting?.let { f ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) deleting = null },
-            title = { Text(if (f.dir) "删除文件夹" else "删除文件") },
-            text = { Text("确定删除「${f.name}」？删了恢复不了。") },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            Api.request("DELETE", "/api/files?path=" + Api.enc(f.path))
-                            Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
-                            deleting = null; load(path)
-                        } catch (e: Exception) { showErrorToast(context, e) }
-                        finally { busy = false }
-                    }
-                }) { Text("删除", color = Color(0xFFE5484D)) }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { deleting = null }) {
-                    Text("取消", color = TextSub)
+    LaunchedEffect(Unit) {
+        val got = mutableMapOf<String, Int>()
+        for (c in builtinConfigs) {
+            try {
+                got[c.asset] = withContext(Dispatchers.IO) {
+                    context.assets.open("configs/" + c.asset).use { it.available() }
                 }
-            },
-        )
+            } catch (e: Exception) {
+                loadError = "读取 ${c.display} 失败：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        sizes = got
     }
-    viewing?.let { f ->
+
+    preview?.let { (c, text) ->
         AlertDialog(
-            onDismissRequest = { viewing = null },
-            title = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            onDismissRequest = { preview = null },
+            title = { Text(c.display) },
             text = {
-                Box(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-                    val t = viewText
-                    if (t == null) LoadingRow()
-                    else Text(
-                        t.ifBlank { "（空文件）" }, fontSize = 12.sp,
+                Box(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        text.ifBlank { "（空文件）" }, fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace, color = TextMain,
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { viewing = null }) { Text("关闭", color = TealDark) }
+                TextButton(onClick = { preview = null }) { Text("关闭", color = TealDark) }
             },
         )
     }
@@ -634,79 +598,88 @@ fun NewFilesContent() {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (hasParent) {
-                Chip("‹ 上级", false) { scope.launch { load(parent) } }
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                if (path.isBlank()) "App 数据目录" else path,
-                fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Chip("刷新", false) { scope.launch { load(path) } }
-        }
+        Text("内置配置", fontSize = 13.sp, color = TextSub)
         PanelCard {
-            val list = items
-            when {
-                list == null -> LoadingRow()
-                error != null && list.isEmpty() ->
-                    Text(error!!, color = Color(0xFFE5484D), fontSize = 13.5.sp)
-                list.isEmpty() -> Text("空目录", color = TextSub)
-                else -> list.forEachIndexed { idx, f ->
-                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                if (f.dir) scope.launch { load(f.path) }
-                                else {
-                                    viewing = f; viewText = null
-                                    scope.launch {
-                                        viewText = try {
-                                            val data = Api.request(
-                                                "GET", "/api/files/content?path=" + Api.enc(f.path)
-                                            )
-                                            when {
-                                                data.optBoolean("binary") -> "（二进制文件，不显示内容）"
-                                                data.optBoolean("truncated") ->
-                                                    data.optString("content") + "\n\n…（只显示前 256 KB）"
-                                                else -> data.optString("content")
-                                            }
-                                        } catch (e: Exception) { friendlyError(e) }
-                                    }
-                                }
-                            }.padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            builtinConfigs.forEachIndexed { idx, c ->
+                if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (preview == null) scope.launch {
+                                try { preview = c to readConfig(c) }
+                                catch (e: Exception) { showErrorToast(context, e) }
+                            }
+                        }.padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0D9488)),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
-                                .background(if (f.dir) Color(0xFF0D9488) else Color(0xFF64748B)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (f.dir) "▤" else "▦", color = Color.White,
-                                fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                f.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
-                                color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(fmtBytes(f.size.toDouble()), fontSize = 11.5.sp, color = TextSub)
-                        }
-                        if (f.dir) Text("›", color = TextSub, fontSize = 18.sp)
-                        else Text(
-                            "删除", color = Color(0xFFE5484D), fontSize = 12.5.sp,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                                .clickable { deleting = f }.padding(6.dp),
+                        Text("▤", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            c.display, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "YAML 配置 · " + fmtBytes((sizes[c.asset] ?: 0).toDouble()),
+                            fontSize = 11.5.sp, color = TextSub,
                         )
                     }
+                    TextButton(
+                        enabled = importing == null,
+                        onClick = {
+                            importing = c.asset
+                            AppScope.launch {
+                                try {
+                                    val text = readConfig(c)
+                                    val display = c.display.substringBeforeLast('.').trim()
+                                        .ifBlank { "内置配置" }
+                                    Api.request(
+                                        "POST", "/api/profiles/import",
+                                        JSONObject().put("name", display).put("content", text),
+                                        60_000,
+                                    )
+                                    Toast.makeText(
+                                        context, "已导入「$display」，可在订阅页查看",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } catch (e: Exception) { showErrorToast(context, e) }
+                                finally { importing = null }
+                            }
+                        },
+                    ) {
+                        if (importing == c.asset) {
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text("导入", color = TealDark)
+                    }
+                    TextButton(onClick = {
+                        scope.launch {
+                            try {
+                                val text = readConfig(c)
+                                val send = Intent().apply {
+                                    action = Intent.ACTION_SEND
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                    putExtra(Intent.EXTRA_SUBJECT, c.display)
+                                    type = "text/plain"
+                                }
+                                context.startActivity(Intent.createChooser(send, "分享 ${c.display}"))
+                            } catch (e: Exception) { showErrorToast(context, e) }
+                        }
+                    }) { Text("分享", color = TextSub) }
                 }
             }
         }
-        Text("点文件查看内容，点删除需确认。", fontSize = 11.5.sp, color = TextSub)
+        if (loadError.isNotEmpty()) {
+            Text(loadError, fontSize = 11.5.sp, color = Color(0xFFE5484D))
+        }
+        Text("点文件预览整文件，导入为订阅配置。", fontSize = 11.5.sp, color = TextSub)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -906,8 +879,9 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
     var profiles by remember { mutableStateOf<List<NewProfile>?>(null) }
     var busyName by remember { mutableStateOf<String?>(null) }
     var showAdd by remember { mutableStateOf(initialAdd) }
-    var addName by remember { mutableStateOf("") }
-    var addUrl by remember { mutableStateOf("") }
+    var showImportLink by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<NewProfile?>(null) }
     var editing by remember { mutableStateOf<NewProfile?>(null) }
     // 原版十区配置表单（ProfileEditPage）入口：非空时整面板替换订阅列表
@@ -955,6 +929,66 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
                 load()
             } catch (e: Exception) { showErrorToast(context, e) }
             finally { busyName = null }
+        }
+    }
+
+
+    // 原版加号内容：导入订阅四项（文件 / 链接 / 剪贴板 / 新建空白），
+    // 与原版 ProfilesPage 的 + 完全一致，不再是名称+单链接表单。
+    val configPicker = rememberConfigFilePicker { scope.launch { load() } }
+    suspend fun importLines(lines: List<String>): Triple<Int, Int, String?> {
+        var ok = 0; var fail = 0; var firstErr: String? = null
+        val existing = (profiles ?: emptyList()).map { it.name }.toMutableList()
+        for (line in lines) {
+            try {
+                val isHttp = line.startsWith("http://") || line.startsWith("https://")
+                val payload = JSONObject()
+                if (isHttp) {
+                    val stem = line.substringBefore("?").substringAfterLast("/")
+                        .substringBeforeLast(".").ifBlank { "订阅" }
+                    var name = stem; var n = 2
+                    while (name in existing) { name = "$stem ($n)"; n++ }
+                    payload.put("name", name); payload.put("url", line); existing.add(name)
+                } else payload.put("content", line)
+                Api.request("POST", "/api/profiles/import", payload, 60_000); ok++
+            } catch (e: Exception) { fail++; if (firstErr == null) firstErr = friendlyError(e) }
+        }
+        return Triple(ok, fail, firstErr)
+    }
+    fun importFromClipboard() {
+        if (importing) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+            ?.coerceToText(context)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) { Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show(); return }
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        importing = true
+        scope.launch {
+            try {
+                if (lines.isNotEmpty() && lines.all { it.startsWith("http://") || it.startsWith("https://") }) {
+                    val (ok, fail, firstErr) = importLines(lines)
+                    Toast.makeText(context, "已从剪贴板导入 $ok 条订阅" +
+                        (if (fail > 0) "，失败 $fail 条：$firstErr" else ""), Toast.LENGTH_LONG).show()
+                } else {
+                    Api.request("POST", "/api/profiles/import", JSONObject().put("content", text), 60_000)
+                    Toast.makeText(context, "已从剪贴板导入", Toast.LENGTH_SHORT).show()
+                }
+                load()
+            } catch (e: Exception) { showErrorToast(context, e) } finally { importing = false }
+        }
+    }
+    fun newBlankConfig() {
+        if (importing) return
+        importing = true
+        scope.launch {
+            try {
+                val existing = (profiles ?: emptyList()).map { it.name }
+                var name = "空白配置"; var n = 2
+                while (name in existing) { name = "空白配置 ($n)"; n++ }
+                Api.request("POST", "/api/profiles/import", JSONObject().put("name", name).put(
+                    "content", "mixed-port: 7890\nmode: rule\nproxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n"), 60_000)
+                Toast.makeText(context, "已新建「$name」", Toast.LENGTH_SHORT).show(); load()
+            } catch (e: Exception) { showErrorToast(context, e) } finally { importing = false }
         }
     }
 
@@ -1047,7 +1081,7 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("＋ 添加订阅", showAdd) { showAdd = !showAdd }
+            Chip("＋ 导入订阅", showAdd) { showAdd = !showAdd }
             Chip("全部更新", false) {
                 act("__all__") {
                     Api.request("POST", "/api/profiles/refresh-all", JSONObject(), 60_000)
@@ -1058,42 +1092,45 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
         }
         if (showAdd) {
             PanelCard {
-                Text("添加订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                OutlinedTextField(
-                    value = addName, onValueChange = { addName = it },
-                    label = { Text("名称（可空）") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = addUrl, onValueChange = { addUrl = it },
-                    label = { Text("订阅链接 / 节点链接") }, singleLine = false,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                )
-                PrimaryBtn(
-                    if (busyName == "__add__") "添加中…" else "添加",
-                    enabled = busyName == null && addUrl.isNotBlank(),
-                ) {
-                    act("__add__") {
-                        val text = addUrl.trim()
-                        val payload = JSONObject()
-                        if (text.startsWith("http://") || text.startsWith("https://")) {
-                            payload.put(
-                                "name",
-                                addName.trim().ifBlank {
-                                    text.substringBefore("?").substringAfterLast("/")
-                                        .substringBeforeLast(".").ifBlank { "订阅" }
-                                },
-                            )
-                            payload.put("url", text)
+                Text("导入订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                @Composable
+                fun choiceRow(label: String, act: () -> Unit) {
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !importing) { act() }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                    ) { Text(label, fontSize = 15.sp, color = TextMain) }
+                }
+                choiceRow("从文件导入") { configPicker() }
+                choiceRow("从链接导入") { showImportLink = !showImportLink }
+                if (showImportLink) {
+                    Text("订阅链接（每行一条，可批量）", fontSize = 13.sp, color = TextSub)
+                    OutlinedTextField(
+                        value = importText, onValueChange = { importText = it },
+                        placeholder = { Text("https://example.com/sub/1") },
+                        modifier = Modifier.fillMaxWidth(), minLines = 3,
+                    )
+                    PrimaryBtn(if (importing) "导入中…" else "导入", enabled = !importing) {
+                        val lines = importText.lines().map { it.trim() }
+                            .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        if (lines.isEmpty()) {
+                            Toast.makeText(context, "请输入至少一条订阅链接", Toast.LENGTH_SHORT).show()
                         } else {
-                            if (addName.isNotBlank()) payload.put("name", addName.trim())
-                            payload.put("content", text)
+                            importing = true
+                            scope.launch {
+                                val (ok, fail, firstErr) = importLines(lines)
+                                importing = false
+                                if (ok > 0) { showImportLink = false; importText = "" }
+                                Toast.makeText(context, "已导入 $ok 条订阅" +
+                                    (if (fail > 0) "，失败 $fail 条：$firstErr" else ""),
+                                    Toast.LENGTH_LONG).show()
+                                load()
+                            }
                         }
-                        Api.request("POST", "/api/profiles/import", payload, 60_000)
-                        addName = ""; addUrl = ""; showAdd = false
-                        "已添加"
                     }
                 }
+                choiceRow("从剪贴板导入") { importFromClipboard() }
+                choiceRow("新建空白配置") { newBlankConfig() }
             }
         }
         PanelCard {
@@ -1191,8 +1228,36 @@ fun NewProxiesContent(state: AppState) {
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var switching by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var testingGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var delayTick by remember { mutableStateOf(0) }
     val groups = NativePageState.proxyGroupsCache ?: emptyList()
-    val delays = NativePageState.proxyDelays
+    val delays = remember(delayTick) { NativePageState.proxyDelays }
+
+    fun testGroup(g: ProxyGroup) {
+        if (g.name in testingGroups) return
+        testingGroups = testingGroups + g.name
+        expanded = expanded + g.name
+        scope.launch {
+            try {
+                val n = speedTestGroup(g, groups)
+                if (n == 0) Toast.makeText(context, "没有可测试的节点", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { testingGroups = testingGroups - g.name; delayTick++ }
+        }
+    }
+    fun testSingle(node: String) {
+        if (node in testingNodes) return
+        testingNodes = testingNodes + node; delayTick++
+        scope.launch {
+            try {
+                val d = speedTestNode(node)
+                if (d <= 0) Toast.makeText(context, "「$node」测速超时", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { testingNodes = testingNodes - node; delayTick++ }
+        }
+    }
 
     fun refresh() {
         if (refreshing) return
@@ -1264,6 +1329,15 @@ fun NewProxiesContent(state: AppState) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Text(
+                        if (g.name in testingGroups) "测速中…" else "⚡测速",
+                        fontSize = 12.sp, color = TealDark, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(SoftColor)
+                            .clickable(enabled = g.name !in testingGroups) { testGroup(g) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(if (open) "▴" else "▾", color = TextSub, fontSize = 16.sp)
                 }
                 if (open) {
@@ -1316,6 +1390,17 @@ fun NewProxiesContent(state: AppState) {
                                 )
                             }
                             if (node == g.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
+                            if (node !in setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (node in testingNodes || delays[node] == -1) "测速中" else "⚡",
+                                    fontSize = 13.sp, color = TealDark,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(SoftColor)
+                                        .clickable(enabled = node !in testingNodes && delays[node] != -1) { testSingle(node) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                     if (nodes.isEmpty()) Text("无匹配节点", color = TextSub, fontSize = 13.sp)
