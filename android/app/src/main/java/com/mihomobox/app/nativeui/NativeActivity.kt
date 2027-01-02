@@ -526,7 +526,10 @@ fun AppShell(openPage: String? = null) {
         OpenPageBus.request = null
     }
     LaunchedEffect(subPage) {
-        if (subPage != null && subPage !in setOf("traffic", "cores", "resources")) {
+        // 白名单必须与上方 when 的子页路由同步维护：
+        // traffic/resources/cores/files，新子页漏加会被守卫瞬间清空、
+        // 表现为快捷入口点了没反应（文件管理首次上线就栽在这）。
+        if (subPage != null && subPage !in setOf("traffic", "cores", "resources", "files")) {
             subPage = null
         }
     }
