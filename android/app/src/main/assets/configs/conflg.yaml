@@ -61,7 +61,6 @@ sniffer:
       ports:
         - 443
         - 8443
-proxy-providers: {活人: {type: http, url: 'https://sub.91avtun.eu.cc/D9XPFEStGTX2xpggO5Awf8/download/%E6%B4%BB%E4%BA%BA?target=ClashMeta', proxy: DIRECT}}
 proxy-groups:
   - name: 国外代理
     type: select

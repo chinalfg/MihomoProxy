@@ -3318,42 +3318,47 @@ private fun queryFileName(context: android.content.Context, uri: Uri): String? {
 
 // ---------------------------------------------------------------- 文件管理
 // 首页快捷入口原「内核管理」位置（内核管理已移入设置页）。
-// 列出随包内置的 assets/configs/ 配置文件：点卡片预览、一键导入为订阅
-// 配置（POST /api/profiles/import，与从文件导入同一接口）、系统分享。
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+// 内置配置随 App 打包在 assets/configs/：资产文件名一律用 ASCII（部分
+// ROM 的 AssetManager 对非 ASCII 名字兼容性差，曾导致列表整页为空），
+// 显示名单独维护。列表以内置清单为准，不依赖 assets.list，页面永不空。
+internal data class BuiltinConfig(val asset: String, val display: String)
+
+internal val builtinConfigs = listOf(
+    BuiltinConfig("conflg.yaml", "conflg.yaml"),
+    BuiltinConfig("mianliu.yaml", "免流配置.yaml"),
+)
+
+// 列出内置配置：点卡片预览、一键导入为订阅配置（POST /api/profiles/import，
+// 与从文件导入同一接口）、系统分享。
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FilesManagerPage(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var files by remember { mutableStateOf<List<Pair<String, Int>>?>(null) }
+    var sizes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var loadError by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf<String?>(null) }
-    var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var preview by remember { mutableStateOf<Pair<BuiltinConfig, String>?>(null) }
 
-    suspend fun loadFiles() {
-        try {
-            val names = withContext(Dispatchers.IO) {
-                context.assets.list("configs")?.toList() ?: emptyList()
-            }
-            val items = names.sorted().map { name ->
-                val size = withContext(Dispatchers.IO) {
-                    try {
-                        context.assets.open("configs/$name").use { it.available() }
-                    } catch (e: Exception) {
-                        0
-                    }
-                }
-                name to size
-            }
-            files = items
-        } catch (e: Exception) {
-            showErrorToast(context, e)
-            if (files == null) files = emptyList()
-        }
+    suspend fun readConfig(c: BuiltinConfig): String = withContext(Dispatchers.IO) {
+        context.assets.open("configs/" + c.asset).use { it.readBytes().toString(Charsets.UTF_8) }
     }
 
-    LaunchedEffect(Unit) { loadFiles() }
+    LaunchedEffect(Unit) {
+        val got = mutableMapOf<String, Int>()
+        for (c in builtinConfigs) {
+            try {
+                got[c.asset] = withContext(Dispatchers.IO) {
+                    context.assets.open("configs/" + c.asset).use { it.available() }
+                }
+            } catch (e: Exception) {
+                loadError = "读取 ${c.display} 失败：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        sizes = got
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -3384,133 +3389,116 @@ fun FilesManagerPage(
                 }
             }
         }
-        val list = files
-        when {
-            list == null -> item {
+        items(builtinConfigs) { c ->
+            val size = sizes[c.asset] ?: 0
+            WhiteCard(contentPadding = 0.dp) {
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) { CircularProgressIndicator(Modifier.size(22.dp)) }
-            }
-            list.isEmpty() -> item {
-                Text(
-                    "暂无内置配置文件", fontSize = 13.sp, color = TextSub,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    textAlign = TextAlign.Center,
-                )
-            }
-            else -> items(list) { (name, size) ->
-                WhiteCard(contentPadding = 0.dp) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {
-                                    if (preview == null) {
-                                        scope.launch {
-                                            try {
-                                                val text = withContext(Dispatchers.IO) {
-                                                    context.assets.open("configs/$name")
-                                                        .use { it.readBytes().toString(Charsets.UTF_8) }
-                                                }
-                                                preview = name to text
-                                            } catch (e: Exception) {
-                                                showErrorToast(context, e)
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
-                                .background(SoftColor.copy(alpha = 0.55f)),
-                            contentAlignment = Alignment.Center,
-                        ) { LineIcon("file", TextSub, 18.dp) }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
-                                color = TextMain, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "YAML 配置 · " + fmtBytes(size.toLong()),
-                                fontSize = 11.5.sp, color = TextSub,
-                            )
-                        }
-                        TextButton(
-                            enabled = importing == null,
+                    Modifier.fillMaxWidth()
+                        .combinedClickable(
                             onClick = {
-                                importing = name
-                                // AppScope：切页不取消导入，与内核导入一致
-                                AppScope.launch {
-                                    try {
-                                        val text = withContext(Dispatchers.IO) {
-                                            context.assets.open("configs/$name")
-                                                .use { it.readBytes().toString(Charsets.UTF_8) }
+                                if (preview == null) {
+                                    scope.launch {
+                                        try {
+                                            preview = c to readConfig(c)
+                                        } catch (e: Exception) {
+                                            showErrorToast(context, e)
                                         }
-                                        val display = name.substringBeforeLast('.').trim()
-                                            .ifBlank { "内置配置" }
-                                        Api.request(
-                                            "POST", "/api/profiles/import",
-                                            JSONObject().put("name", display).put("content", text),
-                                            60_000,
-                                        )
-                                        Toast.makeText(
-                                            context,
-                                            "已导入「$display」，可在订阅页查看",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } catch (e: Exception) {
-                                        showErrorToast(context, e)
-                                    } finally {
-                                        importing = null
                                     }
                                 }
                             },
-                        ) {
-                            if (importing == name) {
-                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text("导入", color = TealDark)
-                        }
-                        IconButton(onClick = {
-                            scope.launch {
+                        )
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
+                            .background(SoftColor.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) { LineIcon("file", TextSub, 18.dp) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            c.display, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextMain, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "YAML 配置 · " + fmtBytes(size.toLong()),
+                            fontSize = 11.5.sp, color = TextSub,
+                        )
+                    }
+                    TextButton(
+                        enabled = importing == null,
+                        onClick = {
+                            importing = c.asset
+                            // AppScope：切页不取消导入，与内核导入一致
+                            AppScope.launch {
                                 try {
-                                    val text = withContext(Dispatchers.IO) {
-                                        context.assets.open("configs/$name")
-                                            .use { it.readBytes().toString(Charsets.UTF_8) }
-                                    }
-                                    val send = Intent().apply {
-                                        action = Intent.ACTION_SEND
-                                        putExtra(Intent.EXTRA_TEXT, text)
-                                        putExtra(Intent.EXTRA_SUBJECT, name)
-                                        type = "text/plain"
-                                    }
-                                    context.startActivity(
-                                        Intent.createChooser(send, "分享 $name"),
+                                    val text = readConfig(c)
+                                    val display = c.display.substringBeforeLast('.').trim()
+                                        .ifBlank { "内置配置" }
+                                    Api.request(
+                                        "POST", "/api/profiles/import",
+                                        JSONObject().put("name", display).put("content", text),
+                                        60_000,
                                     )
+                                    Toast.makeText(
+                                        context,
+                                        "已导入「$display」，可在订阅页查看",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 } catch (e: Exception) {
                                     showErrorToast(context, e)
+                                } finally {
+                                    importing = null
                                 }
                             }
-                        }) {
-                            LineIcon("copy", TextSub, 18.dp)
+                        },
+                    ) {
+                        if (importing == c.asset) {
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
                         }
+                        Text("导入", color = TealDark)
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            try {
+                                val text = readConfig(c)
+                                val send = Intent().apply {
+                                    action = Intent.ACTION_SEND
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                    putExtra(Intent.EXTRA_SUBJECT, c.display)
+                                    type = "text/plain"
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(send, "分享 ${c.display}"),
+                                )
+                            } catch (e: Exception) {
+                                showErrorToast(context, e)
+                            }
+                        }
+                    }) {
+                        LineIcon("copy", TextSub, 18.dp)
                     }
                 }
+            }
+        }
+        if (loadError.isNotEmpty()) {
+            item {
+                Text(
+                    loadError, fontSize = 11.sp, color = TextSub,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                )
             }
         }
         item { Spacer(Modifier.height(8.dp)) }
     }
 
-    preview?.let { (name, text) ->
+    preview?.let { (c, text) ->
         AlertDialog(
             onDismissRequest = { preview = null },
-            title = { Text(name) },
+            title = { Text(c.display) },
             text = {
                 Text(
                     text, fontSize = 11.sp, color = TextSub,
