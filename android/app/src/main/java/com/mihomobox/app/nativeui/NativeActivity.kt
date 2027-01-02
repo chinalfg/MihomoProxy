@@ -976,6 +976,104 @@ private fun RefreshCircleIcon(
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+
+/** 策略组头像：配置 icon 链接加载图片（PNG/JPG/WebP/GIF + SVG），
+ *  没写 icon / 加载失败回退原文字头像（DIRECT 灰底箭头、其余青底组名前两字）。
+ *  内存缓存按链接存，失败链接本进程不再重试，免得列表重组反复打网络。 */
+private val groupIconCache = mutableMapOf<String, androidx.compose.ui.graphics.ImageBitmap>()
+private val groupIconFailed = mutableSetOf<String>()
+
+private fun loadGroupIcon(url: String): androidx.compose.ui.graphics.ImageBitmap? {
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+    var conn: java.net.HttpURLConnection? = null
+    return try {
+        conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 6_000
+            readTimeout = 6_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "MihomoProxy")
+        }
+        if (conn.responseCode !in 200..299) return null
+        val bytes = conn.inputStream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                if (out.size() > 1024 * 1024) return null // 图标超过 1MB 不加载
+            }
+            out.toByteArray()
+        }
+        val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8)
+        if (url.substringBefore('?').endsWith(".svg", ignoreCase = true) || head.contains("<svg")) {
+            val svg = com.caverock.androidsvg.SVG.getFromString(String(bytes, Charsets.UTF_8))
+            val picture = svg.renderToPicture(144, 144)
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                144, 144, android.graphics.Bitmap.Config.ARGB_8888,
+            )
+            android.graphics.Canvas(bitmap).drawPicture(picture)
+            bitmap.asImageBitmap()
+        } else {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 144 && bounds.outHeight / (sample * 2) >= 144) {
+                sample *= 2
+            }
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        }
+    } catch (e: Exception) {
+        null
+    } finally {
+        conn?.disconnect()
+    }
+}
+
+@Composable
+internal fun GroupAvatar(g: ProxyGroup, sizeDp: Int = 48) {
+    var bitmap by remember(g.icon) { mutableStateOf(groupIconCache[g.icon]) }
+    LaunchedEffect(g.icon) {
+        val url = g.icon.trim()
+        if (url.isEmpty() || bitmap != null || groupIconFailed.contains(url)) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { loadGroupIcon(url) }
+        if (loaded != null) {
+            if (groupIconCache.size > 64) groupIconCache.clear()
+            groupIconCache[url] = loaded
+            bitmap = loaded
+        } else {
+            groupIconFailed.add(url)
+        }
+    }
+    Box(
+        Modifier.size(sizeDp.dp).clip(RoundedCornerShape(13.dp))
+            .background(
+                when {
+                    bitmap != null -> Color(0xFFF2F4F3)
+                    g.now == "DIRECT" -> Color(0xFF8A8F8D)
+                    else -> Color(0xFF0F766E)
+                }
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(4.dp),
+            )
+        } else {
+            Text(
+                if (g.now == "DIRECT") "→" else g.name.take(2),
+                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
 @Composable
 private fun HomePage(
     state: AppState,
@@ -1155,12 +1253,10 @@ private fun HomePage(
 
     val dark = LiveTheme.palette.dark
     var expandedGroup by remember { mutableStateOf<String?>(null) }
-    var showNodeList by remember { mutableStateOf(false) }
     var switching by remember { mutableStateOf<String?>(null) }
     // overview 每2秒轮询触发重组，这里直读预热缓存，组/选中随之刷新
     val groups = NativePageState.proxyGroupsCache ?: emptyList()
     val delays = NativePageState.proxyDelays
-    val activeProfile = state.overview?.optString("active", "")?.ifBlank { "—" } ?: "—"
     val coreLabel = state.coreName + if (state.version.isNotBlank()) " " + state.version.substringAfterLast(' ') else ""
 
     fun selectNode(group: ProxyGroup, node: String) {
@@ -1226,75 +1322,6 @@ private fun HomePage(
                     }
                 }
             }
-            // 节点列表卡：点开展开节点列表，点节点直接切换
-            // 主组优先取当前节点所在组；当前为 DIRECT/未连接时取国外代理，
-            // 再退到第一个有多个节点的组
-            val nodeGroup = groups.firstOrNull { it.now == state.nodeName && it.all.size > 1 }
-                ?: groups.firstOrNull { it.name == "国外代理" }
-                ?: groups.firstOrNull { it.all.size > 1 }
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardColor)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(20.dp)).padding(14.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().clickable { showNodeList = !showNodeList },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF10B981)),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("→", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("节点列表", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                        Text(
-                            (if (state.running) state.nodeName else "未连接") + " · " + activeProfile,
-                            fontSize = 13.sp, color = TextSub, maxLines = 1,
-                        )
-                    }
-                    Text(if (showNodeList) "▴" else "▾", fontSize = 18.sp, color = TextSub)
-                }
-                if (showNodeList) {
-                    Spacer(Modifier.height(10.dp))
-                    if (nodeGroup == null || nodeGroup.all.isEmpty()) {
-                        Text(
-                            if (state.running) "节点加载中…" else "内核未运行，启动后显示节点",
-                            color = TextSub, fontSize = 14.sp,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    } else {
-                        nodeGroup.all.take(60).forEach { node ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .background(if (node == nodeGroup.now) SoftColor else Color.Transparent)
-                                    .clickable { selectNode(nodeGroup, node) }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    node, Modifier.weight(1f), fontSize = 14.sp,
-                                    color = TextMain, maxLines = 1,
-                                    fontWeight = if (node == nodeGroup.now) FontWeight.Bold else FontWeight.Normal,
-                                )
-                                delays[node]?.let { d ->
-                                    Text(
-                                        when { d > 0 -> "$d ms"; d == -1 -> "测速中"; else -> "超时" },
-                                        fontSize = 12.sp, color = TextSub,
-                                    )
-                                }
-                                if (node == nodeGroup.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        if (nodeGroup.all.size > 60) {
-                            Text(
-                                "查看全部节点（共 ${nodeGroup.all.size} 个）›",
-                                color = TealDark, fontSize = 13.sp,
-                                modifier = Modifier.clickable { onOpenProxies() }.padding(10.dp),
-                            )
-                        }
-                    }
-                }
-            }
             Text("策略组", fontSize = 14.sp, color = TextSub, fontWeight = FontWeight.SemiBold)
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardColor)
@@ -1315,16 +1342,7 @@ private fun HomePage(
                         }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
-                                .background(if (g.now == "DIRECT") Color(0xFF8A8F8D) else Color(0xFF0F766E)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (g.now == "DIRECT") "→" else g.name.take(2),
-                                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        GroupAvatar(g)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(g.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)

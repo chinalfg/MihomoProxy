@@ -63,6 +63,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // 策略组 icon 链接常见 SVG，BitmapFactory 解不了，用 AndroidSVG 渲染
+    implementation("com.caverock:androidsvg-aar:1.4")
 }
 
 // 启动图标以 base64 文本存仓库，配置阶段解码为 PNG（推送通道不支持二进制）

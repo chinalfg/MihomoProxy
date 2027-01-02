@@ -1251,16 +1251,7 @@ fun NewProxiesContent(state: AppState) {
                     },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
-                            .background(if (g.now == "DIRECT") Color(0xFF8A8F8D) else Color(0xFF0F766E)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (g.now == "DIRECT") "→" else g.name.take(2),
-                            color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    GroupAvatar(g, sizeDp = 46)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(

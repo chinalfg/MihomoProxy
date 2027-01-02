@@ -10,7 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // 代理页专用裁剪接口：旧路把内核 /proxies 全量原样转发（每个节点一个
@@ -44,6 +47,9 @@ type proxyGroupItem struct {
 	Type string   `json:"type"`
 	Now  string   `json:"now"`
 	All  []string `json:"all"`
+	// Icon 配置 proxy-groups[].icon（图标链接）：内核 /proxies 多数不回
+	// 这个字段，由后端读当前配置合并下发，首页头像据此加载图片。
+	Icon string `json:"icon,omitempty"`
 }
 
 var proxyGroupTypes = map[string]bool{
@@ -280,6 +286,7 @@ func (s *appState) pgFetchAndStore() ([]byte, bool, error) {
 	}
 	markCtlUp()
 	groups, delays := trimProxyGroups(raw.Proxies)
+	s.fillGroupIcons(groups)
 	mode := "rule"
 	if cfg := s.ctlGetCached("/configs"); cfg != nil {
 		if m := strOr(cfg["mode"], ""); m != "" {
@@ -451,6 +458,7 @@ func trimProxyGroups(raw json.RawMessage) ([]proxyGroupItem, map[string]int) {
 			Type    string   `json:"type"`
 			Now     string   `json:"now"`
 			All     []string `json:"all"`
+			Icon    string   `json:"icon"`
 			Hidden  bool     `json:"hidden"`
 			History []struct {
 				Delay int `json:"delay"`
@@ -466,11 +474,61 @@ func trimProxyGroups(raw json.RawMessage) ([]proxyGroupItem, map[string]int) {
 			continue
 		}
 		groups = append(groups, proxyGroupItem{
-			Name: name, Type: p.Type, Now: p.Now, All: p.All,
+			Name: name, Type: p.Type, Now: p.Now, All: p.All, Icon: strings.TrimSpace(p.Icon),
 		})
 	}
 	sort.SliceStable(groups, func(i, j int) bool {
 		return groups[i].Name == "GLOBAL" && groups[j].Name != "GLOBAL"
 	})
 	return groups, delays
+}
+
+// fillGroupIcons 给缺 icon 的组补配置里的图标链接：先读当前启用配置
+// （active.yaml），再读运行时合并配置（core-run.yaml，含资源覆写的组）
+// 覆盖同名。内核 /proxies 已回 icon 的组不覆盖。读不到/解析失败就
+// 保持为空，前端回退文字头像，不影响组列表本身。
+func (s *appState) fillGroupIcons(groups []proxyGroupItem) {
+	need := false
+	for _, g := range groups {
+		if g.Icon == "" {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return
+	}
+	icons := map[string]string{}
+	for _, path := range []string{s.activePath, filepath.Join(s.configDir, "core-run.yaml")} {
+		if path == "" {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if yaml.Unmarshal(raw, &doc) != nil || doc == nil {
+			continue
+		}
+		items, _ := doc["proxy-groups"].([]any)
+		for _, item := range items {
+			group, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := group["name"].(string)
+			icon, _ := group["icon"].(string)
+			if name = strings.TrimSpace(name); name != "" {
+				if icon = strings.TrimSpace(icon); icon != "" {
+					icons[name] = icon
+				}
+			}
+		}
+	}
+	for i := range groups {
+		if groups[i].Icon == "" {
+			groups[i].Icon = icons[groups[i].Name]
+		}
+	}
 }

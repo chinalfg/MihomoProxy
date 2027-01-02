@@ -117,7 +117,7 @@ import java.util.Locale
 
 // ---------------------------------------------------------------- 代理页
 
-data class ProxyGroup(val name: String, val type: String, val now: String, val all: List<String>)
+data class ProxyGroup(val name: String, val type: String, val now: String, val all: List<String>, val icon: String = "")
 
 /**
  * 解析后端裁剪接口 /api/proxy-groups 的响应（组列表 + 延迟表）。
@@ -137,6 +137,7 @@ fun parseProxyGroups(data: JSONObject, mode: String): Pair<List<ProxyGroup>, Map
                 type = g.optString("type"),
                 now = g.optString("now", ""),
                 all = (0 until all.length()).map { all.optString(it) },
+                icon = g.optString("icon", ""),
             )
         )
     }

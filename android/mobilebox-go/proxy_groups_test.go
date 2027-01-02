@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -292,5 +294,29 @@ func TestProxyGroupsShrinkDoesNotOverwrite(t *testing.T) {
 	got = pgGet(t, s)
 	if got.Incomplete || len(got.Groups[0].All) != 2 {
 		t.Fatalf("after refill: %+v", got)
+	}
+}
+
+func TestFillGroupIconsFromConfig(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, "active.yaml")
+	cfg := "proxy-groups:\n" +
+		"  - name: 香港\n    type: select\n    icon: https://example.com/hk.png\n" +
+		"  - name: 无图标\n    type: select\n"
+	if err := os.WriteFile(active, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &appState{activePath: active, configDir: dir}
+	groups := []proxyGroupItem{
+		{Name: "香港", Type: "Selector"},
+		{Name: "无图标", Type: "Selector"},
+		{Name: "内核已给", Type: "Selector", Icon: "https://example.com/k.svg"},
+	}
+	s.fillGroupIcons(groups)
+	if groups[0].Icon != "https://example.com/hk.png" {
+		t.Fatalf("icon=%q want config icon", groups[0].Icon)
+	}
+	if groups[1].Icon != "" || groups[2].Icon != "https://example.com/k.svg" {
+		t.Fatalf("groups=%+v", groups)
 	}
 }
