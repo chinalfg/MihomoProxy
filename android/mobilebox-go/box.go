@@ -418,7 +418,25 @@ func (s *appState) startCore(fd int) error {
 	if !ok {
 		return errors.New("没有可用的内核，请在设置 → 内核管理中导入")
 	}
-	return s.startExternalCore(fd, entry)
+	if err := s.startExternalCore(fd, entry); err != nil {
+		return err
+	}
+	// 首启/重装后 provider 节点后台首拉：不等就绪用户只看到空组
+	// 半天没节点。后台等填充（中途主动触发刷新不等 interval），
+	// 就绪失效代理组缓存并记日志，超时明示拉取失败。
+	go func() {
+		if len(s.activeProviderNames()) == 0 {
+			return
+		}
+		s.appendLog("info", "[app] 节点拉取中（provider 首拉/刷新）…")
+		if err := s.waitNodesReady(45 * time.Second); err != nil {
+			s.appendLog("warn", "[app] 节点拉取未就绪："+err.Error())
+			return
+		}
+		s.invalidateProxyGroupsCache()
+		s.appendLog("info", "[app] 节点已就绪")
+	}()
+	return nil
 }
 
 func (s *appState) stopCore() {
@@ -1163,7 +1181,7 @@ func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
 		}
 	}
 	providers, _ := doc["proxy-providers"].(map[string]any)
-	for _, item := range providers {
+	for pname, item := range providers {
 		provider, ok := item.(map[string]any)
 		if !ok {
 			continue
@@ -1180,6 +1198,19 @@ func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
 				provider["proxy"] = "DIRECT"
 			} else if proxy, isStr := raw.(string); isStr && strings.TrimSpace(proxy) == "" {
 				provider["proxy"] = "DIRECT"
+			}
+			// 无 path 永不落缓存：每次重启/重装从零首拉，拉失败
+			// 等 interval。补默认缓存路径（写了 path 尊重原值），
+			// 拉成功写盘，下次先用缓存秒填充、后台再刷新。
+			if raw, present := provider["path"]; !present || raw == nil ||
+				strings.TrimSpace(fmt.Sprint(raw)) == "" {
+				sum := sha256.Sum256([]byte(pname))
+				provider["path"] = "./providers/" + hex.EncodeToString(sum[:6]) + ".yaml"
+			}
+			// 无 interval 首拉失败永不自动重试；补 1 小时兜底
+			// （显式写了 interval 尊重原值）。
+			if raw, present := provider["interval"]; !present || raw == nil {
+				provider["interval"] = 3600
 			}
 		}
 	}

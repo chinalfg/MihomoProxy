@@ -998,7 +998,7 @@ func (s *appState) waitNodesReady(timeout time.Duration) error {
 		return nil
 	}
 	deadline := time.Now().Add(timeout)
-	refreshed := false
+	nextRefresh := time.Now().Add(2 * time.Second)
 	sawProxies := false
 	for {
 		if resp := s.ctlGet("/proxies"); resp != nil {
@@ -1016,8 +1016,10 @@ func (s *appState) waitNodesReady(timeout time.Duration) error {
 			}
 			return errors.New("内核已重启但节点未就绪（provider 未填充，代理组为空），请稍后刷新订阅或查看日志")
 		}
-		if !refreshed && time.Until(deadline) < timeout-2*time.Second {
-			refreshed = true
+		// 首拉失败不等 interval：每 8 秒主动触发一次刷新重试，
+		// 直到填充或超时（旧逻辑只触发一次，失败就干等）。
+		if time.Now().After(nextRefresh) {
+			nextRefresh = time.Now().Add(8 * time.Second)
 			for _, name := range providers {
 				s.ctlPutProviderRefresh(name)
 			}
