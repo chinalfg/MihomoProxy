@@ -495,38 +495,6 @@ fun ProxiesPage(state: AppState) {
         return delay
     }
 
-    fun testGroup(g: ProxyGroup) {
-        if (g.name in testingGroups) return
-        val skip = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")
-        val nodes = g.all.filter { it !in skip }
-        if (nodes.isEmpty()) {
-            Toast.makeText(context, "没有可测试的节点", Toast.LENGTH_SHORT).show()
-            return
-        }
-        testingGroups = testingGroups + g.name
-        expanded = expanded + g.name
-        scope.launch {
-            try {
-                // 先走内核批量接口 /group/{name}/delay：单次请求、内核内部
-                // 高并发测全组，百节点组秒级出结果（旧逐节点 4 并发要
-                // 两三分钟）。内核不支持该接口（404/错误响应）再回退
-                // 逐节点 4 并发。
-                if (!runGroupBatchTest(g, nodes)) {
-                    val semaphore = Semaphore(4)
-                    coroutineScope {
-                        nodes.map { node ->
-                            async { semaphore.withPermit { testNode(node) } }
-                        }.awaitAll()
-                    }
-                }
-                if (sortMode == "lat-asc" || sortMode == "lat-desc") sortTick++
-                Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
-            } finally {
-                testingGroups = testingGroups - g.name
-            }
-        }
-    }
-
     /**
      * 内核批量测速：GET /api/mihomo/group/{name}/delay，响应为
      * {节点: 毫秒}（只含测通的节点）。成功返回 true 并把结果写进
@@ -567,6 +535,38 @@ fun ProxiesPage(state: AppState) {
         nodes.forEach { if (it !in groupNames && it !in tested) delays[it] = 0 }
         NativePageState.proxyDelays = delays.toMap()
         return true
+    }
+
+    fun testGroup(g: ProxyGroup) {
+        if (g.name in testingGroups) return
+        val skip = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")
+        val nodes = g.all.filter { it !in skip }
+        if (nodes.isEmpty()) {
+            Toast.makeText(context, "没有可测试的节点", Toast.LENGTH_SHORT).show()
+            return
+        }
+        testingGroups = testingGroups + g.name
+        expanded = expanded + g.name
+        scope.launch {
+            try {
+                // 先走内核批量接口 /group/{name}/delay：单次请求、内核内部
+                // 高并发测全组，百节点组秒级出结果（旧逐节点 4 并发要
+                // 两三分钟）。内核不支持该接口（404/错误响应）再回退
+                // 逐节点 4 并发。
+                if (!runGroupBatchTest(g, nodes)) {
+                    val semaphore = Semaphore(4)
+                    coroutineScope {
+                        nodes.map { node ->
+                            async { semaphore.withPermit { testNode(node) } }
+                        }.awaitAll()
+                    }
+                }
+                if (sortMode == "lat-asc" || sortMode == "lat-desc") sortTick++
+                Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
+            } finally {
+                testingGroups = testingGroups - g.name
+            }
+        }
     }
 
     fun testSingle(node: String) {
