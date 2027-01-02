@@ -508,11 +508,6 @@ private fun SectionTitle(p: ThemePalette, text: String) {
 }
 
 @Composable
-private fun NoteText(p: ThemePalette, text: String) {
-    Text(text, fontSize = 13.sp, color = p.sub)
-}
-
-@Composable
 private fun Segmented(
     p: ThemePalette,
     options: List<Pair<String, String>>,
@@ -1042,7 +1037,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         }
                     }
                 }
-                NoteText(p, "混合端口、开关、日志等级可修改，保存后自动重启内核。")
                 Row {
                     TextButton(
                         onClick = { showResetParams = true },
@@ -1074,18 +1068,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         }
                     }
                     tab == "dns" -> {
-                        NoteText(
-                            p,
-                            when (ksBase?.optString("dns_source")) {
-                                "app" -> "当前生效：App DNS 设置（覆盖配置 dns 段）。点「跟随配置」切回订阅配置；" +
-                                    "表单里保存 DNS 也会自动切回。"
-                                "override" -> "当前生效：覆写 DNS（盖住订阅配置）。在此保存将改用 App DNS 设置；" +
-                                    "要跟随订阅配置需先关覆写的 dns 段。"
-                                else -> "当前生效：跟随配置（订阅 dns 段原样生效）。" +
-                                    "在此保存将改用 App DNS 设置覆盖配置。"
-                            } + if (ksBase?.optBoolean("dns_enable_forced") == true)
-                                "配置写了 enable:false，TUN 必需已强制开启内置 DNS。" else "",
-                        )
                         S2Card(p) {
                             SwitchRow(p, "启用内置 DNS", dnsEnable) { dnsEnable = it }
                             if (!dnsEnable) {
@@ -1145,16 +1127,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         }
                     }
                     else -> {
-                        NoteText(
-                            p,
-                            "对 IP 直连的连接嗅探域名，让规则和代理按域名生效。" + when (
-                                ksBase?.optString("sniffer_source")
-                            ) {
-                                "app" -> "当前生效：App 嗅探设置。点「跟随配置」切回订阅配置；表单保存嗅探也会自动切回。"
-                                "override" -> "当前生效：覆写嗅探（盖住订阅配置）。"
-                                else -> "当前生效：跟随配置（订阅 sniffer 段原样生效）。"
-                            },
-                        )
                         S2Card(p) {
                             SwitchRow(p, "启用域名嗅探", snEnable) { snEnable = it }
                             SwitchRow(p, "嗅探结果覆盖目标地址", snOverride) { snOverride = it }
@@ -1414,7 +1386,6 @@ fun ThemePage(onBack: () -> Unit, embedded: Boolean = false) {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            NoteText(p, "自动：跟随系统外观在浅色和深色之间切换。")
             Spacer(Modifier.height(12.dp))
             Segmented(
                 p,
@@ -1487,7 +1458,6 @@ fun ThemePage(onBack: () -> Unit, embedded: Boolean = false) {
         SectionTitle(p, "纯黑模式")
         S2Card(p) {
             SwitchRow(p, "纯黑背景", prefs.pureBlack) { ThemeStore.setPureBlack(it) }
-            NoteText(p, "深色模式下使用纯黑背景，OLED 屏更省电。")
         }
 
         SectionTitle(p, "文本缩放")
@@ -1501,7 +1471,6 @@ fun ThemePage(onBack: () -> Unit, embedded: Boolean = false) {
 
         SectionTitle(p, "全局背景图")
         S2Card(p) {
-            NoteText(p, "选一张图片作全局背景，卡片会变半透明。图片只存本机。")
             val bgThumb = remember(prefs.bgPath, prefs.bgVersion) {
                 prefs.bgPath?.let { path ->
                     try {
@@ -1701,13 +1670,6 @@ fun AboutPage(onBack: () -> Unit, embedded: Boolean = false) {
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    "基于 Dance RS 内核的代理客户端，简单易用，开源无广告。",
-                    fontSize = 14.sp,
-                    color = p.sub,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(18.dp))
                 PrimaryButton(
                     p,
                     if (checking) "正在检查…" else "↻ 检查更新",

@@ -209,18 +209,6 @@ fun PerAppProxyPage(state: AppState, onBack: () -> Unit, embedded: Boolean = fal
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                when (mode) {
-                    PerAppProxyStore.MODE_ALLOW ->
-                        "只有勾选的应用走代理，其余直连。没勾选时等同全部代理。"
-                    PerAppProxyStore.MODE_DENY ->
-                        "勾选的应用直连不走代理，其余全部走代理。"
-                    else -> "所有应用都走代理，下面的勾选不生效。"
-                },
-                fontSize = 13.sp,
-                color = TextSub,
-            )
             if (state.running && dirty) {
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -754,7 +754,7 @@ fun AppShell(openPage: String? = null) {
                             "流量监控" -> subPage = "traffic"
                             "内核管理" -> subPage = "cores"
                             "文件管理" -> subPage = "files"
-                            "自定义 Host" -> sheetPage = "host"
+                            "覆写混淆" -> sheetPage = "host"
                             "活跃连接" -> sheetPage = "conns"
                             "日志" -> sheetPage = "logs"
                             else -> Unit // 未知入口不误开日志抽屉
@@ -775,7 +775,7 @@ fun AppShell(openPage: String? = null) {
     }
     // Host / 活跃连接 / 日志：旧版 同款底部抽屉，覆盖底栏，返回/点遮罩/× 先关抽屉
     when (sheetPage) {
-        "host" -> ToolSheet("自定义 Host", onClose = { sheetPage = null }) {
+        "host" -> ToolSheet("覆写混淆", onClose = { sheetPage = null }) {
             HostPage(state, onBack = { sheetPage = null }, inSheet = true)
         }
         "conns" -> ToolSheet("活跃连接", heightFraction = 0.84f, onClose = { sheetPage = null }) {
@@ -1687,16 +1687,16 @@ private fun HomePage(
             listOf(
                 Triple("流量监控", LineIconKind.GLOBE, TealDark),
                 Triple(
-                    "自定义 Host", LineIconKind.BOLT,
+                    "覆写混淆", LineIconKind.BOLT,
                     if (dark) Color(0xFFE4B45C) else Color(0xFFA9771C),
-                ),
-                Triple(
-                    "日志", LineIconKind.RULES,
-                    if (dark) Color(0xFFB6A4FF) else Color(0xFF6D4EE8),
                 ),
                 Triple(
                     "文件管理", LineIconKind.FILES,
                     if (dark) Color(0xFF7FD1C0) else Color(0xFF12836F),
+                ),
+                Triple(
+                    "日志", LineIconKind.RULES,
+                    if (dark) Color(0xFFB6A4FF) else Color(0xFF6D4EE8),
                 ),
             ).forEach { (label, kind, iconColor) ->
                 Column(

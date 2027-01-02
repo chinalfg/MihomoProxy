@@ -1528,29 +1528,28 @@ fun ProfilesPage(
             text = {
                 Column {
                     @Composable
-                    fun choiceRow(label: String, desc: String, act: () -> Unit) {
+                    fun choiceRow(label: String, act: () -> Unit) {
                         Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                                 .clickable(enabled = !importing) { act() }
                                 .padding(horizontal = 10.dp, vertical = 12.dp),
                         ) {
                             Text(label, fontSize = 15.sp, color = TextMain)
-                            Text(desc, fontSize = 12.sp, color = TextSub)
                         }
                     }
-                    choiceRow("从文件导入", "选择 .yaml / .yml / .txt 配置或订阅文件") {
+                    choiceRow("从文件导入") {
                         showImportChoices = false
                         configPicker()
                     }
-                    choiceRow("从链接导入", "支持一次粘贴多条订阅链接，批量导入") {
+                    choiceRow("从链接导入") {
                         showImportChoices = false
                         showImport = true
                     }
-                    choiceRow("从剪贴板导入", "自动识别订阅链接或 YAML 内容") {
+                    choiceRow("从剪贴板导入") {
                         showImportChoices = false
                         importFromClipboard()
                     }
-                    choiceRow("新建空白配置", "从最小 YAML 开始自己编写") {
+                    choiceRow("新建空白配置") {
                         showImportChoices = false
                         if (!importing) {
                             importing = true
@@ -1841,7 +1840,7 @@ fun ProfilesPage(
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                "自定义 Host $hostVal " + if (hh?.optBoolean("enabled") == true) {
+                                "覆写混淆 $hostVal " + if (hh?.optBoolean("enabled") == true) {
                                     "已启用，已写入本订阅原文（下方节点里能看到；更新订阅后自动重新写入）"
                                 } else {
                                     "已保存，未启用"
@@ -1851,13 +1850,6 @@ fun ProfilesPage(
                         }
                         Spacer(Modifier.height(12.dp))
                     }
-                    Text(
-                        "粘贴整份配置保存。订阅链接填在代理集合条目的 url 里" +
-                            "（编辑 → 配置表单 → 代理集合 → 新增条目）。" +
-                            "粘贴内容进本地修改层，更新订阅不冲掉。",
-                        fontSize = 12.sp, color = TextSub,
-                    )
-                    Spacer(Modifier.height(10.dp))
                     if (yamlErrors.isNotEmpty()) {
                         Box(
                             Modifier.fillMaxWidth()
@@ -2194,7 +2186,7 @@ fun ProfilesPage(
         }
         Spacer(Modifier.height(10.dp))
         // 覆写横幅/关闭覆写已迁配置表单顶部，列表页不显示
-        // 自定义 Host 行（保存后订阅页能看到，同 旧版界面）
+        // 覆写混淆 行（保存后订阅页能看到，同 旧版界面）
         val hh = hostOverride
         val hostVal = hh?.optString("host", "") ?: ""
         if (hostVal.isNotBlank()) {
@@ -2208,7 +2200,7 @@ fun ProfilesPage(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "自定义 Host $hostVal", fontSize = 13.sp, color = TextMain,
+                        "覆写混淆 $hostVal", fontSize = 13.sp, color = TextMain,
                     )
                     Text(
                         if (hostOn) {
@@ -2632,25 +2624,21 @@ private fun OptionsBody() {
                 else -> {
                     val data = ks!!
                     OptSwitchRow(
-                        "跳过服务器证书验证", "全部节点不校验证书，订阅节点同步",
+                        "跳过服务器证书验证", "",
                         data.optBoolean("opt_skip_cert_verify"), busyKey == null,
                     ) { toggle("opt_skip_cert_verify", it) }
                     HorizontalDivider(color = BorderColor)
                     OptSwitchRow(
-                        "阻止 QUIC", "拒绝 UDP 443，强制走 TCP（规则模式生效）",
+                        "阻止 QUIC", "",
                         data.optBoolean("opt_block_quic", true), busyKey == null,
                     ) { toggle("opt_block_quic", it) }
                     HorizontalDivider(color = BorderColor)
                     OptSwitchRow(
-                        "HTTP/2", "全部节点 ALPN 优先 h2",
+                        "HTTP/2", "",
                         data.optBoolean("opt_http2"), busyKey == null,
                     ) { toggle("opt_http2", it) }
                 }
         }
-        Text(
-            "切换后保存并自动重启内核。", fontSize = 11.5.sp, color = TextSub,
-            modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
-        )
     }
 }
 
@@ -2715,7 +2703,7 @@ private fun GeneralBody(embedded: Boolean = false) {
             text = {
                 Column {
                     OptSwitchRow(
-                        "按需运行", "满足条件自动启动，条件消失自动停止",
+                        "按需运行", "",
                         cfg[com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND] == true,
                     ) { set(com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND, it) }
                     for ((k, label) in listOf(
@@ -2759,12 +2747,12 @@ private fun GeneralBody(embedded: Boolean = false) {
     fun generalRows() {
         Column {
             OptSwitchRow(
-                "自启动", "开机后自动启动代理（需已授予 VPN 权限）",
+                "自启动", "",
                 cfg[com.mihomobox.app.AppGeneralStore.KEY_BOOT] == true,
             ) { set(com.mihomobox.app.AppGeneralStore.KEY_BOOT, it) }
             HorizontalDivider(color = BorderColor)
             OptSwitchRow(
-                "自动运行", "打开应用时启动代理",
+                "自动运行", "",
                 cfg[com.mihomobox.app.AppGeneralStore.KEY_AUTO_RUN] == true,
             ) { set(com.mihomobox.app.AppGeneralStore.KEY_AUTO_RUN, it) }
             HorizontalDivider(color = BorderColor)
@@ -2776,20 +2764,18 @@ private fun GeneralBody(embedded: Boolean = false) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("按需运行", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                    Text(
-                        if (cfg[com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND] == true) {
-                            whenLabel + "自动启动，条件消失自动停止"
-                        } else {
-                            "关闭"
-                        },
-                        fontSize = 12.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp),
-                    )
+                    if (cfg[com.mihomobox.app.AppGeneralStore.KEY_ON_DEMAND] == true) {
+                        Text(
+                            whenLabel + "自动启动，条件消失自动停止",
+                            fontSize = 12.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
                 LineIcon("chev", TextSub, 16.dp)
             }
             HorizontalDivider(color = BorderColor)
             OptSwitchRow(
-                "退出时最小化", "返回键退到后台；关闭则关闭界面（代理照常运行）",
+                "退出时最小化", "",
                 cfg[com.mihomobox.app.AppGeneralStore.KEY_MINIMIZE] == true,
             ) { set(com.mihomobox.app.AppGeneralStore.KEY_MINIMIZE, it) }
             HorizontalDivider(color = BorderColor)
@@ -2815,11 +2801,6 @@ private fun GeneralBody(embedded: Boolean = false) {
         } else {
             generalRows()
         }
-        Text(
-            "自动运行会在打开应用时启动代理；按需运行只停它自己启动的那一次，手动启动的不受影响。",
-            fontSize = 11.5.sp, color = TextSub,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
     }
 }
 
@@ -3050,7 +3031,6 @@ fun CoreManagerPage(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text("内核管理", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                    Text("Dance RS / 导入 / 切换内核", fontSize = 12.sp, color = TextSub)
                 }
             }
         }
@@ -3155,12 +3135,6 @@ fun CoreManagerPage(
         ) {
             Text(if (importingCore) "导入中…" else "导入内核文件")
         }
-        Text(
-            "支持裸内核、.gz、.tar.gz、.zip（arm64）",
-            fontSize = 12.sp,
-            color = TextSub,
-            modifier = Modifier.padding(top = 6.dp),
-        )
                 }
             }
         }
@@ -3198,10 +3172,12 @@ fun SettingsPage(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Text(
-                    desc, fontSize = 11.5.sp, color = TextSub,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                if (desc.isNotBlank()) {
+                    Text(
+                        desc, fontSize = 11.5.sp, color = TextSub,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (value != null) {
                 Text(value, fontSize = 13.sp, color = TextSub)
@@ -3246,27 +3222,27 @@ fun SettingsPage(
         }
         item {
             WhiteCard(contentPadding = 6.dp) {
-                accRow("params", "tune", "运行参数", "端口、局域网、IPv6、日志")
+                accRow("params", "tune", "运行参数", "")
                 accBody("params") {
                     KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "params", embedded = true)
                 }
                 accDivider()
-                accRow("dns", "globe", "DNS 设置", "Fake-IP、上游 DNS、域名策略")
+                accRow("dns", "globe", "DNS 设置", "")
                 accBody("dns") {
                     KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "dns", embedded = true)
                 }
                 accDivider()
-                accRow("sniffer", "filter", "域名嗅探", "从连接中嗅探 TLS / HTTP / QUIC 域名")
+                accRow("sniffer", "filter", "域名嗅探", "")
                 accBody("sniffer") {
                     KernelSettingsPage(state, onBack = { openSection = null }, initialTab = "sniffer", embedded = true)
                 }
                 accDivider()
-                accRow("perapp", "providers", "分应用代理", "全部 / 仅选中走 / 选中不走，重启后生效")
+                accRow("perapp", "providers", "分应用代理", "")
                 accBody("perapp") {
                     PerAppProxyPage(state, { openSection = null }, embedded = true)
                 }
                 accDivider()
-                accRow("options", "config", "选项", "跳过证书验证、阻止 QUIC、HTTP/2")
+                accRow("options", "config", "选项", "")
                 accBody("options") {
                     Box(Modifier.padding(horizontal = 6.dp)) { OptionsBody() }
                 }
@@ -3297,25 +3273,21 @@ fun SettingsPage(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("内核管理", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                        Text(
-                            "预置 Dance RS / 导入内核 / 切换重启", fontSize = 11.5.sp, color = TextSub,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
                     }
                     LineIcon("chev", TextSub, 16.dp)
                 }
                 accDivider()
-                accRow("general", "gear", "启动与后台", "自启动、自动运行、按需运行")
+                accRow("general", "gear", "启动与后台", "")
                 accBody("general") {
                     Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(embedded = true) }
                 }
                 accDivider()
-                accRow("theme", "moon", "主题", "背景图、透明度、深浅色")
+                accRow("theme", "moon", "主题", "")
                 accBody("theme") {
                     ThemePage({ openSection = null }, embedded = true)
                 }
                 accDivider()
-                accRow("about", "info", "关于", "版本与免责声明")
+                accRow("about", "info", "关于", "")
                 accBody("about") {
                     AboutPage({ openSection = null }, embedded = true)
                 }
@@ -3423,7 +3395,6 @@ fun FilesManagerPage(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text("文件管理", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                    Text("内置配置 / 一键导入 / 分享", fontSize = 12.sp, color = TextSub)
                 }
             }
         }
@@ -3431,7 +3402,7 @@ fun FilesManagerPage(
             WhiteCard(contentPadding = 6.dp) {
                 Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
                     Text(
-                        "内置配置（随 App 打包，可导入为订阅配置）",
+                        "内置配置",
                         fontSize = 12.sp, color = TextSub,
                     )
                 }

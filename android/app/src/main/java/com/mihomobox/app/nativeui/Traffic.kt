@@ -502,8 +502,6 @@ fun TrafficPage(onBack: () -> Unit) {
                     freeSub = freeSub,
                     balance = jsonText(d, "balance"),
                     extraLine = null,
-                    note = "「本次查询的流量」为与上一次查询的差值，「首次查询流量」为与首次查询" +
-                        "（或点「重置」后）的差值；运营商接口有几分钟延迟，手动查询即可。",
                     queryBusy = busy == "ucQuery",
                     anyBusy = busy != null,
                     onQuery = { launchBusy("ucQuery") { doUnicomQuery() } },
@@ -521,14 +519,6 @@ fun TrafficPage(onBack: () -> Unit) {
                     )
                     if (ucLoginOpen) {
                         Spacer(Modifier.height(12.dp))
-                        Note(
-                            "手机号 + 服务密码（或短信验证码）直连联通官方接口登录，" +
-                                "凭据只保存在本机，不经任何第三方服务器。AppID 由本机" +
-                                "自动生成并固定复用，登录成功后自动填写并保存 AppID 与 " +
-                                "token_online，无需手动填写；Cookie 过期后自动刷新。" +
-                                "官方要求图形验证时会在这里弹出联通官方验证页，完成验证后自动继续登录。"
-                        )
-                        Spacer(Modifier.height(8.dp))
                         // 自动填写状态：AppID 只显后端脱敏值，token 只显已保存
                         Note(
                             "AppID：" +
@@ -729,7 +719,6 @@ fun TrafficPage(onBack: () -> Unit) {
                     } else {
                         null
                     },
-                    note = null,
                     queryBusy = busy == "tcQuery",
                     anyBusy = busy != null,
                     onQuery = { launchBusy("tcQuery") { doTelecomQuery() } },
@@ -756,11 +745,6 @@ fun TrafficPage(onBack: () -> Unit) {
                         onToggle = { tcCredOpen = !tcCredOpen },
                     )
                     if (tcCredOpen) {
-                        Spacer(Modifier.height(12.dp))
-                        Note(
-                            "填写电信手机号与服务密码（6 位数字，网上营业厅查询密码），仅保存在本机，" +
-                                "直接向中国电信官方接口登录查询，不经第三方。"
-                        )
                         Spacer(Modifier.height(12.dp))
                         val savedPhone = d.optString("phone", "")
                         TrafficField(
@@ -805,11 +789,6 @@ fun TrafficPage(onBack: () -> Unit) {
                             },
                         )
                         Spacer(Modifier.height(16.dp))
-                        Note(
-                            "服务密码登录报「设备未信任」时用短信登录：先点「发送验证码」" +
-                                "（自动过滑块），收到短信后填验证码登录。"
-                        )
-                        Spacer(Modifier.height(12.dp))
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -983,8 +962,6 @@ fun TrafficPage(onBack: () -> Unit) {
                         Pill(if (overlayRunning) "运行中" else "未启动", overlayRunning)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Note("显示哪张卡跟随流量页的联通/电信切换，当前：$carrierName。")
-                    Spacer(Modifier.height(8.dp))
                     TrafficField(
                         label = "查询间隔（分钟）",
                         value = ovIntervalText,
@@ -1000,21 +977,12 @@ fun TrafficPage(onBack: () -> Unit) {
                         maxLength = 4,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Note("通知每分钟刷新文字，运营商数据每 $ovIntervalMin 分钟查询一次。")
-                    Spacer(Modifier.height(12.dp))
                     TrafficField(
                         label = "通知显示内容模板",
                         value = ovTemplate,
                         onValueChange = { ovTemplate = it },
                         placeholder = "时: t2\\n剩: g1\\n耗: c\\n免: f",
                         minLines = 3,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Note(
-                        "占位符选联通显示联通、选电信显示电信：" +
-                            "卡名 运营商 t1 日期 t2 时间 g1 通用剩余 g2 通用总量 " +
-                            "c 通用已用 f 定向已用 f2 定向总量 m 余额 p 套餐名；" +
-                            "\\n 换行。"
                     )
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1104,12 +1072,7 @@ fun TrafficPage(onBack: () -> Unit) {
                             },
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Note(
-                        "通知栏只一条「流量通知」：VPN 运行时停止按钮也在这条上，" +
-                            "不再另出「运行中」通知。查询仍走本机 Go 后端，" +
-                            "不会额外上传凭据。"
-                    )
+                    Spacer(Modifier.height(4.dp))
                 }
             }
                 }
@@ -1342,7 +1305,6 @@ private fun CarrierSummary(
     freeSub: String,
     balance: String,
     extraLine: String?,
-    note: String?,
     queryBusy: Boolean,
     anyBusy: Boolean,
     onQuery: () -> Unit,
@@ -1436,10 +1398,6 @@ private fun CarrierSummary(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (!note.isNullOrBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Note(note)
         }
     }
 }
@@ -1577,7 +1535,6 @@ private fun UnicomVerifyDialog(
                 Text("联通官方身份验证", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 TextButton(onClick = onCancel) { Text("取消验证") }
             }
-            Note("此区域由中国联通提供，请按页面提示完成图形验证；验证信息直接提交给联通。")
             Spacer(Modifier.height(8.dp))
             if (!valid) {
                 Note("联通返回的验证地址不合法，请先在「中国联通」App 完成验证再试。")

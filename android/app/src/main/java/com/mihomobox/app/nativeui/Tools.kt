@@ -46,7 +46,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,7 +80,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 旧版「自定义 Host / 活跃连接 / 日志」三个功能的原生页面。
+ * 旧版「覆写混淆 / 活跃连接 / 日志」三个功能的原生页面。
  * 接口与字段照抄旧版界面：
  * - Host：GET/PUT /api/host-override，字段 host / enabled / sync_sni
  * - 连接：GET /api/connections（后端裁剪/排序/截 200，同 旧版界面），
@@ -356,7 +355,7 @@ private fun durationText(start: String, nowMs: Long): String {
     }
 }
 
-// ---------------------------------------------------------------- 自定义 Host
+// ---------------------------------------------------------------- 覆写混淆
 
 @Composable
 fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
@@ -448,7 +447,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
             ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ToolTopBar("自定义 Host", onBack, inSheet) {
+        ToolTopBar("覆写混淆", onBack, inSheet) {
             TextButton(enabled = !loading && !busy, onClick = { load() }) {
                 Text("刷新", color = TealDark, maxLines = 1)
             }
@@ -473,50 +472,6 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
             }
             else -> {
                 WhiteCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (on) "自定义 Host" else "普通模式",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextMain,
-                                maxLines = 1,
-                            )
-                            Text(
-                                savedHost.ifBlank { "未设置" },
-                                fontSize = 13.sp,
-                                color = if (on) TealDark else TextSub,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (savedHost.isNotBlank()) {
-                            // 与旧版首页开关一致：保留 Host，只切 enabled
-                            Switch(
-                                checked = on,
-                                enabled = !busy,
-                                onCheckedChange = { checked ->
-                                    submit(
-                                        JSONObject()
-                                            .put("host", savedHost)
-                                            .put("enabled", checked)
-                                            .put("sync_sni", savedSync),
-                                        if (checked) {
-                                            "自定义 Host 已启用，已写入订阅原文，内核已重启"
-                                        } else {
-                                            "已取消 Host，恢复订阅原文，内核已重启"
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    ToolDetailRow("同步 TLS SNI", if (savedSync) "开启" else "关闭")
-                    ToolDetailRow("内核", if (state.running) "运行中" else "已停止")
-                }
-
-                WhiteCard {
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -540,11 +495,6 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                         )
                         Text("同步 TLS SNI", color = TextMain, maxLines = 1)
                     }
-                    Text(
-                        "保存后直接写进订阅原文：ws/http/h2/xhttp/httpupgrade、http/cns、ss 插件、snell 混淆等有 Host 的节点原本没写也会补上，编辑 YAML 里能看到；同步 SNI 时 grpc/anytls/hy2/tuic/shadow-tls 等 SNI 一并改。取消 Host 恢复节点原来的 Host/SNI。",
-                        fontSize = 12.sp, color = TextSub,
-                        modifier = Modifier.padding(vertical = 6.dp),
-                    )
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -596,7 +546,7 @@ fun HostPage(state: AppState, onBack: () -> Unit, inSheet: Boolean = false) {
                                             .put("host", v)
                                             .put("enabled", true)
                                             .put("sync_sni", sync),
-                                        "自定义 Host 已设为 $v，已写入订阅原文，内核已重启",
+                                        "覆写混淆 已设为 $v，已写入订阅原文，内核已重启",
                                     )
                                 }
                             },

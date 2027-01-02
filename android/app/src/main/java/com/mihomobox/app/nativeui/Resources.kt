@@ -539,10 +539,6 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
             ) {
                 when (section) {
                     "menu" -> {
-                        Text(
-                            "仅作用于当前配置「${resProfile.ifBlank { "—" }}」，保存后会自动重新生成配置并重启内核。",
-                            fontSize = 12.5.sp, color = TextSub,
-                        )
                         ResSectionTitle("基础")
                         WhiteCard {
                             ResMenuRow("附加规则", res.arr("added_rules").length()) { push("rules") }
@@ -555,10 +551,6 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                             ResMenuRow("筛选", res.arr("filters").length()) { push("filters") }
                             ResMenuRow("图标集", res.arr("icon_sets").length()) { push("icons") }
                         }
-                        Text(
-                            "这些资源作为覆盖层合并在订阅配置之上，不会改写原始 YAML；「编辑 YAML」里看到的仍是订阅原文。",
-                            fontSize = 12.5.sp, color = TextSub,
-                        )
                     }
                     "extend" -> {
                         val scripts = res.arr("scripts").objects()
@@ -576,7 +568,6 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("附加规则", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                                Text("在脚本之后插入，排在配置规则前面", fontSize = 12.sp, color = TextSub)
                             }
                             TextButton(enabled = !busy, onClick = { showPresets = true }) {
                                 Text("预设", color = TealDark)
@@ -641,10 +632,6 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                                 }
                             }
                         }
-                        Text(
-                            "规则格式为「类型,内容,目标」，例如 DOMAIN-SUFFIX,ads.example.com,REJECT。",
-                            fontSize = 12.5.sp, color = TextSub,
-                        )
                     }
                     "globalrules" -> {
                         WhiteCard {
@@ -725,10 +712,6 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                                 }
                             }
                         }
-                        Text(
-                            "全局附加规则插在所有配置的脚本之后、配置规则之前；开关只影响当前配置「${resProfile.ifBlank { "—" }}」。",
-                            fontSize = 12.5.sp, color = TextSub,
-                        )
                     }
                     else -> {
                         // scripts/proxies/providers/filters/icons 在下方同文件续写
@@ -1282,11 +1265,6 @@ fun ResourcesPage(profile: String, extend: Boolean, onBack: () -> Unit) {
                         placeholder = { Text("https://example.com/icons.json") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "会下载并解析图标集 JSON，添加完成后节点按名称匹配显示图标。",
-                        fontSize = 12.5.sp, color = TextSub,
-                    )
                 }
             },
             confirmButton = {
@@ -1425,10 +1403,6 @@ private fun ResOtherSections(
                     }
                 }
             }
-            Text(
-                "启用的脚本按从上到下顺序执行 main(config)，停用的脚本不参与合成。上传 .js 文件可完整保留缩进与换行。",
-                fontSize = 12.5.sp, color = TextSub,
-            )
         }
         "proxies" -> {
             var proxies by remember(res.optString("proxies")) {
@@ -1439,10 +1413,6 @@ private fun ResOtherSections(
             }
             WhiteCard {
                 Text("自定义节点", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Text(
-                    "YAML 列表，追加到 proxies；与订阅里同名的节点会被覆盖。",
-                    fontSize = 12.5.sp, color = TextSub,
-                )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = proxies, onValueChange = { proxies = it },
@@ -1458,10 +1428,6 @@ private fun ResOtherSections(
             }
             WhiteCard {
                 Text("自定义代理组", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Text(
-                    "YAML 列表，追加到 proxy-groups；同名代理组会覆盖订阅里的同名组。",
-                    fontSize = 12.5.sp, color = TextSub,
-                )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = groups, onValueChange = { groups = it },
@@ -1527,7 +1493,6 @@ private fun ResOtherSections(
                     }
                 }
             }
-            Text("正则为 JS 正则，例如 (?i)hk|香港。", fontSize = 12.5.sp, color = TextSub)
         }
         "icons" -> {
             ResPrimaryButton("＋ 添加图标集", enabled = !busy) { onAddIcon() }
@@ -1569,10 +1534,6 @@ private fun ResOtherSections(
                     }
                 }
             }
-            Text(
-                "图标集使用 Quantumult X 图标集 JSON 格式：{\"name\": \"...\", \"icons\": [{\"name\": \"...\", \"url\": \"...\"}]}。",
-                fontSize = 12.5.sp, color = TextSub,
-            )
         }
     }
 }
