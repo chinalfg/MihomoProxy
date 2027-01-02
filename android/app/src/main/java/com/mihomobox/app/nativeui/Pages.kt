@@ -507,11 +507,17 @@ fun ProxiesPage(state: AppState) {
         expanded = expanded + g.name
         scope.launch {
             try {
-                val semaphore = Semaphore(4)
-                coroutineScope {
-                    nodes.map { node ->
-                        async { semaphore.withPermit { testNode(node) } }
-                    }.awaitAll()
+                // 先走内核批量接口 /group/{name}/delay：单次请求、内核内部
+                // 高并发测全组，百节点组秒级出结果（旧逐节点 4 并发要
+                // 两三分钟）。内核不支持该接口（404/错误响应）再回退
+                // 逐节点 4 并发。
+                if (!runGroupBatchTest(g, nodes)) {
+                    val semaphore = Semaphore(4)
+                    coroutineScope {
+                        nodes.map { node ->
+                            async { semaphore.withPermit { testNode(node) } }
+                        }.awaitAll()
+                    }
                 }
                 if (sortMode == "lat-asc" || sortMode == "lat-desc") sortTick++
                 Toast.makeText(context, "测速完成", Toast.LENGTH_SHORT).show()
@@ -519,6 +525,48 @@ fun ProxiesPage(state: AppState) {
                 testingGroups = testingGroups - g.name
             }
         }
+    }
+
+    /**
+     * 内核批量测速：GET /api/mihomo/group/{name}/delay，响应为
+     * {节点: 毫秒}（只含测通的节点）。成功返回 true 并把结果写进
+     * delays；失败（接口不存在/错误响应/请求异常）返回 false 走回退。
+     * 响应没出现且不是子组的成员按超时 0 处理（内核只测代理节点，
+     * 不测嵌套组，子组保留旧值）。
+     */
+    suspend fun runGroupBatchTest(g: ProxyGroup, nodes: List<String>): Boolean {
+        val timeoutMs = ThemeStore.delayTimeoutMs()
+        val out = try {
+            Api.request(
+                "GET",
+                "/api/mihomo/group/" + Api.enc(g.name) +
+                    "/delay?timeout=" + timeoutMs + "&url=" +
+                    Api.enc("http://1.1.1.1/generate_204"),
+                timeoutMs = timeoutMs + 10_000,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return false
+        }
+        if (out.length() == 0) return false
+        if (out.length() == 1 && out.has("message")) return false // 错误响应
+        val groupNames = groups?.map { it.name }?.toSet() ?: emptySet()
+        var got = 0
+        val tested = mutableSetOf<String>()
+        val keys = out.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k !in nodes) continue
+            val d = out.optInt(k, 0)
+            delays[k] = if (d > 0) d else 0
+            tested.add(k)
+            got++
+        }
+        if (got == 0) return false
+        nodes.forEach { if (it !in groupNames && it !in tested) delays[it] = 0 }
+        NativePageState.proxyDelays = delays.toMap()
+        return true
     }
 
     fun testSingle(node: String) {

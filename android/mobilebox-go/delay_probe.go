@@ -19,23 +19,31 @@ func (s *appState) customDelayProbeURL() string {
 	return strings.TrimSpace(v)
 }
 
-// rewriteDelayProbe 在转发 /proxies/<name>/delay 时按节点改写 url 参数。
-// 兼容完整请求路径（/api/mihomo/proxies/...）、带斜杠路径（/proxies/...）
-// 与去掉前缀后的 suffix（proxies/...）。自定义地址优先；留空统一改写为
-// 内置 http://1.1.1.1/generate_204，不分国内外节点。
+// rewriteDelayProbe 在转发测速请求时按节点改写 url 参数。兼容：
+//   - 逐节点：proxies/<name>/delay
+//   - 整组批量：group/<name>/delay（App 整组测速走这里，内核内部
+//     并发测全组，单次请求出全组结果，替代旧的逐节点 4 并发慢链路）
+//
+// 路径形态兼容完整请求路径（/api/mihomo/...）、带斜杠路径与去掉前缀
+// 后的 suffix。自定义地址优先；留空统一改写为内置
+// http://1.1.1.1/generate_204，不分国内外节点。
 func (s *appState) rewriteDelayProbe(escapedPath, rawQuery string) string {
 	clean := strings.TrimPrefix(escapedPath, "/api/mihomo/")
 	clean = strings.TrimPrefix(clean, "/")
-	const prefix = "proxies/"
-	const suffix = "/delay"
-	if !strings.HasPrefix(clean, prefix) || !strings.HasSuffix(clean, suffix) {
+	const delaySuffix = "/delay"
+	var rawName string
+	switch {
+	case strings.HasPrefix(clean, "proxies/") && strings.HasSuffix(clean, delaySuffix):
+		rawName = strings.TrimSuffix(strings.TrimPrefix(clean, "proxies/"), delaySuffix)
+	case strings.HasPrefix(clean, "group/") && strings.HasSuffix(clean, delaySuffix):
+		rawName = strings.TrimSuffix(strings.TrimPrefix(clean, "group/"), delaySuffix)
+	default:
 		return rawQuery
 	}
 	q, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return rawQuery
 	}
-	rawName := clean[len(prefix) : len(clean)-len(suffix)]
 	name, err := url.PathUnescape(rawName)
 	if err != nil {
 		name = rawName

@@ -58,6 +58,19 @@ func TestRewriteDelayProbe(t *testing.T) {
 			query:    q,
 			expected: defaultDelayProbeURL,
 		},
+		// 整组批量测速：group/<name>/delay 同样改写
+		{
+			name:     "转发 suffix：整组批量统一改 1.1.1.1",
+			path:     "group/" + url.PathEscape("🚀 节点选择") + "/delay",
+			query:    q,
+			expected: defaultDelayProbeURL,
+		},
+		{
+			name:     "完整路径：整组批量统一改 1.1.1.1",
+			path:     "/api/mihomo/group/" + foreignNode + "/delay",
+			query:    q,
+			expected: defaultDelayProbeURL,
+		},
 		{
 			name:     "非 delay 请求不改写",
 			path:     "proxies",
@@ -86,6 +99,12 @@ func TestRewriteDelayProbe(t *testing.T) {
 	v, _ := url.ParseQuery(got)
 	if v.Get("url") != "https://example.com/check" {
 		t.Fatalf("custom url = %q", v.Get("url"))
+	}
+	// 整组批量路径同样优先自定义地址
+	gotG := s.rewriteDelayProbe("group/"+foreignNode+"/delay", q)
+	vG, _ := url.ParseQuery(gotG)
+	if vG.Get("url") != "https://example.com/check" {
+		t.Fatalf("group custom url = %q", vG.Get("url"))
 	}
 }
 
