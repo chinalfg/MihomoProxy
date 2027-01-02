@@ -84,6 +84,10 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleCoreAction(w, strings.TrimPrefix(path, "/api/core/"))
 	case path == "/api/logs" && method == http.MethodGet:
 		s.handleLogs(w, r)
+	case path == "/api/files" && (method == http.MethodGet || method == http.MethodDelete):
+		s.handleFiles(w, r)
+	case path == "/api/files/content" && method == http.MethodGet:
+		s.handleFileContent(w, r)
 	case path == "/api/tun-stack" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleTunStack(w, r)
 	case path == "/api/cores" && method == http.MethodGet:

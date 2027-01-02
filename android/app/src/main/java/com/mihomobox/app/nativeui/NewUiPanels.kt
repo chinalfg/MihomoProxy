@@ -76,9 +76,10 @@ private fun panelMeta(panel: String): PanelMeta = when (panel) {
     "files" -> PanelMeta("文件管理", "App 数据目录", Color(0xFF0D9488), "▤")
     "logs" -> PanelMeta("日志", "内核运行日志", Color(0xFF7C5CFC), "☰")
     "conns" -> PanelMeta("活跃连接", "当前会话", Color(0xFF0EA5E9), "◎")
-    "profiles", "profiles-add" -> PanelMeta("订阅", "配置列表与添加", Color(0xFF0F766E), "▦")
+    "profiles", "profiles-add", "profiles-form" -> PanelMeta("订阅", "配置列表与添加", Color(0xFF0F766E), "▦")
     "proxies" -> PanelMeta("代理", "策略组与节点", Color(0xFF10B981), "→")
-    "settings" -> PanelMeta("设置", "内核与常用功能", Color(0xFF64748B), "⚙")
+    "live" -> PanelMeta("实时流量", "速率 / 出口 / 延迟", Color(0xFF10B981), "▥")
+    "settings" -> PanelMeta("设置", "网络与常规", Color(0xFF64748B), "⚙")
     "cores" -> PanelMeta("内核管理", "切换 / 删除内核", Color(0xFF475569), "▣")
     else -> PanelMeta(panel, "", Teal, "•")
 }
@@ -154,7 +155,9 @@ fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPan
                     "conns" -> NewConnsContent()
                     "profiles" -> NewProfilesContent(initialAdd = false)
                     "profiles-add" -> NewProfilesContent(initialAdd = true)
+                    "profiles-form" -> NewProfilesContent(initialAdd = false, autoForm = true)
                     "proxies" -> NewProxiesContent(state)
+                    "live" -> NewLiveContent(state)
                     "settings" -> NewSettingsContent(state, onOpenPanel)
                     "cores" -> NewCoresContent()
                     else -> Text("未知面板", color = TextSub)
@@ -897,7 +900,7 @@ fun NewConnsContent() {
 private data class NewProfile(val name: String, val active: Boolean, val updatedAt: String)
 
 @Composable
-fun NewProfilesContent(initialAdd: Boolean) {
+fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var profiles by remember { mutableStateOf<List<NewProfile>?>(null) }
@@ -907,6 +910,9 @@ fun NewProfilesContent(initialAdd: Boolean) {
     var addUrl by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<NewProfile?>(null) }
     var editing by remember { mutableStateOf<NewProfile?>(null) }
+    // 原版十区配置表单（ProfileEditPage）入口：非空时整面板替换订阅列表
+    var formProfile by remember { mutableStateOf<NewProfile?>(null) }
+    var resourcesFor by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var yaml by remember { mutableStateOf("") }
     var yamlBusy by remember { mutableStateOf(false) }
 
@@ -930,6 +936,14 @@ fun NewProfilesContent(initialAdd: Boolean) {
         }
     }
     LaunchedEffect(Unit) { load() }
+    // 底部编辑键直达：列表加载后自动打开当前启用配置的十区表单（只开一次）
+    var autoFormDone by remember { mutableStateOf(false) }
+    LaunchedEffect(profiles) {
+        if (autoForm && !autoFormDone && profiles != null) {
+            autoFormDone = true
+            profiles?.firstOrNull { it.active }?.let { formProfile = it }
+        }
+    }
 
     fun act(name: String, block: suspend () -> String) {
         if (busyName != null) return
@@ -1002,6 +1016,30 @@ fun NewProfilesContent(initialAdd: Boolean) {
                 }
             },
         )
+    }
+
+    resourcesFor?.let { (name, extend) ->
+        ResourcesPage(profile = name, extend = extend, onBack = { resourcesFor = null })
+        return
+    }
+    formProfile?.let { p ->
+        ProfileEditPage(
+            profile = Profile(p.name, p.active, "", p.updatedAt),
+            onBack = { formProfile = null; scope.launch { load() } },
+            onOpenYaml = { prof ->
+                editing = NewProfile(prof.name, prof.active, prof.updatedAt)
+                yaml = ""; yamlBusy = true
+                scope.launch {
+                    try {
+                        val data = Api.request("GET", "/api/profiles/" + Api.enc(prof.name) + "/raw")
+                        yaml = data.optString("content", "")
+                    } catch (e: Exception) { showErrorToast(context, e); editing = null }
+                    finally { yamlBusy = false }
+                }
+            },
+            onOpenResources = { name, extend -> resourcesFor = name to extend },
+        )
+        return
     }
 
     Column(
@@ -1118,6 +1156,7 @@ fun NewProfilesContent(initialAdd: Boolean) {
                                     "已更新"
                                 }
                             }
+                            Chip("配置表单", false) { formProfile = p }
                             Chip("编辑 YAML", false) {
                                 editing = p; yaml = ""; yamlBusy = true
                                 scope.launch {
@@ -1300,63 +1339,48 @@ fun NewProxiesContent(state: AppState) {
 
 @Composable
 fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        PanelCard {
-            Text(
-                if (state.running) "已连接" else "已停止",
-                fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain,
-            )
-            Text(
-                "${state.coreName} ${state.version} · ${modeLabel(state.mode)}模式 · 当前 ${state.nodeName}",
-                fontSize = 12.5.sp, color = TextSub, maxLines = 2,
-            )
+    var open by remember { mutableStateOf<String?>(null) }
+    @Composable fun row(id:String,glyph:String,color:Color,title:String,sub:String){
+        val isOpen=open==id
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable{open=if(isOpen)null else id}.padding(vertical=11.dp),verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(color),contentAlignment=Alignment.Center){Text(glyph,color=Color.White,fontSize=17.sp,fontWeight=FontWeight.Bold)}
+            Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)){Text(title,fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=TextMain);Text(sub,fontSize=11.5.sp,color=TextSub)}
+            Text(if(isOpen)"⌄" else "›",color=TextSub,fontSize=18.sp)
         }
-        PanelCard {
-            listOf(
-                Triple("cores", "内核管理", "切换 / 删除内核"),
-                Triple("traffic", "流量监控", "联通 / 电信用量"),
-                Triple("host", "覆写混淆", "自定义 Host 与 SNI"),
-                Triple("files", "文件管理", "App 数据目录"),
-                Triple("logs", "日志", "内核运行日志"),
-                Triple("conns", "活跃连接", "当前会话"),
-                Triple("profiles", "订阅", "配置列表与添加"),
-                Triple("proxies", "代理", "策略组与节点"),
-            ).forEachIndexed { idx, (panel, title, sub) ->
-                if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenPanel(panel) }.padding(vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
-                            .background(panelMeta(panel).color),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            panelMeta(panel).glyph, color = Color.White,
-                            fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                            color = TextMain,
-                        )
-                        Text(sub, fontSize = 11.5.sp, color = TextSub)
-                    }
-                    Text("›", color = TextSub, fontSize = 18.sp)
-                }
+        if(isOpen) Box(Modifier.padding(top=2.dp,bottom=12.dp)){
+            when(id){
+                "params"->KernelSettingsPage(state,{open=null},"params",true)
+                "dns"->KernelSettingsPage(state,{open=null},"dns",true)
+                "sniffer"->KernelSettingsPage(state,{open=null},"sniffer",true)
+                "perapp"->PerAppProxyPage(state,{open=null},true)
+                "options"->OptionsBody()
+                "cores"->NewCoresContent(true)
+                "general"->GeneralBody(true)
+                "theme"->ThemePage({open=null},true)
+                "about"->AboutPage({open=null},true)
             }
         }
-        Text(
-            "规则模式 / 接管方式 / TUN 栈在首页右下彩色圆里切换。",
-            fontSize = 11.5.sp, color = TextSub,
-        )
+    }
+    @Composable fun div(){Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))}
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("内核",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
+        PanelCard{
+            row("cores","▣",Color(0xFF475569),"内核管理","切换 / 删除内核")
+        }
+        Text("网络",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
+        PanelCard{
+            row("params","⚙",Color(0xFF64748B),"运行参数","端口、局域网、IPv6、日志");div()
+            row("dns","◎",Color(0xFF0EA5E9),"DNS 设置","Fake-IP、上游 DNS、域名策略");div()
+            row("sniffer","☰",Color(0xFF7C5CFC),"域名嗅探","TLS / HTTP / QUIC 域名");div()
+            row("perapp","▦",Color(0xFF0F766E),"分应用代理","全部 / 仅选中走 / 选中不走");div()
+            row("options","⚡",Color(0xFFF59E0B),"选项","跳过证书验证、阻止 QUIC、HTTP/2")
+        }
+        Text("常规",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
+        PanelCard{
+            row("general","▣",Color(0xFF475569),"启动与后台","自启动、自动运行、按需运行");div()
+            row("theme","●",Color(0xFF334155),"主题","背景图、透明度、深浅色");div()
+            row("about","i",Color(0xFF10B981),"关于","版本与免责声明")
+        }
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -1367,7 +1391,7 @@ private data class NewCore(
 )
 
 @Composable
-fun NewCoresContent() {
+fun NewCoresContent(embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var cores by remember { mutableStateOf<List<NewCore>?>(null) }
@@ -1425,7 +1449,9 @@ fun NewCoresContent() {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        // 塞进设置手风琴时外层已滚动，内层不能再套同向滚动（无限高度约束）
+        if (embedded) Modifier.fillMaxWidth()
+        else Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         PanelCard {
@@ -1495,6 +1521,183 @@ fun NewCoresContent() {
             }
         }
         Text("导入内核文件暂未迁入新面板。", fontSize = 11.5.sp, color = TextSub)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 实时流量
+// 新首页删掉的实时流量/出口/延迟/内存 CPU 在此面板，底部第三键（流量柱）打开；
+// 主页已有策略组，底部不再放代理。速率只在面板打开时每秒拉，关面板即停；
+// 出口/延迟保持手动刷新，不自动查（省电决定）。
+
+@Composable
+fun NewLiveContent(state: AppState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downRate by remember { mutableStateOf<Double?>(null) }
+    var upRate by remember { mutableStateOf<Double?>(null) }
+    var downTotal by remember { mutableStateOf(0.0) }
+    var upTotal by remember { mutableStateOf(0.0) }
+    var connCount by remember { mutableStateOf(0) }
+    var history by remember { mutableStateOf<List<Double>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var egress by remember { mutableStateOf<JSONObject?>(null) }
+    var egressBusy by remember { mutableStateOf(false) }
+    var latency by remember { mutableStateOf<JSONObject?>(null) }
+    var latencyBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        var prevDown: Double? = null
+        var prevUp: Double? = null
+        var prevAt = 0L
+        while (true) {
+            try {
+                val d = Api.request("GET", "/api/traffic-summary", timeoutMs = 4_000)
+                val down = d.optDouble("downloadTotal", 0.0)
+                val up = d.optDouble("uploadTotal", 0.0)
+                val now = System.currentTimeMillis()
+                val pd = prevDown
+                val pu = prevUp
+                if (pd != null && pu != null && prevAt > 0 && now > prevAt) {
+                    val sec = (now - prevAt) / 1000.0
+                    // 内核重启总量归零时差值为负，按 0 显示不跳负数
+                    val dr = ((down - pd) / sec).coerceAtLeast(0.0)
+                    downRate = dr
+                    upRate = ((up - pu) / sec).coerceAtLeast(0.0)
+                    history = (history + dr).takeLast(48)
+                }
+                prevDown = down; prevUp = up; prevAt = now
+                downTotal = down; upTotal = up
+                connCount = d.optInt("connections", 0)
+                error = null
+            } catch (e: Exception) {
+                error = friendlyError(e)
+            }
+            delay(1000)
+        }
+    }
+
+    val ov = state.overview
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!state.running) {
+            PanelCard { Text("内核未运行，启动后显示实时速率。", color = TextSub, fontSize = 14.sp) }
+        }
+        PanelCard {
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("↓ 下载", fontSize = 12.5.sp, color = TextSub)
+                    Text(
+                        downRate?.let { fmtBytes(it) + "/s" } ?: "—",
+                        fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Teal,
+                    )
+                    Text("累计 " + fmtBytes(downTotal), fontSize = 12.sp, color = TextSub)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("↑ 上传", fontSize = 12.5.sp, color = TextSub)
+                    Text(
+                        upRate?.let { fmtBytes(it) + "/s" } ?: "—",
+                        fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain,
+                    )
+                    Text("累计 " + fmtBytes(upTotal), fontSize = 12.sp, color = TextSub)
+                }
+            }
+            // 近 48 秒下载速率柱
+            val max = (history.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
+            Row(
+                Modifier.fillMaxWidth().height(64.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                if (history.isEmpty()) {
+                    Text("正在采样…", fontSize = 12.sp, color = TextSub)
+                } else {
+                    history.forEach { v ->
+                        Box(
+                            Modifier.weight(1f)
+                                .height((4 + 60 * (v / max)).toFloat().dp)
+                                .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                .background(Teal.copy(alpha = 0.75f))
+                        )
+                    }
+                }
+            }
+            Text(
+                "连接 $connCount 个" +
+                    (ov?.let {
+                        " · 内存 ${it.optLong("mem_mib", 0)} MB" +
+                            " · CPU ${String.format(java.util.Locale.US, "%.1f", it.optDouble("cpu", 0.0))}%"
+                    } ?: ""),
+                fontSize = 12.5.sp, color = TextSub,
+            )
+            if (error != null) Text(error!!, color = Color(0xFFE5484D), fontSize = 12.5.sp)
+        }
+        PanelCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("出口", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain,
+                    modifier = Modifier.weight(1f))
+                Chip(if (egressBusy) "查询中…" else "刷新", false) {
+                    if (!egressBusy) {
+                        egressBusy = true
+                        scope.launch {
+                            try {
+                                egress = Api.request("GET", "/api/egress?refresh=1", timeoutMs = 15_000)
+                            } catch (e: Exception) { showErrorToast(context, e) }
+                            finally { egressBusy = false }
+                        }
+                    }
+                }
+            }
+            val eg = egress
+            if (eg == null) {
+                Text("点刷新获取", fontSize = 13.5.sp, color = TextSub)
+            } else {
+                listOf("proxied" to "代理出口", "direct" to "直连出口").forEach { (key, label) ->
+                    val o = eg.optJSONObject(key)
+                    Text(
+                        label + "：" + (o?.optString("ip", "")?.ifBlank { "—" } ?: "—") +
+                            (o?.optString("label", "")?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                        fontSize = 13.5.sp, color = TextMain,
+                    )
+                }
+            }
+        }
+        PanelCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("延迟", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain,
+                    modifier = Modifier.weight(1f))
+                Chip(if (latencyBusy) "测速中…" else "测延迟", false) {
+                    if (!latencyBusy) {
+                        latencyBusy = true
+                        scope.launch {
+                            try {
+                                latency = Api.request("GET", "/api/latency", timeoutMs = 10_000)
+                            } catch (e: Exception) { showErrorToast(context, e) }
+                            finally { latencyBusy = false }
+                        }
+                    }
+                }
+            }
+            val la = latency
+            Row(Modifier.fillMaxWidth()) {
+                listOf("baidu" to "百度", "cloudflare" to "Cloudflare", "google" to "Google")
+                    .forEach { (key, label) ->
+                        Column(Modifier.weight(1f)) {
+                            Text(label, fontSize = 12.5.sp, color = TextSub)
+                            Text(
+                                when {
+                                    la == null -> "—"
+                                    la.isNull(key) -> "超时"
+                                    else -> "${la.optLong(key, 0)} ms"
+                                },
+                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                            )
+                        }
+                    }
+            }
+        }
         Spacer(Modifier.height(8.dp))
     }
 }

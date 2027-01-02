@@ -2576,7 +2576,7 @@ private fun OptSwitchRow(
 }
 
 @Composable
-private fun OptionsBody() {
+fun OptionsBody() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var ks by remember { mutableStateOf<JSONObject?>(null) }
@@ -2645,7 +2645,7 @@ private fun OptionsBody() {
 /** 常规内容本体：设置页手风琴展开区与独立子页共用，不带页头/滚动。
  *  embedded=true 时不重复「启动与后台」标题、不套内层白卡，直接铺在组卡里。 */
 @Composable
-private fun GeneralBody(embedded: Boolean = false) {
+fun GeneralBody(embedded: Boolean = false) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     var showOnDemand by remember { mutableStateOf(false) }

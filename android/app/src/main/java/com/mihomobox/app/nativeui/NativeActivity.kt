@@ -221,9 +221,9 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** 底部图标栏（截图样式）：编辑框铅笔 / ＋ / 流量柱 / 地球 / 列表箭头 / 蓝色风车。
+/** 底部图标栏 5 个（截图样式）：编辑框铅笔 / ＋ / 流量柱 / 地球 / 蓝色风车（设置）。
  *  纯图标无文字，Canvas 自绘，24 网格。 */
-enum class BottomIconKind { EDIT, PLUS, BARS, GLOBE, LIST, PINWHEEL }
+enum class BottomIconKind { EDIT, PLUS, BARS, GLOBE, PINWHEEL }
 
 @Composable
 fun BottomBarIcon(kind: BottomIconKind, modifier: Modifier = Modifier) {
@@ -289,12 +289,6 @@ fun BottomBarIcon(kind: BottomIconKind, modifier: Modifier = Modifier) {
                     move(4.6f, 15.8f)
                     quadraticTo(12f * u, 13.6f * u, 19.4f * u, 15.8f * u)
                 }
-            }
-            BottomIconKind.LIST -> {
-                line(4f, 6f, 20f, 6f, width = 2f * u)
-                line(4f, 12f, 20f, 12f, width = 2f * u)
-                line(4f, 18f, 14.5f, 18f, width = 2f * u)
-                path(fill = true) { move(16.5f, 15.2f); to(21f, 18f); to(16.5f, 20.8f); close() }
             }
             BottomIconKind.PINWHEEL -> {
                 // 蓝色三叶风车
@@ -610,7 +604,7 @@ fun AppShell(openPage: String? = null) {
     var panel by remember {
         mutableStateOf(
             when (openPage) {
-                "traffic", "host", "conns", "logs", "files", "cores" -> openPage
+                "traffic", "host", "conns", "logs", "files", "cores", "live" -> openPage
                 else -> null
             }
         )
@@ -759,25 +753,24 @@ fun AppShell(openPage: String? = null) {
     Scaffold(
         containerColor = Color.Transparent,
         bottomBar = {
-            // 底部导航只留上面那排图标栏（编辑/添加/代理/活跃/内核/设置，与磁贴不重复），
+            // 底部导航只留上面那排图标栏 5 个（编辑/添加/实时流量/活跃/设置，与磁贴/策略组不重复），
             // 最底原 UI 四页底栏已删；点按在新 UI 内开对应面板，关面板回首页。
             // 截图样式：白底大圆角悬浮条，纯图标无文字
-            // 编辑框铅笔 / ＋ / 流量柱 / 地球 / 列表箭头 / 蓝色风车
+            // 编辑框铅笔 / ＋ / 流量柱 / 地球 / 蓝色风车（设置）
             Row(
                 Modifier.fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .shadow(8.dp, RoundedCornerShape(36.dp))
-                    .clip(RoundedCornerShape(36.dp)).background(CardColor)
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .shadow(8.dp, RoundedCornerShape(40.dp))
+                    .clip(RoundedCornerShape(40.dp)).background(CardColor)
+                    .padding(horizontal = 12.dp, vertical = 18.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val items = listOf(
-                    Triple(BottomIconKind.EDIT, "编辑配置") { tab = Tab.HOME; panel = "profiles" },
+                    Triple(BottomIconKind.EDIT, "编辑配置") { tab = Tab.HOME; panel = "profiles-form" },
                     Triple(BottomIconKind.PLUS, "添加订阅") { tab = Tab.HOME; panel = "profiles-add" },
-                    Triple(BottomIconKind.BARS, "代理") { tab = Tab.HOME; panel = "proxies" },
+                    Triple(BottomIconKind.BARS, "实时流量") { tab = Tab.HOME; panel = "live" },
                     Triple(BottomIconKind.GLOBE, "活跃连接") { tab = Tab.HOME; panel = "conns" },
-                    Triple(BottomIconKind.LIST, "内核管理") { tab = Tab.HOME; panel = "cores" },
                     Triple(BottomIconKind.PINWHEEL, "设置") { tab = Tab.HOME; panel = "settings" },
                 )
                 items.forEach { (icon, label, action) ->
@@ -786,7 +779,7 @@ fun AppShell(openPage: String? = null) {
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        BottomBarIcon(icon, Modifier.size(27.dp))
+                        BottomBarIcon(icon, Modifier.size(32.dp))
                     }
                 }
             }
@@ -811,7 +804,7 @@ fun AppShell(openPage: String? = null) {
                             "自定义 Host" -> "host"
                             "活跃连接" -> "conns"
                             "日志" -> "logs"
-                            "编辑配置" -> "profiles"
+                            "编辑配置" -> "profiles-form"
                             "添加订阅" -> "profiles-add"
                             "设置" -> "settings"
                             else -> panel
@@ -1162,6 +1155,7 @@ private fun HomePage(
 
     val dark = LiveTheme.palette.dark
     var expandedGroup by remember { mutableStateOf<String?>(null) }
+    var showNodeList by remember { mutableStateOf(false) }
     var switching by remember { mutableStateOf<String?>(null) }
     // overview 每2秒轮询触发重组，这里直读预热缓存，组/选中随之刷新
     val groups = NativePageState.proxyGroupsCache ?: emptyList()
@@ -1232,23 +1226,74 @@ private fun HomePage(
                     }
                 }
             }
-            // 当前节点卡
-            Row(
+            // 节点列表卡：点开展开节点列表，点节点直接切换
+            // 主组优先取当前节点所在组；当前为 DIRECT/未连接时取国外代理，
+            // 再退到第一个有多个节点的组
+            val nodeGroup = groups.firstOrNull { it.now == state.nodeName && it.all.size > 1 }
+                ?: groups.firstOrNull { it.name == "国外代理" }
+                ?: groups.firstOrNull { it.all.size > 1 }
+            Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardColor)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
-                    .clickable { onOpenProxies() }.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .border(1.dp, GlassBorder, RoundedCornerShape(20.dp)).padding(14.dp),
             ) {
-                Box(
-                    Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF10B981)),
-                    contentAlignment = Alignment.Center,
-                ) { Text("→", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (state.running) state.nodeName else "未连接", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                    Text(activeProfile, fontSize = 13.sp, color = TextSub, maxLines = 1)
+                Row(
+                    Modifier.fillMaxWidth().clickable { showNodeList = !showNodeList },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF10B981)),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("→", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("节点列表", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+                        Text(
+                            (if (state.running) state.nodeName else "未连接") + " · " + activeProfile,
+                            fontSize = 13.sp, color = TextSub, maxLines = 1,
+                        )
+                    }
+                    Text(if (showNodeList) "▴" else "▾", fontSize = 18.sp, color = TextSub)
                 }
-                Text("›", fontSize = 22.sp, color = TextSub)
+                if (showNodeList) {
+                    Spacer(Modifier.height(10.dp))
+                    if (nodeGroup == null || nodeGroup.all.isEmpty()) {
+                        Text(
+                            if (state.running) "节点加载中…" else "内核未运行，启动后显示节点",
+                            color = TextSub, fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        nodeGroup.all.take(60).forEach { node ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .background(if (node == nodeGroup.now) SoftColor else Color.Transparent)
+                                    .clickable { selectNode(nodeGroup, node) }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    node, Modifier.weight(1f), fontSize = 14.sp,
+                                    color = TextMain, maxLines = 1,
+                                    fontWeight = if (node == nodeGroup.now) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                delays[node]?.let { d ->
+                                    Text(
+                                        when { d > 0 -> "$d ms"; d == -1 -> "测速中"; else -> "超时" },
+                                        fontSize = 12.sp, color = TextSub,
+                                    )
+                                }
+                                if (node == nodeGroup.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (nodeGroup.all.size > 60) {
+                            Text(
+                                "查看全部节点（共 ${nodeGroup.all.size} 个）›",
+                                color = TealDark, fontSize = 13.sp,
+                                modifier = Modifier.clickable { onOpenProxies() }.padding(10.dp),
+                            )
+                        }
+                    }
+                }
             }
             Text("策略组", fontSize = 14.sp, color = TextSub, fontWeight = FontWeight.SemiBold)
             Column(
