@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -382,10 +382,40 @@ func TestStructureEmptySectionSemantics(t *testing.T) {
 // 模式热切换：运行中 PATCH mode 存档 + 热转发内核 PATCH /configs，
 // 不重启；坏 mode 拒绝且不落盘；停机只存档。
 func TestModeHotSwitch(t *testing.T) {
-	var patched atomic.Value
+	// ctlPatchMode 现在 PATCH 后会回读 /configs 校验（0edc227 起），
+	// 单槽 atomic.Store 会被紧跟的 GET 覆盖，必须累积请求列表。
+	var reqMu sync.Mutex
+	var reqs []string
+	lastMode := ""
+	record := func(s string) { reqMu.Lock(); reqs = append(reqs, s); reqMu.Unlock() }
+	allReqs := func() string {
+		reqMu.Lock()
+		defer reqMu.Unlock()
+		return strings.Join(reqs, "\n")
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		patched.Store(r.Method + " " + r.URL.Path + " " + string(body))
+		record(r.Method + " " + r.URL.Path + " " + string(body))
+		// ctlPatchMode PATCH 后回读 GET /configs 校验真生效：
+		// 返回最近一次 PATCH 的 mode，否则校验失败走重启兜底。
+		if r.Method == http.MethodGet && r.URL.Path == "/configs" {
+			reqMu.Lock()
+			mode := lastMode
+			reqMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"mode":"` + mode + `"}`))
+			return
+		}
+		if r.Method == http.MethodPatch && r.URL.Path == "/configs" {
+			var p struct {
+				Mode string `json:"mode"`
+			}
+			if json.Unmarshal(body, &p) == nil && p.Mode != "" {
+				reqMu.Lock()
+				lastMode = p.Mode
+				reqMu.Unlock()
+			}
+		}
 		w.WriteHeader(204)
 	}))
 	defer srv.Close()
@@ -422,14 +452,14 @@ func TestModeHotSwitch(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if v, _ := patched.Load().(string); strings.Contains(v, `"mode":"global"`) {
-			if !strings.HasPrefix(v, "PATCH /configs ") {
+		if v := allReqs(); strings.Contains(v, `"mode":"global"`) {
+			if !strings.Contains(v, "PATCH /configs ") {
 				t.Fatalf("hot patch = %q", v)
 			}
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("kernel never got hot mode patch, got %v", patched.Load())
+			t.Fatalf("kernel never got hot mode patch, got %v", allReqs())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -438,7 +468,9 @@ func TestModeHotSwitch(t *testing.T) {
 	}
 	// 停机切模式：只存档不转发不报错
 	s.setRunning(false)
-	patched.Store("")
+	reqMu.Lock()
+	reqs = nil
+	reqMu.Unlock()
 	if code := patch(`{"mode":"direct"}`); code != 204 || s.savedMode() != "direct" {
 		t.Fatalf("stopped mode switch code=%d saved=%q", code, s.savedMode())
 	}

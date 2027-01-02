@@ -96,6 +96,9 @@ func structureTestState(t *testing.T, content string) (*appState, string) {
 	if err := os.WriteFile(profilePath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// 重置全局资源状态：前面的测试可能在 resData 里留了覆写，
+	// 不重置会污染本用例的 recompose（active.yaml 混入别人的覆写）。
+	initResources(configDir)
 	s := &appState{
 		profilesDir:  profilesDir,
 		configDir:    configDir,

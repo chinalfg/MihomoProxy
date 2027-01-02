@@ -1235,20 +1235,12 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	if _, ok := doc["ipv6"]; !ok {
 		doc["ipv6"] = true
 	}
-	// TUN 模式下 DNS 必须走内核，否则系统发往 172.19.0.2 / fdfe:dcba:9876::2 的查询无人应答。
-	dns, _ := doc["dns"].(map[string]any)
-	if dns == nil {
-		dns = map[string]any{}
-	}
 	// DNS 跟随配置：nameserver/enhanced-mode/fake-ip-range 等原样下发，
 	// 只强制 TUN 必需的 enable=true（配置写 enable:false 也强制开，
 	// 界面经 dns_enable_forced 明示，不静默）与缺省 listen。
 	// 不再注入内置 enhanced-mode/fake-ip 网段盖住配置。
-	dns["enable"] = true
-	if _, ok := dns["listen"]; !ok {
-		dns["listen"] = "127.0.0.1:1053"
-	}
-	doc["dns"] = dns
+	// 缺省补齐统一在下方 DNS 段做（此处不提前动 doc["dns"]，
+	// 避免 applyKernelSettings 基于半成品 DNS 做存档判定）。
 	for k, v := range opts.overrides {
 		doc[k] = v
 	}
@@ -1265,7 +1257,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	// 补 fake-ip（配置显式 redir-host/fake-ip:false 尊重不补），缺
 	// nameserver 补国内双上游，缺 fallback 补国外双上游。存档
 	// dns_enable:false 也不能关掉 TUN 必需的 DNS，最后强制开。
-	dns, _ = doc["dns"].(map[string]any)
+	dns, _ := doc["dns"].(map[string]any)
 	if dns == nil {
 		dns = map[string]any{}
 	}

@@ -159,14 +159,27 @@ func initResources(configDir string) {
 		loaded.Version = 1
 	}
 	resData = loaded
-	// 内置配置（免流/不免流）已删除：还选着它的直接清掉，
-	// 当前订阅/自己上传的配置原文生效，不再被内置完整配置盖住。
-	if ov := resData.GlobalOverride; ov != nil && (ov.Name == "免流" || ov.Name == "不免流") {
+	// 内置配置（免流/不免流）已删除：还选着它的直接清掉，当前订阅/
+	// 自己上传的配置原文生效，不再被内置完整配置盖住。识别按内容
+	// 头（旧内置 JS 的版本标记）而不是名字——用户自己写的覆写哪怕
+	// 恰好同名也绝不能清（TestLegacyOverrideMigration 明确保护）。
+	if ov := resData.GlobalOverride; ov != nil && isLegacyBuiltinOverride(ov) {
 		resData.GlobalOverride = nil
+		// 版本一并提到当前值，写盘固化清理结果，后续启动不再重复处理。
+		resData.Version = resourcesVersion
 		if raw, err := json.MarshalIndent(resData, "", "  "); err == nil {
 			_ = os.WriteFile(resPath, raw, 0o600)
 		}
 	}
+}
+
+// legacyBuiltinOverrideMark 旧内置覆写脚本（2026-12-25 全量版）的内容头。
+// 内置免流/不免流配置已删除，脚本引用的内置节点/组不复存在，残留
+// 选择按内容识别后清理；用户自定义内容不匹配标记，一律保留。
+const legacyBuiltinOverrideMark = "2026-12-25 全量版"
+
+func isLegacyBuiltinOverride(ov *GlobalOverride) bool {
+	return ov != nil && strings.Contains(ov.Content, legacyBuiltinOverrideMark)
 }
 
 func loadGlobalRules() []AddedRule {

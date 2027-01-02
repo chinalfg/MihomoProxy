@@ -488,7 +488,9 @@ func TestLegacyOverrideMigration(t *testing.T) {
 		t.Fatalf("user override was clobbered: %+v", ov)
 	}
 
-	// The real legacy builtin JS override still migrates to the full YAML config.
+	// The real legacy builtin JS override is now cleared on load: 内置
+	// 免流/不免流配置已删除，迁移目标不复存在，残留的旧内置脚本
+	// （按内容头识别）清掉，当前订阅原文生效。
 	dir2 := t.TempDir()
 	legacy := "// Mihomo 覆写脚本（2026-12-25 全量版）\nfunction main(config) {\n  const providersBase = {};\n  return config;\n}\n"
 	payload, _ := json.Marshal(map[string]any{
@@ -503,26 +505,30 @@ func TestLegacyOverrideMigration(t *testing.T) {
 	}
 	initResources(dir2)
 	ov = loadGlobalOverride()
-	if ov == nil || ov.Kind != "full" || !strings.Contains(ov.Content, "mixed-port") {
-		t.Fatalf("legacy builtin was not migrated: %+v", ov)
+	if ov != nil {
+		t.Fatalf("legacy builtin was not cleared: %+v", ov)
 	}
-	// Version is bumped so later starts never migrate again.
+	// Cleared state is persisted so later starts never migrate again.
 	var stored resourcesFile
 	storedRaw, err := os.ReadFile(filepath.Join(dir2, "resources.json"))
 	if err != nil {
-		t.Fatalf("read migrated file: %v", err)
+		t.Fatalf("read persisted file: %v", err)
 	}
 	if err := json.Unmarshal(storedRaw, &stored); err != nil {
-		t.Fatalf("decode migrated file: %v", err)
+		t.Fatalf("decode persisted file: %v", err)
 	}
 	if stored.Version != resourcesVersion {
 		t.Fatalf("stored version=%d, want %d", stored.Version, resourcesVersion)
 	}
+	if stored.GlobalOverride != nil {
+		t.Fatalf("cleared override leaked into stored file: %+v", stored.GlobalOverride)
+	}
 }
 
 func TestLegacyOverrideMigrationIgnoresVersionGate(t *testing.T) {
-	// 旧版曾把 version 写成 2 却留下旧内置 JS（或 kind 为空/YAML）：
-	// 只要内容仍被识别为旧内置脚本，就必须迁移，否则内置配置不会按预期生效。
+	// 旧版曾把 version 写成任意值却留下旧内置 JS（或 kind 为空/YAML）：
+	// 只要内容仍被识别为旧内置脚本，就必须清掉——内置配置已删除，
+	// 脚本引用的内置节点/组不复存在，留着只会让覆写悄悄不生效。
 	cases := []struct {
 		name string
 		kind string
@@ -547,8 +553,8 @@ func TestLegacyOverrideMigrationIgnoresVersionGate(t *testing.T) {
 			}
 			initResources(dir)
 			ov := loadGlobalOverride()
-			if ov == nil || ov.Kind != "full" || !strings.Contains(ov.Content, "mixed-port") {
-				t.Fatalf("legacy builtin was not migrated: %+v", ov)
+			if ov != nil {
+				t.Fatalf("legacy builtin was not cleared: %+v", ov)
 			}
 		})
 	}
