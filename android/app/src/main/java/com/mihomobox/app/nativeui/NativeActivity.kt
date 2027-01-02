@@ -1176,6 +1176,8 @@ private fun HomePage(
     }
 
     val dark = LiveTheme.palette.dark
+    // 写死黑字只适合浅色：深色跟主题主文字，浅色保持纯黑（用户定的黑色）
+    val ink = if (dark) TextMain else Color.Black
     var sheetGroup by remember { mutableStateOf<String?>(null) }
     var lastSheetGroup by remember { mutableStateOf<String?>(null) }
     var switching by remember { mutableStateOf<String?>(null) }
@@ -1310,13 +1312,13 @@ private fun HomePage(
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "策略组", fontSize = 14.sp, color = Color.Black,
+                    "策略组", fontSize = 14.sp, color = ink,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                 )
                 // 测速：纯文字，无图标无底色
                 Text(
                     if (testingAll) "测速中…" else "测速",
-                    fontSize = 12.sp, color = Color.Black, fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp, color = ink, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = !testingAll) { testAll() }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1326,7 +1328,7 @@ private fun HomePage(
                 Box {
                     Text(
                         "⋮",
-                        fontSize = 20.sp, color = Color.Black, fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp, color = ink, fontWeight = FontWeight.Bold,
                         modifier = Modifier.clip(RoundedCornerShape(8.dp))
                             .clickable { menuPage = null; menuOpen = true }
                             .padding(horizontal = 10.dp, vertical = 2.dp),
@@ -1365,18 +1367,18 @@ private fun HomePage(
                         if (page == null) {
                             pages.forEach { (key, label, _) ->
                                 DropdownMenuItem(
-                                    text = { Text(label, color = Color.Black) },
-                                    trailingIcon = { Text("›", color = Color.Black) },
+                                    text = { Text(label, color = ink) },
+                                    trailingIcon = { Text("›", color = ink) },
                                     onClick = { menuPage = key },
                                 )
                             }
                             HorizontalDivider(color = BorderColor)
                             DropdownMenuItem(
-                                text = { Text("⊘  隐藏超时代理", color = Color.Black) },
+                                text = { Text("⊘  隐藏超时代理", color = ink) },
                                 trailingIcon = {
                                     if (hideTimeout) Icon(
                                         Icons.Filled.Check, contentDescription = "已开启",
-                                        tint = Color.Black, modifier = Modifier.size(18.dp),
+                                        tint = ink, modifier = Modifier.size(18.dp),
                                     )
                                 },
                                 onClick = {
@@ -1386,17 +1388,17 @@ private fun HomePage(
                             )
                         } else {
                             DropdownMenuItem(
-                                text = { Text("‹  返回", color = Color.Black) },
+                                text = { Text("‹  返回", color = ink) },
                                 onClick = { menuPage = null },
                             )
                             HorizontalDivider(color = BorderColor)
                             page.third.forEach { (value, label) ->
                                 DropdownMenuItem(
-                                    text = { Text(label, color = Color.Black) },
+                                    text = { Text(label, color = ink) },
                                     trailingIcon = {
                                         if (current(page.first) == value) Icon(
                                             Icons.Filled.Check, contentDescription = "当前",
-                                            tint = Color.Black, modifier = Modifier.size(18.dp),
+                                            tint = ink, modifier = Modifier.size(18.dp),
                                         )
                                     },
                                     onClick = {
@@ -1507,7 +1509,7 @@ private fun HomePage(
     ) {
         Box(Modifier.fillMaxSize()) {
             Box(
-                Modifier.fillMaxSize().background(Color(0xFFF4F8F6).copy(alpha = 0.55f))
+                Modifier.fillMaxSize().background(if (dark) Color.Black.copy(alpha = 0.45f) else Color(0xFFF4F8F6).copy(alpha = 0.55f))
                     .clickable { onShowModeSheetChange(false) }
             )
             // (半径dp, 角度° 0=西 45=西北 90=北, 标签, 是否选中, 点击)
@@ -1554,7 +1556,7 @@ private fun HomePage(
         }
     }
 
-    // 策略组底部弹窗选节点（截图样式）：点组从底部上滑白底圆角弹窗，
+    // 策略组底部弹窗选节点（截图样式）：点组从底部上滑圆角弹窗（底色跟主题：浅色白、深色深卡色，免得深色浅字落在白底上），
     // 标题组名+右上×，节点单列行（当前青字加粗+✓，右侧延迟色点+ms），
     // 点节点切换并关弹窗，点遮罩/×/返回关闭；排序/隐藏超时/布局仍生效
     // （布局双/三列时弹窗内分列 NodeCell）。
@@ -1578,19 +1580,19 @@ private fun HomePage(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .heightIn(max = 620.dp)
                         .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                        .background(Color.White)
+                        .background(if (dark) LiveTheme.palette.card else Color.White)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(g.name, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                            color = Color.Black, modifier = Modifier.weight(1f), maxLines = 1)
+                            color = ink, modifier = Modifier.weight(1f), maxLines = 1)
                         Box(
                             Modifier.size(38.dp).clip(CircleShape)
-                                .background(Color(0xFFF0F4F2))
+                                .background(TileColor)
                                 .clickable { sheetGroup = null },
                             contentAlignment = Alignment.Center,
-                        ) { Text("×", fontSize = 20.sp, color = Color.Black) }
+                        ) { Text("×", fontSize = 20.sp, color = ink) }
                     }
                     Spacer(Modifier.height(8.dp))
                     val shownNodes = sortNodes(
@@ -1614,7 +1616,7 @@ private fun HomePage(
                                     Text(
                                         node, fontSize = 17.sp, maxLines = 1,
                                         fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isNow) Color(0xFF0F766E) else Color.Black,
+                                        color = if (isNow) TealDark else ink,
                                         modifier = Modifier.weight(1f),
                                     )
                                     delays[node]?.takeIf { it > 0 }?.let { d ->
@@ -1632,7 +1634,7 @@ private fun HomePage(
                                     if (isNow) {
                                         Spacer(Modifier.width(10.dp))
                                         Icon(Icons.Filled.Check, contentDescription = "当前",
-                                            tint = Color(0xFF0F766E), modifier = Modifier.size(22.dp))
+                                            tint = TealDark, modifier = Modifier.size(22.dp))
                                     }
                                 }
                             }

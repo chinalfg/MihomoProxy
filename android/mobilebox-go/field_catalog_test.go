@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -254,5 +255,96 @@ func TestFieldCatalogEndpoint(t *testing.T) {
 	}
 	if cat.Version != 1 || len(cat.Sections) != 10 {
 		t.Fatalf("version=%d sections=%d, want 1/10", cat.Version, len(cat.Sections))
+	}
+}
+
+// TestFieldCatalogAuditCompletions 审计补齐项回归：缺失字段/错键/标注别再丢。
+func TestFieldCatalogAuditCompletions(t *testing.T) {
+	sections := loadCatalog(t)
+	proxies := sections["proxies"]
+	keysOf := func(groups []catalogGroup) map[string]catalogField {
+		out := map[string]catalogField{}
+		var walk func(gs []catalogGroup)
+		walk = func(gs []catalogGroup) {
+			for _, g := range gs {
+				for _, f := range g.Fields {
+					if _, dup := out[f.Key]; !dup {
+						out[f.Key] = f
+					}
+					walk(f.Groups)
+				}
+			}
+		}
+		walk(groups)
+		return out
+	}
+	// cns 整个协议 + wireguard 必填 ip/ipv6/preshared-key
+	cns, ok := proxies.Protocols["cns"]
+	if !ok {
+		t.Fatal("缺协议 cns")
+	}
+	for _, k := range []string{"server", "port", "key", "password", "flag", "headers", "servername"} {
+		if _, ok := keysOf(cns.Groups)[k]; !ok {
+			t.Errorf("cns 缺字段 %s", k)
+		}
+	}
+	wg := keysOf(proxies.Protocols["wireguard"].Groups)
+	for _, k := range []string{"ip", "ipv6", "preshared-key"} {
+		if _, ok := wg[k]; !ok {
+			t.Errorf("wireguard 缺字段 %s", k)
+		}
+	}
+	if _, bad := wg["pre-shared-key"]; bad {
+		t.Error("wireguard 不应再有 pre-shared-key（内核键 preshared-key）")
+	}
+	// vmess 错键 cipher 已改 security
+	vm := keysOf(proxies.Protocols["vmess"].Groups)
+	if _, ok := vm["security"]; !ok {
+		t.Error("vmess 缺 security")
+	}
+	if _, bad := vm["cipher"]; bad {
+		t.Error("vmess 不应再有 cipher 错键")
+	}
+	// shadow-tls-opts 五协议 + sni/servername
+	for _, p := range []string{"ss", "vmess", "vless", "trojan", "anytls"} {
+		if _, ok := keysOf(proxies.Protocols[p].Groups)["shadow-tls-opts"]; !ok {
+			t.Errorf("%s 缺 shadow-tls-opts", p)
+		}
+	}
+	for _, p := range []string{"vmess", "vless"} {
+		if _, ok := keysOf(proxies.Protocols[p].Groups)["sni"]; !ok {
+			t.Errorf("%s 缺 sni", p)
+		}
+	}
+	for _, p := range []string{"trojan", "anytls"} {
+		if _, ok := keysOf(proxies.Protocols[p].Groups)["servername"]; !ok {
+			t.Errorf("%s 缺 servername", p)
+		}
+	}
+	// smart 组类型
+	foundSmart := false
+	for _, f := range keysOf(sections["proxy-groups"].Groups) {
+		for _, o := range f.Options {
+			if o.Value == "smart" {
+				foundSmart = true
+			}
+		}
+	}
+	if !foundSmart {
+		t.Error("proxy-groups type 缺 smart")
+	}
+	// 未实现标注：openvpn/tailscale/reject 协议 desc 必须明示
+	for _, p := range []string{"openvpn", "tailscale", "reject"} {
+		// catalogSection.Protocols 的测试结构体未含 Desc，这里只查协议存在；
+		// desc 文案由 JSON 原文检查兜底。
+		if _, ok := proxies.Protocols[p]; !ok {
+			t.Errorf("缺协议 %s", p)
+		}
+	}
+	for _, frag := range []string{"未实现 OpenVPN", "未实现 Tailscale", "未实现 reject",
+		"override-expr", "store-fake-ip", "only-tcp", "traffic-pattern", "del-host"} {
+		if !strings.Contains(string(fieldCatalogJSON), frag) {
+			t.Errorf("field_catalog.json 缺 %q", frag)
+		}
 	}
 }

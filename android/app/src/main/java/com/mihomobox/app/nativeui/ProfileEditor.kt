@@ -213,7 +213,7 @@ private class CatField(
 
 private class CatGroup(val title: String, val fields: List<CatField>)
 
-private class CatProtocol(val label: String, val groups: List<CatGroup>)
+private class CatProtocol(val label: String, val groups: List<CatGroup>, val desc: String = "")
 
 private class CatRuleType(
     val value: String,
@@ -243,9 +243,13 @@ private class FieldCatalog(val sections: Map<String, CatSection>) {
     fun protocolLabel(type: String): String =
         sections["proxies"]?.protocols?.get(type)?.label?.ifBlank { type } ?: type
 
+    fun protocolDesc(type: String): String =
+        sections["proxies"]?.protocols?.get(type)?.desc ?: ""
+
     fun protocolOptions(): List<CatOption> =
         sections["proxies"]?.protocols?.map { (k, v) ->
-            CatOption(k, v.label.ifBlank { k })
+            // desc 带未实现/受限标注（如 openvpn 未实现、ssr 受限集），选项弹窗小字显示。
+            CatOption(k, v.label.ifBlank { k }, v.desc)
         } ?: emptyList()
 
     /**
@@ -343,7 +347,7 @@ private fun parseCatSection(o: JObj): CatSection {
     val protocolsObj = o.get("protocols") as? JObj
     val protocols = protocolsObj?.entries?.mapNotNull { (k, v) ->
         val po = v as? JObj ?: return@mapNotNull null
-        k to CatProtocol(po.str("label").ifBlank { k }, catGroupsOf(po))
+        k to CatProtocol(po.str("label").ifBlank { k }, catGroupsOf(po), po.str("desc"))
     }?.toMap() ?: emptyMap()
     val ruleTypes = ((o.get("types") as? JArr)?.items ?: emptyList())
         .mapNotNull { item ->
@@ -383,7 +387,88 @@ private fun parseFieldCatalog(root: JObj): FieldCatalog? {
     val sections = sectionsObj.entries.mapNotNull { (k, v) ->
         (v as? JObj)?.let { k to parseCatSection(it) }
     }.toMap()
-    return if (sections.isEmpty()) null else FieldCatalog(sections)
+    return if (sections.isEmpty()) null else patchFieldCatalog(FieldCatalog(sections))
+}
+
+/**
+ * 目录补丁：后端目录缺失的全局字段在此补齐（inbound-tfo /
+ * inbound-mptcp / external-ui-name），xhttp-opts 说明统一标注
+ * 已实现。后端日后补上同名字段时不重复添加，xhttp-opts 只改
+ * desc 不动其余属性。
+ */
+private fun patchFieldCatalog(catalog: FieldCatalog): FieldCatalog {
+    fun patchField(field: CatField): CatField {
+        val groups = field.groups.map { g -> CatGroup(g.title, g.fields.map(::patchField)) }
+        return if (field.key == "xhttp-opts") {
+            CatField(
+                key = field.key,
+                label = field.label,
+                desc = "XHTTP 传输选项（已实现：stream-one/stream-up/packet-up 等模式可用）",
+                type = field.type,
+                options = field.options,
+                groups = groups,
+                itemType = field.itemType,
+                placeholder = field.placeholder,
+            )
+        } else if (groups !== field.groups) {
+            CatField(
+                field.key, field.label, field.desc, field.type,
+                field.options, groups, field.itemType, field.placeholder,
+            )
+        } else {
+            field
+        }
+    }
+    fun patchGroups(groups: List<CatGroup>): List<CatGroup> =
+        groups.map { g -> CatGroup(g.title, g.fields.map(::patchField)) }
+
+    val sections = catalog.sections.mapValues { (_, sec) ->
+        CatSection(
+            groups = patchGroups(sec.groups),
+            commonGroups = patchGroups(sec.commonGroups),
+            protocols = sec.protocols.mapValues { (_, proto) ->
+                CatProtocol(proto.label, patchGroups(proto.groups), proto.desc)
+            },
+            ruleTypes = sec.ruleTypes,
+            ruleOptions = sec.ruleOptions,
+            ref = sec.ref,
+        )
+    }.toMutableMap()
+
+    // 全局区补齐缺失字段。
+    val global = sections["global"] ?: CatSection()
+    val existing = global.groups.flatMap { it.fields }.map { it.key }.toSet()
+    val missing = listOf(
+        CatField(
+            key = "inbound-tfo",
+            label = "入站 TCP Fast Open",
+            desc = "入站监听启用 TCP Fast Open（TCP_FASTOPEN）",
+            type = "bool3",
+        ),
+        CatField(
+            key = "inbound-mptcp",
+            label = "入站 Multipath TCP",
+            desc = "入站监听启用 Multipath TCP（MPTCP）",
+            type = "bool3",
+        ),
+        CatField(
+            key = "external-ui-name",
+            label = "外部 UI 名称",
+            desc = "外部控制面板 UI 的名称（external-ui 目录下的面板名）",
+            type = "text",
+        ),
+    ).filter { it.key !in existing }
+    if (missing.isNotEmpty()) {
+        sections["global"] = CatSection(
+            groups = global.groups + CatGroup("入站与界面", missing),
+            commonGroups = global.commonGroups,
+            protocols = global.protocols,
+            ruleTypes = global.ruleTypes,
+            ruleOptions = global.ruleOptions,
+            ref = global.ref,
+        )
+    }
+    return FieldCatalog(sections)
 }
 
 /** 标量值转展示/比对文本（select 选项 value 都是字符串）。 */
@@ -880,7 +965,13 @@ internal fun ProfileEditPage(
     // 不整页重建；分区草稿以新基准重建，
     // 防旧草稿保存时覆盖刚粘贴的内容。
     yamlSavedEpoch: Int = 0,
+    // 文件管理模式：filePath 非空时同一套十区表单编辑数据目录里的
+    // yaml 文件，保存回原文件（不重启内核、不走订阅修改层）；
+    // profile 仅占位传文件名。
+    filePath: String? = null,
 ) {
+    val fileMode = filePath != null
+    val cacheKey = if (filePath != null) "file:$filePath" else profile.name
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -895,10 +986,10 @@ internal fun ProfileEditPage(
 
     // SWR：先显进程缓存的旧结构，后台 loadStructure 刷新替换
     var structure by remember {
-        mutableStateOf(StructureCache.get(profile.name)?.data)
+        mutableStateOf(StructureCache.get(cacheKey)?.data)
     }
     var structureFresh by remember {
-        mutableStateOf(StructureCache.fresh(profile.name))
+        mutableStateOf(StructureCache.fresh(cacheKey))
     }
     var structureError by remember { mutableStateOf<String?>(null) }
     var structureBusy by remember { mutableStateOf(false) }
@@ -916,16 +1007,21 @@ internal fun ProfileEditPage(
     suspend fun loadStructure() {
         // 缓存过期或期间有写操作（保存/更新后）：刷新完成前不放行
         // 进分区编辑，防拿旧草稿保存覆盖新值；展示仍用旧结构秒显。
-        if (!StructureCache.fresh(currentName)) structureFresh = false
+        if (!StructureCache.fresh(cacheKey)) structureFresh = false
         structureBusy = true
         try {
             val text = Api.requestText(
-                "GET", "/api/profiles/" + Api.enc(currentName) + "/structure",
+                "GET",
+                if (filePath != null) {
+                    "/api/files/structure?path=" + Api.enc(filePath)
+                } else {
+                    "/api/profiles/" + Api.enc(currentName) + "/structure"
+                },
                 timeoutMs = 15_000,
             )
             val parsed = parseStructure(parseJVal(text) as JObj)
             structure = parsed
-            StructureCache.put(currentName, parsed)
+            StructureCache.put(cacheKey, parsed)
             structureFresh = true
             structureError = null
         } catch (e: Exception) {
@@ -985,7 +1081,11 @@ internal fun ProfileEditPage(
             try {
                 val text = Api.requestText(
                     "POST",
-                    "/api/profiles/" + Api.enc(currentName) + "/structure/undo",
+                    if (filePath != null) {
+                        "/api/files/structure/undo?path=" + Api.enc(filePath)
+                    } else {
+                        "/api/profiles/" + Api.enc(currentName) + "/structure/undo"
+                    },
                     // 后端等内核重启完成才回报，超时给足 60s
                     "{}", 60_000,
                 )
@@ -994,7 +1094,7 @@ internal fun ProfileEditPage(
                     ?.mapNotNull { (it as? JStr)?.value } ?: emptyList())
                 Toast.makeText(
                     context,
-                    if (out.bool("restarted")) "已撤销并重启内核" else "已撤销上一次保存",
+                    if (fileMode) "已撤销，文件恢复到上次保存前" else if (out.bool("restarted")) "已撤销并重启内核" else "已撤销上一次保存",
                     Toast.LENGTH_SHORT,
                 ).show()
                 if (warnings.isNotEmpty()) {
@@ -1123,6 +1223,10 @@ internal fun ProfileEditPage(
             key(section.key, reloadEpoch) {
                 SectionEditPage(
                     profileName = currentName,
+                    saveUrl = filePath?.let {
+                        "/api/files/structure?path=" + Api.enc(it)
+                    },
+                    fileMode = fileMode,
                     meta = section,
                     initial = data.sections.get(section.key)?.deepCopy() ?: JNull,
                     effective = data.effective,
@@ -1142,7 +1246,7 @@ internal fun ProfileEditPage(
                     onSaved = { warnings, restarted, saveNotes ->
                         Toast.makeText(
                             context,
-                            if (restarted) "已保存并重启内核" else "已保存",
+                            if (fileMode) "已保存回文件" else if (restarted) "已保存并重启内核" else "已保存",
                             Toast.LENGTH_SHORT,
                         ).show()
                         // 后端回的 notes（如条目配额/拉取结果）逐条展示，
@@ -1171,6 +1275,10 @@ internal fun ProfileEditPage(
     // 本地直连拉取（不经任何代理、不用先挂代理），更新后重读表单。
     // 以前这里只是 loadStructure 重读表单，用户误认已更新。
     fun refreshSubscription() {
+        if (fileMode) {
+            scope.launch { loadStructure() }
+            return
+        }
         if (refreshBusy || refreshAllBusy) return
         refreshBusy = true
         scope.launch {
@@ -1288,16 +1396,25 @@ internal fun ProfileEditPage(
         }
     }
 
+
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
         EditorTopBar(
             title = currentName,
-            subtitle = "编辑订阅" +
-                (if (structure?.active == true) " · 使用中" else "") +
-                " · 点标题改名",
+            subtitle = if (fileMode) {
+                "文件管理 · 配置表单 · 保存回文件"
+            } else {
+                "编辑订阅" +
+                    (if (structure?.active == true) " · 使用中" else "") +
+                    " · 点标题改名"
+            },
             onBack = onBack,
-            onTitleClick = {
-                renameText = currentName
-                showRename = true
+            onTitleClick = if (fileMode) {
+                null
+            } else {
+                {
+                    renameText = currentName
+                    showRename = true
+                }
             },
         ) {
             // 右上刷新 = 更新本条订阅（直连），不是重读表单；
@@ -1368,10 +1485,38 @@ internal fun ProfileEditPage(
                     }
                 }
                 val eff = structure?.effective
-                if (eff != null && eff.showOverrideNotice && eff.warnings.isNotEmpty()) {
+                if (eff != null && eff.showOverrideNotice) {
+                    // 有覆写/resources 注入：说明生效配置与原文的区别，
+                    // 注入项只读、去覆写里改；跳转复用下方 jumpRow 的回调。
+                    val who = when {
+                        eff.overrideName.isNotBlank() && eff.overrideKind.isNotBlank() ->
+                            "${eff.overrideName}·${eff.overrideKind}"
+                        eff.overrideName.isNotBlank() -> eff.overrideName
+                        eff.overrideKind.isNotBlank() -> "覆写·${eff.overrideKind}"
+                        eff.resourcesPresent && !eff.overridePresent -> "配置资源"
+                        else -> "覆写"
+                    }
                     Spacer(Modifier.height(8.dp))
-                    NoticeBox(eff.warnings, danger = false)
+                    NoticeBox(
+                        listOf(
+                            "当前生效配置含覆写注入（$who）：表单编辑的是订阅原文，" +
+                                "注入的节点/集合/组只读显示，去覆写里改",
+                        ) + eff.warnings,
+                        danger = false,
+                    )
                     Spacer(Modifier.height(4.dp))
+                } else {
+                    Text(
+                        if (fileMode) {
+                            "按区可视化编辑这个文件，改动先落草稿，进分区页点保存才写回原文件；" +
+                                "保存不重启内核。"
+                        } else {
+                            "按区可视化编辑订阅原文，改动先落草稿，进分区页点保存才写回；" +
+                                "本地改动会在更新订阅后自动重放。"
+                        },
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    )
                 }
                 // 表单顶部按钮行：编辑 YAML / 覆写 / 全部更新。
                 // 订阅链接不在表单里填，去代理集合区新增条目填 url。
@@ -1411,6 +1556,11 @@ internal fun ProfileEditPage(
                             )
                         }
                     }
+                    if (fileMode) {
+                        topBtn("refresh", "刷新表单", busy = structureBusy) {
+                            scope.launch { loadStructure() }
+                        }
+                    } else {
                     topBtn("code", "编辑 YAML") { openYamlFromEditor() }
                     topBtn(
                         "resource",
@@ -1425,7 +1575,22 @@ internal fun ProfileEditPage(
                         if (refreshAllBusy) "更新中…" else "全部更新",
                         busy = refreshAllBusy,
                     ) { refreshAll() }
+                    }
                 }
+                Text(
+                    if (fileMode) {
+                        "订阅链接去「代理集合」区新增条目、url 填订阅链接即可" +
+                            "（proxy 没填保存时自动写 DIRECT 直连）；" +
+                            "保存后写回原文件。"
+                    } else {
+                        "订阅链接去「代理集合」区新增条目、url 填订阅链接即可" +
+                            "（proxy 没填保存时自动写 DIRECT 直连）；" +
+                            "右上刷新=更新本条订阅、全部更新=更新所有配置，" +
+                            "都是本地直连拉取，不用先挂代理。"
+                    },
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
                 if (structure?.effective?.overrideEnabled == true) {
                     TextButton(
                         enabled = !overrideBusy,
@@ -1535,6 +1700,8 @@ internal fun ProfileEditPage(
 @Composable
 private fun SectionEditPage(
     profileName: String,
+    saveUrl: String? = null,
+    fileMode: Boolean = false,
     meta: SectionMeta,
     initial: JVal,
     effective: EffectiveData,
@@ -1634,13 +1801,34 @@ private fun SectionEditPage(
         // 原本未设置、点进来建的空容器，空着返回删键回未设置
         top.cleanupIfEmpty?.invoke()
     }
+    // DNS/嗅探来源明示：App 设置或覆写盖住时，表单保存会自动切回跟随配置（覆写需去覆写改）。
+    val sourceNotice: String? = if (fileMode) {
+        when (meta.key) {
+            "dns", "sniffer" ->
+                "文件模式：保存只写回文件。"
+            else -> null
+        }
+    } else when (meta.key) {
+        "dns" -> when (effective.dnsSource) {
+            "app" -> "当前生效：App DNS 设置（盖住订阅配置）。在此保存将自动切回跟随配置，改动才生效。"
+            "override" -> "当前生效：覆写 DNS（盖住订阅配置）。在此保存订阅 DNS 不会生效，去覆写里改 dns 段。"
+            else -> "当前生效：跟随配置，保存后重启内核生效。" +
+                if (effective.dnsEnableForced) "配置 enable:false 已被 TUN 强制开启。" else ""
+        }
+        "sniffer" -> when (effective.snifferSource) {
+            "app" -> "当前生效：App 嗅探设置（盖住订阅配置）。在此保存将自动切回跟随配置。"
+            "override" -> "当前生效：覆写嗅探（盖住订阅配置）。在此保存不会生效，去覆写里改。"
+            else -> "当前生效：跟随配置，保存后重启内核生效。"
+        }
+        else -> null
+    }
     // 覆写注入/运行时只读区（列表下方，不进草稿）：proxies 恒显示
     // （含内核未运行提示），其余区有注入（或运行时组）才显示。
     val readOnlyFooter: (@Composable (String) -> Unit)? =
-        if (meta.key == "proxies" ||
+        if (!fileMode && (meta.key == "proxies" ||
             effective.injected[meta.key]?.isNotEmpty() == true ||
             (meta.key == "proxy-groups" && effective.runtimePresent &&
-                effective.runtimeGroups.isNotEmpty())
+                effective.runtimeGroups.isNotEmpty()))
         ) {
             { q -> ReadOnlyEffectiveFooter(meta, effective, q) }
         } else null
@@ -1676,7 +1864,7 @@ private fun SectionEditPage(
                 }
                 val text = Api.requestText(
                     "PUT",
-                    "/api/profiles/" + Api.enc(profileName) + "/structure",
+                    saveUrl ?: ("/api/profiles/" + Api.enc(profileName) + "/structure"),
                     body.toJson(), 60_000,
                 )
                 val out = parseJVal(text) as JObj
@@ -1812,6 +2000,14 @@ private fun SectionEditPage(
                     NoticeBox(saveErrors, danger = true)
                     Spacer(Modifier.height(10.dp))
                 }
+                if (meta.key == "proxy-providers") {
+                    Text(
+                        "订阅条目：type 选 http、url 填订阅链接即可，" +
+                            "保存后按提示看配额/拉取结果；代理组 use 选本条目名即可用。",
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                }
                 if (catalogNotice != null) {
                     CatalogNoticeBox()
                     Spacer(Modifier.height(10.dp))
@@ -1925,6 +2121,10 @@ private fun SectionEditPage(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
         }
+        if (sourceNotice != null) {
+            NoticeBox(listOf(sourceNotice), danger = false)
+            Spacer(Modifier.height(10.dp))
+        }
         if (catalogNotice != null) {
             CatalogNoticeBox()
             Spacer(Modifier.height(10.dp))
@@ -1948,6 +2148,16 @@ private fun SectionEditPage(
                     Text(
                         if (wasNull) "「${meta.title}」未配置" else "已标记删除整区",
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                    )
+                    Text(
+                        if (wasNull) {
+                            "订阅原文里没有 ${meta.key} 区。添加后在草稿里编辑，保存才写回。"
+                        } else {
+                            "点顶栏保存后，${meta.key} 整区将从订阅原文删除；" +
+                                "也可以恢复草稿继续编辑。"
+                        },
+                        fontSize = 13.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3090,6 +3300,20 @@ private fun CatalogObjFields(
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
+                        Text(
+                            "协议在新建时选定，已有条目不可改；换协议请新建条目",
+                            fontSize = 12.sp, color = TextSub,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        // 协议级标注（未实现/受限集）必须看得见，不留假开关装活。
+                        val protoDesc = catalog.protocolDesc(typeValue)
+                        if (protoDesc.isNotBlank()) {
+                            Text(
+                                protoDesc,
+                                fontSize = 12.sp, color = TextSub,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                     }
                     Spacer(Modifier.width(10.dp))
                     Box(
@@ -3222,6 +3446,11 @@ private fun CatalogObjFields(
                 "其他字段", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 color = TextSub,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+            )
+            Text(
+                "目录外字段，保留原文，可编辑可删",
+                fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.padding(start = 4.dp),
             )
             unknownKeys.forEach { k ->
                 key("unknown-$k") {
@@ -4132,6 +4361,12 @@ private fun ReadOnlyEffectiveFooter(
                     "覆写注入（只读）", fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold, color = TextMain,
                 )
+                Text(
+                    "共 ${injected.size} 个，由覆写注入、表单里改不了，" +
+                        "去「覆写与扩展」里修改。",
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
                 Spacer(Modifier.height(8.dp))
                 if (shown.isEmpty()) {
                     Text("没有匹配「$q」的注入条目。", fontSize = 13.sp, color = TextSub)
@@ -4172,6 +4407,11 @@ private fun ReadOnlyEffectiveFooter(
                         "运行时节点（只读）", fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold, color = TextMain,
                     )
+                    Text(
+                        "内核未运行/暂无运行时数据，启动后显示实际节点。",
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
                 } else {
                     val nodes = effective.runtimeNodes
                     val shown = if (q.isBlank()) nodes
@@ -4180,6 +4420,17 @@ private fun ReadOnlyEffectiveFooter(
                         "运行时节点（只读，共 ${effective.runtimeNodeCount}）",
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         color = TextMain,
+                    )
+                    Text(
+                        buildString {
+                            append("内核当前实际节点（含覆写注入与集合展开），只读。")
+                            if (q.isNotBlank()) append("搜索匹配 ${shown.size} 个。")
+                            if (effective.runtimeNodeCount > nodes.size) {
+                                append("仅显示前 ${nodes.size} 个。")
+                            }
+                        },
+                        fontSize = 12.sp, color = TextSub,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                     Spacer(Modifier.height(8.dp))
                     if (shown.isEmpty()) {
@@ -4217,6 +4468,11 @@ private fun ReadOnlyEffectiveFooter(
                 Text(
                     "运行时组（只读，共 ${groups.size}）", fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold, color = TextMain,
+                )
+                Text(
+                    "内核当前实际代理组（含覆写注入），只读。",
+                    fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 if (shown.isEmpty()) {
@@ -4340,6 +4596,10 @@ private fun EntryListEditor(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    Text(
+                        "先建 name+type 最小条目，添加后点进条目补齐其余字段，保存才写回。",
+                        fontSize = 12.sp, color = TextSub,
+                    )
                 }
             },
             confirmButton = {
@@ -4430,6 +4690,13 @@ private fun EntryListEditor(
                     color = Color.White,
                 )
             }
+        }
+        if (searching) {
+            Text(
+                "搜索中：排序按钮已停用，清空搜索后可排序",
+                fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
         Spacer(Modifier.height(10.dp))
         if (filtered.isEmpty()) {
@@ -4595,6 +4862,17 @@ private fun MapEntryListEditor(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Text(
+                            "订阅直接在这里加：名称随便起，type 选 http，" +
+                                "url 填订阅链接即可，默认本地直连拉取（proxy: DIRECT），没挂代理也能拉/刷新。添加后进条目页点保存写回，" +
+                                "保存后按提示看配额/拉取结果。",
+                            fontSize = 12.sp, color = TextSub,
+                        )
+                    } else {
+                        Text(
+                            "添加后点进条目补齐字段，保存才写回。",
+                            fontSize = 12.sp, color = TextSub,
+                        )
                     }
                 }
             },
@@ -4725,6 +5003,14 @@ private fun MapEntryListEditor(
     }
 
     Column(modifier) {
+        if (meta.key == "proxy-providers") {
+            Text(
+                "订阅直接在这里加：点「+ 新增」起个名称，url 填订阅链接即可，" +
+                    "保存后按提示看配额/拉取结果。",
+                fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
@@ -5089,6 +5375,10 @@ private fun RuleEditDialog(
                         singleLine = false,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Text(
+                        "格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT",
+                        fontSize = 12.sp, color = TextSub,
+                    )
                 }
                 if (isAdd) {
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -5224,6 +5514,11 @@ private fun RulesEditor(
                             singleLine = false,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Text(
+                            "格式：类型,匹配,目标[,no-resolve]，如 DOMAIN-SUFFIX,example.com,DIRECT",
+                            fontSize = 12.sp, color = TextSub,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
                     }
                 },
                 confirmButton = {
@@ -5325,6 +5620,13 @@ private fun RulesEditor(
                     )
                 }
             }
+        }
+        if (searching) {
+            Text(
+                "搜索中：排序按钮已停用，清空搜索后可排序（规则顺序决定匹配优先级）",
+                fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
         Spacer(Modifier.height(10.dp))
         if (filtered.isEmpty()) {

@@ -9,7 +9,7 @@
       {
        "key": "mixed-port",
        "label": "混合端口",
-       "desc": "HTTP/SOCKS 共用端口",
+       "desc": "HTTP/SOCKS 共用端口（没写时 App 补 7890，写了走配置）",
        "type": "number"
       },
       {
@@ -33,13 +33,13 @@
       {
        "key": "tproxy-port",
        "label": "TProxy 端口",
-       "desc": "透明代理 tproxy 端口",
+       "desc": "透明代理 tproxy 端口（App 接管：由接管方式决定，TProxy/eBPF 时 App 固定下发、TUN 时置 0）",
        "type": "number"
       },
       {
        "key": "allow-lan",
        "label": "允许局域网",
-       "desc": "允许局域网设备连接代理",
+       "desc": "允许局域网设备连接代理（没写时 App 补关闭，写了走配置）",
        "type": "bool"
       },
       {
@@ -80,7 +80,7 @@
       {
        "key": "mode",
        "label": "运行模式",
-       "desc": "代理运行模式",
+       "desc": "代理运行模式（App 接管：以 App 设置为准，此处改了会被覆盖）",
        "type": "select",
        "options": [
         {
@@ -100,7 +100,7 @@
       {
        "key": "log-level",
        "label": "日志等级",
-       "desc": "日志输出等级",
+       "desc": "日志输出等级（没写时 App 补 info，写了走配置）",
        "type": "select",
        "options": [
         {
@@ -128,7 +128,7 @@
       {
        "key": "ipv6",
        "label": "IPv6",
-       "desc": "启用 IPv6 解析与连接",
+       "desc": "启用 IPv6 解析与连接（App 接管：以 App「允许 IPv6」设置为准，此处改了会被覆盖）",
        "type": "bool"
       },
       {
@@ -151,13 +151,13 @@
       {
        "key": "external-controller",
        "label": "外部控制器",
-       "desc": "RESTful API 监听地址，如 127.0.0.1:9090",
+       "desc": "RESTful API 监听地址（App 接管：App 固定下发自己的控制器地址，此处改了会被覆盖）",
        "type": "text"
       },
       {
        "key": "external-controller-tls",
        "label": "外部控制器 TLS",
-       "desc": "外部控制器 TLS 监听地址",
+       "desc": "外部控制器 TLS 监听地址（已接线：配 tls.certificate/private-key 后真监听）",
        "type": "text"
       },
       {
@@ -188,25 +188,31 @@
       {
        "key": "external-ui",
        "label": "外部 UI 目录",
-       "desc": "面板静态文件目录",
+       "desc": "面板静态文件目录（已接线：控制器 /ui/ 静态服务，未配默认 ./ui）",
        "type": "text"
       },
       {
        "key": "external-ui-url",
        "label": "外部 UI 下载地址",
-       "desc": "面板下载地址（zip）",
+       "desc": "面板下载地址（zip/tar.gz；目录缺失时自动下载解压）",
        "type": "text"
       },
       {
        "key": "secret",
        "label": "控制器密钥",
-       "desc": "外部控制器访问密钥",
+       "desc": "外部控制器访问密钥（App 接管：以 App 设置为准，此处改了会被覆盖）",
        "type": "text"
       },
       {
        "key": "external-doh-server",
        "label": "外部 DoH 服务",
        "desc": "对外提供的 DoH 服务路径/地址",
+       "type": "text"
+      },
+      {
+       "key": "external-ui-name",
+       "label": "外部 UI 名称",
+       "desc": "external-ui 显示名称",
        "type": "text"
       }
      ]
@@ -223,31 +229,31 @@
       {
        "key": "tcp-concurrent",
        "label": "TCP 并发",
-       "desc": "TCP 并发连接（Happy Eyeballs）",
+       "desc": "TCP 并发连接（Happy Eyeballs，已接线：多地址错峰并发拨号，含带拨号选项的节点）",
        "type": "bool"
       },
       {
        "key": "keep-alive-interval",
        "label": "保活间隔",
-       "desc": "TCP keep-alive 间隔（秒）",
+       "desc": "TCP keep-alive 间隔（秒，已接线：TCP_KEEPINTVL，缺省 30）",
        "type": "number"
       },
       {
        "key": "keep-alive-idle",
        "label": "保活空闲",
-       "desc": "TCP keep-alive 空闲时间（秒）",
+       "desc": "TCP keep-alive 空闲时间（秒，已接线：TCP_KEEPIDLE，缺省 600）",
        "type": "number"
       },
       {
        "key": "disable-keep-alive",
        "label": "禁用保活",
-       "desc": "禁用 TCP keep-alive",
+       "desc": "禁用 TCP keep-alive（已接线：SO_KEEPALIVE=0）",
        "type": "bool"
       },
       {
        "key": "find-process-mode",
        "label": "进程匹配模式",
-       "desc": "按进程匹配规则的模式",
+       "desc": "按进程匹配规则的模式（已接线：always 全查 / strict 只查 TUN/TProxy / off 不查，缺省 strict）",
        "type": "select",
        "options": [
         {
@@ -267,7 +273,7 @@
       {
        "key": "global-client-fingerprint",
        "label": "全局客户端指纹",
-       "desc": "全局 TLS 客户端指纹",
+       "desc": "全局 TLS 客户端指纹（节点未写 client-fingerprint 时填缺省，含订阅下载节点；自带优先）",
        "type": "select",
        "options": [
         {
@@ -315,13 +321,25 @@
       {
        "key": "global-ua",
        "label": "全局 User-Agent",
-       "desc": "下载订阅/资源时使用的 UA",
+       "desc": "下载订阅/资源时使用的 UA（provider 自定义 header UA 优先，未配用 clash.meta）",
        "type": "text"
       },
       {
        "key": "etag-support",
        "label": "ETag 支持",
        "desc": "订阅更新支持 ETag 缓存",
+       "type": "bool"
+      },
+      {
+       "key": "inbound-tfo",
+       "label": "入站 TCP Fast Open",
+       "desc": "入站监听开启 TCP Fast Open",
+       "type": "bool"
+      },
+      {
+       "key": "inbound-mptcp",
+       "label": "入站 MPTCP",
+       "desc": "入站监听开启 Multipath TCP（系统支持时）",
        "type": "bool"
       }
      ]
@@ -332,13 +350,13 @@
       {
        "key": "geodata-mode",
        "label": "Geodata 模式",
-       "desc": "使用 geosite/geoip dat 数据",
+       "desc": "使用 geosite/geoip dat 数据（已接线：true 时优先 geoip.dat/geosite.dat，无 dat 回退内置 mmdb/精简集）",
        "type": "bool"
       },
       {
        "key": "geodata-loader",
        "label": "Geodata 加载器",
-       "desc": "geodata 加载方式",
+       "desc": "geodata 加载方式（standard 常驻解析 / memconservative 查询时解析省内存）",
        "type": "select",
        "options": [
         {
@@ -354,7 +372,7 @@
       {
        "key": "geo-auto-update",
        "label": "GEO 自动更新",
-       "desc": "自动更新 GEO 数据",
+       "desc": "自动更新 GEO 数据（已接线：按 geo-update-interval 周期下载 geox-url 各库）",
        "type": "bool"
       },
       {
@@ -393,7 +411,7 @@
           {
            "key": "asn",
            "label": "ASN 地址",
-           "desc": "ASN mmdb 下载地址",
+           "desc": "ASN mmdb 下载地址（下载后 IP-ASN 规则可用）",
            "type": "text"
           }
          ]
@@ -403,7 +421,7 @@
       {
        "key": "geosite-matcher",
        "label": "GeoSite 匹配器",
-       "desc": "geosite 匹配实现",
+       "desc": "geosite 匹配实现（succinct 后缀哈希 / linear 逐条扫描，结果一致）",
        "type": "select",
        "options": [
         {
@@ -420,7 +438,7 @@
       {
        "key": "tun",
        "label": "TUN 选项",
-       "desc": "TUN 虚拟网卡参数",
+       "desc": "TUN 虚拟网卡参数（App 接管：启用/栈/路由/地址由 App 按接管方式下发，mtu/dns-hijack 等没写才补默认）",
        "type": "object",
        "groups": [
         {
@@ -429,7 +447,7 @@
           {
            "key": "enable",
            "label": "启用 TUN",
-           "desc": "启用 TUN 接管",
+           "desc": "启用 TUN 接管（App 接管：以 App 设置为准，此处改了会被覆盖）",
            "type": "bool"
           },
           {
@@ -441,7 +459,7 @@
           {
            "key": "stack",
            "label": "协议栈",
-           "desc": "TUN 协议栈（dance-rs: mips/system/mixed）",
+           "desc": "TUN 协议栈（dance-rs: mips/system/mixed）（App 接管：以 App 设置为准，此处改了会被覆盖）（gvisor 是旧值，dance-rs 已用 system 替代、自动迁移）",
            "type": "select",
            "options": [
             {
@@ -465,43 +483,43 @@
           {
            "key": "auto-route",
            "label": "自动路由",
-           "desc": "自动设置系统路由",
+           "desc": "自动设置系统路由（App 接管：以 App 设置为准，此处改了会被覆盖）",
            "type": "bool"
           },
           {
            "key": "auto-detect-interface",
            "label": "自动检测网卡",
-           "desc": "自动检测出站网卡",
+           "desc": "自动检测出站网卡（App 接管：以 App 设置为准，此处改了会被覆盖）",
            "type": "bool"
           },
           {
            "key": "strict-route",
            "label": "严格路由",
-           "desc": "严格路由（防泄漏）",
+           "desc": "严格路由（防泄漏）（App 接管：以 App 设置为准，此处改了会被覆盖）",
            "type": "bool"
           },
           {
            "key": "dns-hijack",
            "label": "DNS 劫持",
-           "desc": "劫持的 DNS 地址，如 any:53",
+           "desc": "劫持的 DNS 地址，如 any:53（App 设置关了劫持会被删掉；没写时 App 补 any:53）",
            "type": "list"
           },
           {
            "key": "mtu",
            "label": "MTU",
-           "desc": "TUN MTU",
+           "desc": "TUN MTU（没写时 App 补 9000，写了走配置）",
            "type": "number"
           },
           {
            "key": "inet4-address",
            "label": "IPv4 地址",
-           "desc": "TUN IPv4 地址列表",
+           "desc": "TUN IPv4 地址列表（App 接管：以 App 设置为准，此处改了会被覆盖）",
            "type": "list"
           },
           {
            "key": "inet6-address",
            "label": "IPv6 地址",
-           "desc": "TUN IPv6 地址列表",
+           "desc": "TUN IPv6 地址列表（App 接管：以 App 设置为准，此处改了会被覆盖）",
            "type": "list"
           },
           {
@@ -617,19 +635,19 @@
           {
            "key": "certificate",
            "label": "证书",
-           "desc": "证书文件路径或 PEM 内容",
+           "desc": "证书 PEM 文件路径（external-controller-tls 用，须与 private-key 配对）",
            "type": "text"
           },
           {
            "key": "private-key",
            "label": "私钥",
-           "desc": "私钥文件路径或 PEM 内容",
+           "desc": "私钥 PEM 文件路径（external-controller-tls 用）",
            "type": "text"
           },
           {
            "key": "ech-key",
            "label": "ECH 密钥",
-           "desc": "ECH 私钥（mihomo）",
+           "desc": "ECH 私钥（mihomo 服务端 ECH；dance-rs 未实现服务端 ECH，填了不生效）",
            "type": "text"
           }
          ]
@@ -654,13 +672,13 @@
       {
        "key": "enable",
        "label": "启用 DNS",
-       "desc": "启用内置 DNS",
+       "desc": "启用内置 DNS（App 强制开启：TUN 必需，关不掉）",
        "type": "bool"
       },
       {
        "key": "listen",
        "label": "监听地址",
-       "desc": "DNS 监听地址，如 0.0.0.0:53",
+       "desc": "DNS 监听地址（App 接管：eBPF/TProxy 时固定 127.0.0.1:1053，TUN 时没写补 127.0.0.1:1053）",
        "type": "text"
       },
       {
@@ -678,7 +696,7 @@
       {
        "key": "respect-rules",
        "label": "遵循规则",
-       "desc": "DNS 查询遵循路由规则",
+       "desc": "DNS 查询遵循路由规则（App 内核设置里保存过时以 App 设置为准覆盖，未保存走配置）",
        "type": "bool"
       },
       {
@@ -701,7 +719,7 @@
       {
        "key": "enhanced-mode",
        "label": "增强模式",
-       "desc": "DNS 增强模式",
+       "desc": "DNS 增强模式（App 内核设置里保存过时以 App 设置为准覆盖，未保存走配置）",
        "type": "select",
        "options": [
         {
@@ -717,19 +735,19 @@
       {
        "key": "fake-ip-range",
        "label": "Fake-IP 网段",
-       "desc": "Fake-IP IPv4 网段，如 198.18.0.1/16",
+       "desc": "Fake-IP IPv4 网段，如 198.18.0.1/16（fake-ip 模式没写时 App 补 198.18.0.1/16）",
        "type": "text"
       },
       {
        "key": "fake-ip-range6",
        "label": "Fake-IP IPv6 网段",
-       "desc": "Fake-IP IPv6 网段",
+       "desc": "Fake-IP IPv6 网段（fake-ip 模式没写时 App 补 fc00::1/18）",
        "type": "text"
       },
       {
        "key": "fake-ip-filter",
        "label": "Fake-IP 过滤",
-       "desc": "不走 Fake-IP 的域名列表",
+       "desc": "不走 Fake-IP 的域名列表（App 内核设置里保存过时以 App 设置为准覆盖，未保存走配置）",
        "type": "list"
       },
       {
@@ -755,6 +773,12 @@
        "type": "number"
       },
       {
+       "key": "store-fake-ip",
+       "label": "保存 Fake-IP",
+       "desc": "Fake-IP 映射落盘，重启后恢复（profile.store-fake-ip 亦可）",
+       "type": "bool"
+      },
+      {
        "key": "cache-algorithm",
        "label": "缓存算法",
        "desc": "DNS 缓存淘汰算法",
@@ -775,6 +799,12 @@
        "label": "直连 DNS 跟随策略",
        "desc": "direct-nameserver 跟随 nameserver-policy",
        "type": "bool"
+      },
+      {
+       "key": "cache-max-size",
+       "label": "DNS 缓存上限",
+       "desc": "DNS 缓存最大条目数",
+       "type": "number"
       }
      ]
     },
@@ -790,13 +820,13 @@
       {
        "key": "nameserver",
        "label": "上游 DNS",
-       "desc": "主要上游 DNS 服务器列表",
+       "desc": "主要上游 DNS 服务器列表（App 内核设置里保存过时以 App 设置为准覆盖，未保存走配置）",
        "type": "list"
       },
       {
        "key": "fallback",
        "label": "Fallback DNS",
-       "desc": "备用上游 DNS（防污染）",
+       "desc": "备用上游 DNS（防污染）（App 内核设置里保存过时以 App 设置为准覆盖，未保存走配置）",
        "type": "list"
       },
       {
@@ -819,7 +849,7 @@
       {
        "key": "nameserver-policy",
        "label": "域名 DNS 策略",
-       "desc": "按域名指定 DNS（域名/规则集→DNS 列表）",
+       "desc": "按域名指定 DNS（域名/规则集→DNS 列表）（App 内核设置里保存过时以 App 设置为准覆盖，未保存走配置）",
        "type": "map"
       },
       {
@@ -859,6 +889,12 @@
            "key": "domain",
            "label": "域名",
            "desc": "命中域名时使用 fallback",
+           "type": "list"
+          },
+          {
+           "key": "geosite",
+           "label": "GeoSite 分类",
+           "desc": "命中分类的域名只用 fallback（内置分类已扩至常用服务/gfw 等；有 geosite.dat 时查全部分类）",
            "type": "list"
           }
          ]
@@ -1038,76 +1074,93 @@
       {
        "key": "type",
        "label": "类型",
-       "desc": "入站类型（dance-rs 实际支持以实测为准）",
+       "desc": "入站类型（dance-rs 只实现 mixed/http/socks/redir/tproxy，其余服务端协议入站未实现、填了不会监听）",
        "type": "select",
        "options": [
         {
          "value": "mixed",
-         "label": "mixed"
+         "label": "mixed",
+         "desc": "dance-rs 已实现"
         },
         {
          "value": "http",
-         "label": "http"
+         "label": "http",
+         "desc": "dance-rs 已实现"
         },
         {
          "value": "socks",
-         "label": "socks"
+         "label": "socks",
+         "desc": "dance-rs 已实现"
         },
         {
          "value": "redir",
-         "label": "redir"
+         "label": "redir",
+         "desc": "dance-rs 已实现"
         },
         {
          "value": "tproxy",
-         "label": "tproxy"
+         "label": "tproxy",
+         "desc": "dance-rs 已实现"
         },
         {
          "value": "tun",
-         "label": "tun"
+         "label": "tun",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "shadowsocks",
-         "label": "shadowsocks"
+         "label": "shadowsocks",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "vmess",
-         "label": "vmess"
+         "label": "vmess",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "vless",
-         "label": "vless"
+         "label": "vless",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "trojan",
-         "label": "trojan"
+         "label": "trojan",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "hysteria2",
-         "label": "hysteria2"
+         "label": "hysteria2",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "tuic",
-         "label": "tuic"
+         "label": "tuic",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "anytls",
-         "label": "anytls"
+         "label": "anytls",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "mieru",
-         "label": "mieru"
+         "label": "mieru",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "shadowtls",
-         "label": "shadowtls"
+         "label": "shadowtls",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "tunnel",
-         "label": "tunnel"
+         "label": "tunnel",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         },
         {
          "value": "mtls",
-         "label": "mtls"
+         "label": "mtls",
+         "desc": "dance-rs 未实现（服务端协议入站不支持，填了不会监听）"
         }
        ]
       },
@@ -1138,13 +1191,13 @@
       {
        "key": "udp",
        "label": "UDP",
-       "desc": "启用 UDP 转发",
+       "desc": "启用 UDP 转发（已接线：false 时拒绝 SOCKS UDP ASSOCIATE）",
        "type": "bool3"
       },
       {
        "key": "allow-lan",
        "label": "允许局域网",
-       "desc": "允许局域网连接此监听",
+       "desc": "允许局域网连接此监听（已接线：true 绑 0.0.0.0、false 绑 127.0.0.1，listen 显式地址优先）",
        "type": "bool3"
       },
       {
@@ -1156,73 +1209,73 @@
       {
        "key": "cipher",
        "label": "加密方式",
-       "desc": "Shadowsocks 加密方式",
+       "desc": "Shadowsocks 加密方式（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "password",
        "label": "密码",
-       "desc": "入站密码",
+       "desc": "入站密码（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "certificate",
        "label": "证书",
-       "desc": "TLS 证书路径或 PEM",
+       "desc": "TLS 证书路径或 PEM（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "private-key",
        "label": "私钥",
-       "desc": "TLS 私钥路径或 PEM",
+       "desc": "TLS 私钥路径或 PEM（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "ws-path",
        "label": "WS 路径",
-       "desc": "WebSocket 路径",
+       "desc": "WebSocket 路径（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "grpc-service-name",
        "label": "gRPC 服务名",
-       "desc": "gRPC service name",
+       "desc": "gRPC service name（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "alpn",
        "label": "ALPN",
-       "desc": "ALPN 协议列表",
+       "desc": "ALPN 协议列表（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "list"
       },
       {
        "key": "up",
        "label": "上行带宽",
-       "desc": "上行带宽（如 Hysteria2）",
+       "desc": "上行带宽（如 Hysteria2）（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "down",
        "label": "下行带宽",
-       "desc": "下行带宽",
+       "desc": "下行带宽（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "target",
        "label": "转发目标",
-       "desc": "tunnel 转发目标地址",
+       "desc": "tunnel 转发目标地址（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "text"
       },
       {
        "key": "network",
        "label": "网络类型",
-       "desc": "tunnel 网络类型（tcp/udp）",
+       "desc": "tunnel 网络类型（tcp/udp）（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "list"
       },
       {
        "key": "reality-config",
        "label": "REALITY 配置",
-       "desc": "REALITY 入站配置",
+       "desc": "REALITY 入站配置（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
        "type": "object",
        "groups": [
         {
@@ -1231,31 +1284,31 @@
           {
            "key": "dest",
            "label": "目标站点",
-           "desc": "伪装目标站点，如 example.com:443",
+           "desc": "伪装目标站点，如 example.com:443（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
            "type": "text"
           },
           {
            "key": "private-key",
            "label": "私钥",
-           "desc": "REALITY 私钥",
+           "desc": "REALITY 私钥（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
            "type": "text"
           },
           {
            "key": "short-id",
            "label": "Short ID 列表",
-           "desc": "允许的 shortId 列表",
+           "desc": "允许的 shortId 列表（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
            "type": "list"
           },
           {
            "key": "server-names",
            "label": "Server Name 列表",
-           "desc": "允许的 SNI 列表",
+           "desc": "允许的 SNI 列表（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
            "type": "list"
           },
           {
            "key": "max-time-diff",
            "label": "最大时间差",
-           "desc": "最大时间差（毫秒）",
+           "desc": "最大时间差（毫秒）（dance-rs 未实现，填了不生效，仅保留兼容 mihomo 配置）",
            "type": "number"
           }
          ]
@@ -1290,7 +1343,8 @@
          },
          {
           "value": "ssr",
-          "label": "ssr"
+          "label": "ssr",
+          "desc": "dance-rs 已实现（受限集，见协议说明）"
          },
          {
           "value": "vmess",
@@ -1342,7 +1396,8 @@
          },
          {
           "value": "reject",
-          "label": "reject"
+          "label": "reject",
+          "desc": "dance-rs 未实现 reject 节点（拒绝流量请规则目标写 REJECT）"
          },
          {
           "value": "ssh",
@@ -1361,12 +1416,18 @@
           "label": "shadow-tls"
          },
          {
+          "value": "cns",
+          "label": "CNS"
+         },
+         {
           "value": "openvpn",
-          "label": "openvpn"
+          "label": "openvpn",
+          "desc": "dance-rs 未实现（选中报错）"
          },
          {
           "value": "tailscale",
-          "label": "tailscale"
+          "label": "tailscale",
+          "desc": "dance-rs 未实现（选中报错）"
          }
         ]
        }
@@ -1503,7 +1564,7 @@
         {
          "key": "cipher",
          "label": "加密方式",
-         "desc": "Shadowsocks 加密方式",
+         "desc": "Shadowsocks 加密方式（dance-rs 只实现这 6 种；aes-192-gcm/cfb/ctr、rc4-md5、xchacha20、none 等未实现，填了节点报错）",
          "type": "select",
          "options": [
           {
@@ -1511,56 +1572,12 @@
            "label": "aes-128-gcm"
           },
           {
-           "value": "aes-192-gcm",
-           "label": "aes-192-gcm"
-          },
-          {
            "value": "aes-256-gcm",
            "label": "aes-256-gcm"
           },
           {
-           "value": "aes-128-cfb",
-           "label": "aes-128-cfb"
-          },
-          {
-           "value": "aes-192-cfb",
-           "label": "aes-192-cfb"
-          },
-          {
-           "value": "aes-256-cfb",
-           "label": "aes-256-cfb"
-          },
-          {
-           "value": "aes-128-ctr",
-           "label": "aes-128-ctr"
-          },
-          {
-           "value": "aes-192-ctr",
-           "label": "aes-192-ctr"
-          },
-          {
-           "value": "aes-256-ctr",
-           "label": "aes-256-ctr"
-          },
-          {
-           "value": "rc4-md5",
-           "label": "rc4-md5"
-          },
-          {
-           "value": "chacha20-ietf",
-           "label": "chacha20-ietf"
-          },
-          {
-           "value": "xchacha20",
-           "label": "xchacha20"
-          },
-          {
            "value": "chacha20-ietf-poly1305",
            "label": "chacha20-ietf-poly1305"
-          },
-          {
-           "value": "xchacha20-ietf-poly1305",
-           "label": "xchacha20-ietf-poly1305"
           },
           {
            "value": "2022-blake3-aes-128-gcm",
@@ -1573,10 +1590,6 @@
           {
            "value": "2022-blake3-chacha20-poly1305",
            "label": "2022-blake3-chacha20-poly1305"
-          },
-          {
-           "value": "none",
-           "label": "none"
           }
          ]
         },
@@ -1589,13 +1602,9 @@
         {
          "key": "plugin",
          "label": "插件",
-         "desc": "传输插件",
+         "desc": "传输插件（dance-rs 已实现 v2ray-plugin、shadow-tls 与 obfs；restls 未实现，填了节点报错）",
          "type": "select",
          "options": [
-          {
-           "value": "obfs",
-           "label": "obfs"
-          },
           {
            "value": "v2ray-plugin",
            "label": "v2ray-plugin"
@@ -1605,8 +1614,8 @@
            "label": "shadow-tls"
           },
           {
-           "value": "restls",
-           "label": "restls"
+           "value": "obfs",
+           "label": "obfs"
           }
          ]
         },
@@ -1622,23 +1631,19 @@
             {
              "key": "mode",
              "label": "模式",
-             "desc": "obfs 模式",
+             "desc": "插件模式（v2ray-plugin 只支持 websocket；obfs 用 http/tls）",
              "type": "select",
              "options": [
               {
-               "value": "http",
-               "label": "http"
-              },
-              {
-               "value": "tls",
-               "label": "tls"
+               "value": "websocket",
+               "label": "websocket"
               }
              ]
             },
             {
              "key": "host",
              "label": "伪装 Host",
-             "desc": "obfs 伪装域名",
+             "desc": "伪装 Host/SNI（v2ray-plugin 与 shadow-tls 共用，缺省用服务器地址）",
              "type": "text"
             },
             {
@@ -1646,6 +1651,12 @@
              "label": "路径",
              "desc": "v2ray-plugin 路径",
              "type": "text"
+            },
+            {
+             "key": "tls",
+             "label": "启用 TLS",
+             "desc": "v2ray-plugin 走 TLS（wss）",
+             "type": "bool3"
             },
             {
              "key": "mux",
@@ -1680,8 +1691,251 @@
             {
              "key": "fingerprint",
              "label": "证书指纹",
-             "desc": "插件证书指纹",
+             "desc": "插件证书指纹（dance-rs 未实现插件证书锁定，填了不生效）",
              "type": "text"
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "shadow-tls ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "shadow-tls 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "shadow-tls 插件 TLS 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
+            },
+            {
+             "key": "v2ray-http-upgrade",
+             "label": "HTTP Upgrade",
+             "desc": "v2ray-plugin 使用 HTTP Upgrade 模式",
+             "type": "bool3"
+            },
+            {
+             "key": "v2ray-http-upgrade-fast-open",
+             "label": "Upgrade 快速打开",
+             "desc": "v2ray-plugin HTTP Upgrade 快速打开",
+             "type": "bool3"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "key": "client-fingerprint",
+         "label": "客户端指纹",
+         "desc": "TLS 指纹伪装（uTLS）；shadow-tls 插件没写 client-fingerprint 时回退此值",
+         "type": "select",
+         "options": [
+          {
+           "value": "chrome",
+           "label": "chrome"
+          },
+          {
+           "value": "firefox",
+           "label": "firefox"
+          },
+          {
+           "value": "safari",
+           "label": "safari"
+          },
+          {
+           "value": "ios",
+           "label": "ios"
+          },
+          {
+           "value": "android",
+           "label": "android"
+          },
+          {
+           "value": "edge",
+           "label": "edge"
+          },
+          {
+           "value": "360",
+           "label": "360"
+          },
+          {
+           "value": "qq",
+           "label": "qq"
+          },
+          {
+           "value": "random",
+           "label": "random"
+          },
+          {
+           "value": "randomized",
+           "label": "randomized"
+          }
+         ]
+        },
+        {
+         "key": "shadow-tls-opts",
+         "label": "ShadowTLS 包装",
+         "desc": "通用 ShadowTLS 包装层（与 ss plugin 二选一，同时填会报错）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "ShadowTLS 包装",
+           "fields": [
+            {
+             "key": "enable",
+             "label": "启用",
+             "desc": "是否启用包装（缺省启用，显式关闭则不包装）",
+             "type": "bool3"
+            },
+            {
+             "key": "password",
+             "label": "密码",
+             "desc": "ShadowTLS 密码（v2/v3 必填）",
+             "type": "text"
+            },
+            {
+             "key": "version",
+             "label": "版本",
+             "desc": "ShadowTLS 版本（缺省 v3）",
+             "type": "select",
+             "options": [
+              {
+               "value": "1",
+               "label": "v1"
+              },
+              {
+               "value": "2",
+               "label": "v2"
+              },
+              {
+               "value": "3",
+               "label": "v3"
+              }
+             ]
+            },
+            {
+             "key": "host",
+             "label": "伪装域名",
+             "desc": "握手伪装域名（缺省用节点 sni/servername/服务器地址）",
+             "type": "text"
+            },
+            {
+             "key": "sni",
+             "label": "SNI",
+             "desc": "握手 SNI（与 host 等效，写一个即可）",
+             "type": "text"
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "skip-cert-verify",
+             "label": "跳过证书验证",
+             "desc": "包装层跳过证书验证（默认不覆写）",
+             "type": "bool3"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "ShadowTLS 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "TLS ClientHello 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
             }
            ]
           }
@@ -1705,20 +1959,12 @@
             {
              "key": "protocol",
              "label": "协议",
-             "desc": "多路复用协议",
+             "desc": "多路复用协议（dance-rs 已实现 smux 与 yamux；h2mux 未实现，启用会报错）",
              "type": "select",
              "options": [
               {
                "value": "smux",
                "label": "smux"
-              },
-              {
-               "value": "yamux",
-               "label": "yamux"
-              },
-              {
-               "value": "h2mux",
-               "label": "h2mux"
               }
              ]
             },
@@ -1743,13 +1989,19 @@
             {
              "key": "padding",
              "label": "填充",
-             "desc": "启用填充",
+             "desc": "启用填充（dance-rs 未实现，开启只警告一次、不填充）",
+             "type": "bool3"
+            },
+            {
+             "key": "only-tcp",
+             "label": "仅 TCP",
+             "desc": "仅 TCP 走 smux（默认开启；关闭后 UDP 也走 smux）",
              "type": "bool3"
             },
             {
              "key": "brutal-opts",
              "label": "Brutal 选项",
-             "desc": "Brutal 拥塞控制参数",
+             "desc": "Brutal 拥塞控制参数（dance-rs 未实现 TCP Brutal，enabled 时警告一次、不生效）",
              "type": "object",
              "groups": [
               {
@@ -1811,21 +2063,9 @@
         {
          "key": "cipher",
          "label": "加密方式",
-         "desc": "SSR 加密方式",
+         "desc": "SSR 加密方式（dance-rs 只实现所列流密码，其余/AEAD/2022 填了报错；SSR UDP 未实现）",
          "type": "select",
          "options": [
-          {
-           "value": "aes-128-gcm",
-           "label": "aes-128-gcm"
-          },
-          {
-           "value": "aes-192-gcm",
-           "label": "aes-192-gcm"
-          },
-          {
-           "value": "aes-256-gcm",
-           "label": "aes-256-gcm"
-          },
           {
            "value": "aes-128-cfb",
            "label": "aes-128-cfb"
@@ -1851,8 +2091,20 @@
            "label": "aes-256-ctr"
           },
           {
-           "value": "rc4-md5",
-           "label": "rc4-md5"
+           "value": "aes-128-ofb",
+           "label": "aes-128-ofb"
+          },
+          {
+           "value": "aes-192-ofb",
+           "label": "aes-192-ofb"
+          },
+          {
+           "value": "aes-256-ofb",
+           "label": "aes-256-ofb"
+          },
+          {
+           "value": "chacha20",
+           "label": "chacha20"
           },
           {
            "value": "chacha20-ietf",
@@ -1863,24 +2115,16 @@
            "label": "xchacha20"
           },
           {
-           "value": "chacha20-ietf-poly1305",
-           "label": "chacha20-ietf-poly1305"
+           "value": "salsa20",
+           "label": "salsa20"
           },
           {
-           "value": "xchacha20-ietf-poly1305",
-           "label": "xchacha20-ietf-poly1305"
+           "value": "rc4-md5",
+           "label": "rc4-md5"
           },
           {
-           "value": "2022-blake3-aes-128-gcm",
-           "label": "2022-blake3-aes-128-gcm"
-          },
-          {
-           "value": "2022-blake3-aes-256-gcm",
-           "label": "2022-blake3-aes-256-gcm"
-          },
-          {
-           "value": "2022-blake3-chacha20-poly1305",
-           "label": "2022-blake3-chacha20-poly1305"
+           "value": "rc4-md5-6",
+           "label": "rc4-md5-6"
           },
           {
            "value": "none",
@@ -1897,7 +2141,7 @@
         {
          "key": "protocol",
          "label": "协议",
-         "desc": "SSR 协议插件",
+         "desc": "SSR 协议插件（dance-rs 只实现 origin/auth_sha1_v4，其余填了报错）",
          "type": "select",
          "options": [
           {
@@ -1907,22 +2151,6 @@
           {
            "value": "auth_sha1_v4",
            "label": "auth_sha1_v4"
-          },
-          {
-           "value": "auth_aes128_md5",
-           "label": "auth_aes128_md5"
-          },
-          {
-           "value": "auth_aes128_sha1",
-           "label": "auth_aes128_sha1"
-          },
-          {
-           "value": "auth_chain_a",
-           "label": "auth_chain_a"
-          },
-          {
-           "value": "auth_chain_b",
-           "label": "auth_chain_b"
           }
          ]
         },
@@ -1935,7 +2163,7 @@
         {
          "key": "obfs",
          "label": "混淆",
-         "desc": "SSR 混淆插件",
+         "desc": "SSR 混淆插件（dance-rs 只实现所列四种，其余填了报错）",
          "type": "select",
          "options": [
           {
@@ -1951,16 +2179,8 @@
            "label": "http_post"
           },
           {
-           "value": "random_head",
-           "label": "random_head"
-          },
-          {
            "value": "tls1.2_ticket_auth",
            "label": "tls1.2_ticket_auth"
-          },
-          {
-           "value": "tls1.2_ticket_fastauth",
-           "label": "tls1.2_ticket_fastauth"
           }
          ]
         },
@@ -1973,7 +2193,7 @@
        ]
       }
      ],
-     "desc": "mihomo 支持，dance-rs 未实现"
+     "desc": "dance-rs 已实现（受限集：protocol 仅 origin/auth_sha1_v4，obfs 仅 plain/http_simple/http_post/tls1.2_ticket_auth，UDP 未实现；auth_aes128_md5/sha1、auth_chain_a/b、random_head、tls1.2_ticket_fastauth 未实现，填了节点报错）"
     },
     "vmess": {
      "label": "VMess",
@@ -2007,13 +2227,13 @@
         {
          "key": "alterId",
          "label": "AlterID",
-         "desc": "AlterID（0 为 AEAD）",
+         "desc": "AlterID（0 为 AEAD；dance-rs 只支持 AEAD，alterId 大于 0 连接时明确报错）",
          "type": "number"
         },
         {
-         "key": "cipher",
+         "key": "security",
          "label": "加密方式",
-         "desc": "VMess 加密方式",
+         "desc": "VMess 数据体加密方式（内核只认 security 键，cipher 是错键、填了不生效；zero 等未知值按 auto 处理）",
          "type": "select",
          "options": [
           {
@@ -2031,10 +2251,6 @@
           {
            "value": "none",
            "label": "none"
-          },
-          {
-           "value": "zero",
-           "label": "zero"
           }
          ]
         },
@@ -2057,13 +2273,13 @@
         {
          "key": "global-padding",
          "label": "全局填充",
-         "desc": "启用全局填充",
+         "desc": "启用全局填充（dance-rs 已实现；security 为 none 时连接报错）",
          "type": "bool3"
         },
         {
          "key": "authenticated-length",
          "label": "认证长度",
-         "desc": "启用认证长度",
+         "desc": "启用认证长度（dance-rs 已实现；security 为 none 时连接报错）",
          "type": "bool3"
         }
        ]
@@ -2096,6 +2312,10 @@
           {
            "value": "grpc",
            "label": "gRPC"
+          },
+          {
+           "value": "httpupgrade",
+           "label": "httpupgrade"
           },
           {
            "value": "xhttp",
@@ -2166,6 +2386,67 @@
              "label": "服务名",
              "desc": "gRPC service name",
              "type": "text"
+            },
+            {
+             "key": "grpc-user-agent",
+             "label": "User-Agent",
+             "desc": "gRPC User-Agent",
+             "type": "text"
+            },
+            {
+             "key": "ping-interval",
+             "label": "PING 间隔",
+             "desc": "HTTP/2 PING 间隔（秒，0/缺省不发）",
+             "type": "number"
+            },
+            {
+             "key": "max-connections",
+             "label": "最大连接数",
+             "desc": "gRPC 最大连接数",
+             "type": "number"
+            },
+            {
+             "key": "min-streams",
+             "label": "最小流数",
+             "desc": "每连接最小流数",
+             "type": "number"
+            },
+            {
+             "key": "max-streams",
+             "label": "最大流数",
+             "desc": "每连接最大流数",
+             "type": "number"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "key": "http-upgrade-opts",
+         "label": "HTTP Upgrade 选项",
+         "desc": "HTTP Upgrade 传输参数（network: httpupgrade）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "HTTP Upgrade",
+           "fields": [
+            {
+             "key": "host",
+             "label": "Host",
+             "desc": "HTTP Upgrade Host",
+             "type": "text"
+            },
+            {
+             "key": "path",
+             "label": "路径",
+             "desc": "HTTP Upgrade 请求路径，如 /upgrade",
+             "type": "text"
+            },
+            {
+             "key": "headers",
+             "label": "请求头",
+             "desc": "附加请求头",
+             "type": "map"
             }
            ]
           }
@@ -2191,6 +2472,12 @@
              "label": "路径",
              "desc": "HTTP/2 请求路径",
              "type": "text"
+            },
+            {
+             "key": "headers",
+             "label": "请求头",
+             "desc": "HTTP/2 附加请求头",
+             "type": "map"
             }
            ]
           }
@@ -2244,7 +2531,7 @@
         {
          "key": "xhttp-opts",
          "label": "XHTTP 选项",
-         "desc": "XHTTP 传输参数（mihomo 支持，dance-rs 支持情况以实测为准）",
+         "desc": "XHTTP 传输参数（dance-rs 已实现：stream-one/stream-up/packet-up 等模式可用）",
          "type": "object",
          "groups": [
           {
@@ -2315,6 +2602,281 @@
              "label": "POST 最小间隔",
              "desc": "packet-up 两次 POST 最小间隔（毫秒）",
              "type": "number"
+            },
+            {
+             "key": "reuse-settings",
+             "label": "连接复用（XMUX）",
+             "desc": "XHTTP XMUX 连接复用设置（缺省不跨流复用）",
+             "type": "object",
+             "groups": [
+              {
+               "title": "XMUX 复用",
+               "fields": [
+                {
+                 "key": "max-concurrency",
+                 "label": "最大并发流",
+                 "desc": "单连接最大并发流数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "max-connections",
+                 "label": "最大连接数",
+                 "desc": "复用池最大连接数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "c-max-reuse-times",
+                 "label": "连接最大复用次数",
+                 "desc": "单连接最大复用次数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-max-request-times",
+                 "label": "最大请求次数",
+                 "desc": "单连接最大请求次数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-max-reusable-secs",
+                 "label": "最大可复用秒数",
+                 "desc": "连接最大可复用时长（秒）（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-keep-alive-period",
+                 "label": "保活周期",
+                 "desc": "HTTP/2 保活 PING 周期（秒）（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                }
+               ]
+              }
+             ]
+            },
+            {
+             "key": "download-settings",
+             "label": "下载腿设置",
+             "desc": "上下行分离：下载腿独立连接参数，未设置项继承上行",
+             "type": "object",
+             "groups": [
+              {
+               "title": "下载腿",
+               "fields": [
+                {
+                 "key": "server",
+                 "label": "服务器地址",
+                 "desc": "下载腿服务器域名或 IP（缺省同上行）",
+                 "type": "text"
+                },
+                {
+                 "key": "port",
+                 "label": "端口",
+                 "desc": "下载腿端口（缺省同上行）",
+                 "type": "number"
+                },
+                {
+                 "key": "path",
+                 "label": "路径",
+                 "desc": "下载腿 XHTTP 请求路径",
+                 "type": "text"
+                },
+                {
+                 "key": "host",
+                 "label": "Host",
+                 "desc": "下载腿 XHTTP Host",
+                 "type": "text"
+                },
+                {
+                 "key": "headers",
+                 "label": "请求头",
+                 "desc": "下载腿附加请求头",
+                 "type": "map"
+                },
+                {
+                 "key": "tls",
+                 "label": "启用 TLS",
+                 "desc": "下载腿启用 TLS（默认不覆写）",
+                 "type": "bool3"
+                },
+                {
+                 "key": "skip-cert-verify",
+                 "label": "跳过证书验证",
+                 "desc": "下载腿跳过证书验证（默认不覆写）",
+                 "type": "bool3"
+                },
+                {
+                 "key": "sni",
+                 "label": "SNI",
+                 "desc": "下载腿 TLS SNI",
+                 "type": "text"
+                },
+                {
+                 "key": "servername",
+                 "label": "Server Name",
+                 "desc": "下载腿 TLS 服务器名称（与 sni 等效）",
+                 "type": "text"
+                },
+                {
+                 "key": "alpn",
+                 "label": "ALPN",
+                 "desc": "下载腿 ALPN 协议列表",
+                 "type": "list"
+                },
+                {
+                 "key": "client-fingerprint",
+                 "label": "客户端指纹",
+                 "desc": "下载腿 TLS ClientHello 指纹伪装（uTLS）",
+                 "type": "select",
+                 "options": [
+                  {
+                   "value": "chrome",
+                   "label": "chrome"
+                  },
+                  {
+                   "value": "firefox",
+                   "label": "firefox"
+                  },
+                  {
+                   "value": "safari",
+                   "label": "safari"
+                  },
+                  {
+                   "value": "ios",
+                   "label": "ios"
+                  },
+                  {
+                   "value": "android",
+                   "label": "android"
+                  },
+                  {
+                   "value": "edge",
+                   "label": "edge"
+                  },
+                  {
+                   "value": "360",
+                   "label": "360"
+                  },
+                  {
+                   "value": "qq",
+                   "label": "qq"
+                  },
+                  {
+                   "value": "random",
+                   "label": "random"
+                  },
+                  {
+                   "value": "randomized",
+                   "label": "randomized"
+                  }
+                 ]
+                },
+                {
+                 "key": "reality-opts",
+                 "label": "REALITY 选项",
+                 "desc": "下载腿 REALITY 传输参数",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "REALITY",
+                   "fields": [
+                    {
+                     "key": "public-key",
+                     "label": "公钥",
+                     "desc": "REALITY 公钥",
+                     "type": "text"
+                    },
+                    {
+                     "key": "short-id",
+                     "label": "Short ID",
+                     "desc": "REALITY shortId",
+                     "type": "text"
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "key": "reuse-settings",
+                 "label": "连接复用（XMUX）",
+                 "desc": "XHTTP XMUX 连接复用设置（缺省不跨流复用）",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "XMUX 复用",
+                   "fields": [
+                    {
+                     "key": "max-concurrency",
+                     "label": "最大并发流",
+                     "desc": "单连接最大并发流数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "max-connections",
+                     "label": "最大连接数",
+                     "desc": "复用池最大连接数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "c-max-reuse-times",
+                     "label": "连接最大复用次数",
+                     "desc": "单连接最大复用次数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-max-request-times",
+                     "label": "最大请求次数",
+                     "desc": "单连接最大请求次数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-max-reusable-secs",
+                     "label": "最大可复用秒数",
+                     "desc": "连接最大可复用时长（秒）（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-keep-alive-period",
+                     "label": "保活周期",
+                     "desc": "HTTP/2 保活 PING 周期（秒）（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "key": "xhttp-opts",
+                 "label": "嵌套 XHTTP 选项",
+                 "desc": "嵌套写法：path/host/headers 亦可写在这里（内核只读这三项）",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "XHTTP",
+                   "fields": [
+                    {
+                     "key": "path",
+                     "label": "路径",
+                     "desc": "下载腿 XHTTP 请求路径",
+                     "type": "text"
+                    },
+                    {
+                     "key": "host",
+                     "label": "Host",
+                     "desc": "下载腿 XHTTP Host",
+                     "type": "text"
+                    },
+                    {
+                     "key": "headers",
+                     "label": "请求头",
+                     "desc": "下载腿附加请求头",
+                     "type": "map"
+                    }
+                   ]
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
             }
            ]
           }
@@ -2338,6 +2900,12 @@
          "type": "text"
         },
         {
+         "key": "sni",
+         "label": "SNI",
+         "desc": "TLS 服务器名称（与 servername 等效，写一个即可，sni 优先）",
+         "type": "text"
+        },
+        {
          "key": "alpn",
          "label": "ALPN",
          "desc": "ALPN 协议列表，如 h2、http/1.1",
@@ -2346,7 +2914,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹（锁定证书）",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         },
         {
@@ -2405,7 +2973,7 @@
         {
          "key": "reality-opts",
          "label": "REALITY 选项",
-         "desc": "REALITY 传输参数",
+         "desc": "REALITY 传输参数（dance-rs 已实现，填 public-key 即走 REALITY）",
          "type": "object",
          "groups": [
           {
@@ -2426,7 +2994,7 @@
             {
              "key": "support-x25519mlkem768",
              "label": "ML-KEM 支持",
-             "desc": "支持 X25519MLKEM768 密钥交换",
+             "desc": "支持 X25519MLKEM768 密钥交换（填 false 真关闭 MLKEM 广告；缺省/true 保持开启）",
              "type": "bool3"
             }
            ]
@@ -2436,7 +3004,7 @@
         {
          "key": "ech-opts",
          "label": "ECH 选项",
-         "desc": "Encrypted Client Hello 参数",
+         "desc": "Encrypted Client Hello 参数（填 config 真启用；只开 enable 无 config 时警告一次、按无 ECH 连接，DNS HTTPS 查询未实现）",
          "type": "object",
          "groups": [
           {
@@ -2445,20 +3013,143 @@
             {
              "key": "enable",
              "label": "启用 ECH",
-             "desc": "启用 Encrypted Client Hello",
+             "desc": "启用 Encrypted Client Hello（须同时填 config 才真启用；无 config 只警告、按无 ECH 连接）",
              "type": "bool3"
             },
             {
              "key": "config",
              "label": "ECH 配置",
-             "desc": "ECHConfigList（base64）",
+             "desc": "ECHConfigList（base64，填了真启用 ECH）",
              "type": "text"
             },
             {
              "key": "query-server-name",
              "label": "查询域名",
-             "desc": "查询 ECH 配置的域名",
+             "desc": "查询 ECH 配置的域名（DNS HTTPS 查询未实现，仅此字段不启用 ECH）",
              "type": "text"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "key": "shadow-tls-opts",
+         "label": "ShadowTLS 包装",
+         "desc": "通用 ShadowTLS 包装层（与 ss plugin 二选一，同时填会报错）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "ShadowTLS 包装",
+           "fields": [
+            {
+             "key": "enable",
+             "label": "启用",
+             "desc": "是否启用包装（缺省启用，显式关闭则不包装）",
+             "type": "bool3"
+            },
+            {
+             "key": "password",
+             "label": "密码",
+             "desc": "ShadowTLS 密码（v2/v3 必填）",
+             "type": "text"
+            },
+            {
+             "key": "version",
+             "label": "版本",
+             "desc": "ShadowTLS 版本（缺省 v3）",
+             "type": "select",
+             "options": [
+              {
+               "value": "1",
+               "label": "v1"
+              },
+              {
+               "value": "2",
+               "label": "v2"
+              },
+              {
+               "value": "3",
+               "label": "v3"
+              }
+             ]
+            },
+            {
+             "key": "host",
+             "label": "伪装域名",
+             "desc": "握手伪装域名（缺省用节点 sni/servername/服务器地址）",
+             "type": "text"
+            },
+            {
+             "key": "sni",
+             "label": "SNI",
+             "desc": "握手 SNI（与 host 等效，写一个即可）",
+             "type": "text"
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "skip-cert-verify",
+             "label": "跳过证书验证",
+             "desc": "包装层跳过证书验证（默认不覆写）",
+             "type": "bool3"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "ShadowTLS 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "TLS ClientHello 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
             }
            ]
           }
@@ -2482,20 +3173,12 @@
             {
              "key": "protocol",
              "label": "协议",
-             "desc": "多路复用协议",
+             "desc": "多路复用协议（dance-rs 已实现 smux 与 yamux；h2mux 未实现，启用会报错）",
              "type": "select",
              "options": [
               {
                "value": "smux",
                "label": "smux"
-              },
-              {
-               "value": "yamux",
-               "label": "yamux"
-              },
-              {
-               "value": "h2mux",
-               "label": "h2mux"
               }
              ]
             },
@@ -2520,13 +3203,19 @@
             {
              "key": "padding",
              "label": "填充",
-             "desc": "启用填充",
+             "desc": "启用填充（dance-rs 未实现，开启只警告一次、不填充）",
+             "type": "bool3"
+            },
+            {
+             "key": "only-tcp",
+             "label": "仅 TCP",
+             "desc": "仅 TCP 走 smux（默认开启；关闭后 UDP 也走 smux）",
              "type": "bool3"
             },
             {
              "key": "brutal-opts",
              "label": "Brutal 选项",
-             "desc": "Brutal 拥塞控制参数",
+             "desc": "Brutal 拥塞控制参数（dance-rs 未实现 TCP Brutal，enabled 时警告一次、不生效）",
              "type": "object",
              "groups": [
               {
@@ -2614,7 +3303,7 @@
         {
          "key": "encryption",
          "label": "加密",
-         "desc": "VLESS encryption（默认 none）",
+         "desc": "VLESS encryption（默认 none；非 none 未实现，连接时明确报错）",
          "type": "text"
         },
         {
@@ -2663,6 +3352,10 @@
           {
            "value": "grpc",
            "label": "gRPC"
+          },
+          {
+           "value": "httpupgrade",
+           "label": "httpupgrade"
           },
           {
            "value": "xhttp",
@@ -2733,6 +3426,67 @@
              "label": "服务名",
              "desc": "gRPC service name",
              "type": "text"
+            },
+            {
+             "key": "grpc-user-agent",
+             "label": "User-Agent",
+             "desc": "gRPC User-Agent",
+             "type": "text"
+            },
+            {
+             "key": "ping-interval",
+             "label": "PING 间隔",
+             "desc": "HTTP/2 PING 间隔（秒，0/缺省不发）",
+             "type": "number"
+            },
+            {
+             "key": "max-connections",
+             "label": "最大连接数",
+             "desc": "gRPC 最大连接数",
+             "type": "number"
+            },
+            {
+             "key": "min-streams",
+             "label": "最小流数",
+             "desc": "每连接最小流数",
+             "type": "number"
+            },
+            {
+             "key": "max-streams",
+             "label": "最大流数",
+             "desc": "每连接最大流数",
+             "type": "number"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "key": "http-upgrade-opts",
+         "label": "HTTP Upgrade 选项",
+         "desc": "HTTP Upgrade 传输参数（network: httpupgrade）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "HTTP Upgrade",
+           "fields": [
+            {
+             "key": "host",
+             "label": "Host",
+             "desc": "HTTP Upgrade Host",
+             "type": "text"
+            },
+            {
+             "key": "path",
+             "label": "路径",
+             "desc": "HTTP Upgrade 请求路径，如 /upgrade",
+             "type": "text"
+            },
+            {
+             "key": "headers",
+             "label": "请求头",
+             "desc": "附加请求头",
+             "type": "map"
             }
            ]
           }
@@ -2758,6 +3512,12 @@
              "label": "路径",
              "desc": "HTTP/2 请求路径",
              "type": "text"
+            },
+            {
+             "key": "headers",
+             "label": "请求头",
+             "desc": "HTTP/2 附加请求头",
+             "type": "map"
             }
            ]
           }
@@ -2811,7 +3571,7 @@
         {
          "key": "xhttp-opts",
          "label": "XHTTP 选项",
-         "desc": "XHTTP 传输参数（mihomo 支持，dance-rs 支持情况以实测为准）",
+         "desc": "XHTTP 传输参数（dance-rs 已实现：stream-one/stream-up/packet-up 等模式可用）",
          "type": "object",
          "groups": [
           {
@@ -2882,6 +3642,281 @@
              "label": "POST 最小间隔",
              "desc": "packet-up 两次 POST 最小间隔（毫秒）",
              "type": "number"
+            },
+            {
+             "key": "reuse-settings",
+             "label": "连接复用（XMUX）",
+             "desc": "XHTTP XMUX 连接复用设置（缺省不跨流复用）",
+             "type": "object",
+             "groups": [
+              {
+               "title": "XMUX 复用",
+               "fields": [
+                {
+                 "key": "max-concurrency",
+                 "label": "最大并发流",
+                 "desc": "单连接最大并发流数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "max-connections",
+                 "label": "最大连接数",
+                 "desc": "复用池最大连接数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "c-max-reuse-times",
+                 "label": "连接最大复用次数",
+                 "desc": "单连接最大复用次数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-max-request-times",
+                 "label": "最大请求次数",
+                 "desc": "单连接最大请求次数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-max-reusable-secs",
+                 "label": "最大可复用秒数",
+                 "desc": "连接最大可复用时长（秒）（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-keep-alive-period",
+                 "label": "保活周期",
+                 "desc": "HTTP/2 保活 PING 周期（秒）（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                }
+               ]
+              }
+             ]
+            },
+            {
+             "key": "download-settings",
+             "label": "下载腿设置",
+             "desc": "上下行分离：下载腿独立连接参数，未设置项继承上行",
+             "type": "object",
+             "groups": [
+              {
+               "title": "下载腿",
+               "fields": [
+                {
+                 "key": "server",
+                 "label": "服务器地址",
+                 "desc": "下载腿服务器域名或 IP（缺省同上行）",
+                 "type": "text"
+                },
+                {
+                 "key": "port",
+                 "label": "端口",
+                 "desc": "下载腿端口（缺省同上行）",
+                 "type": "number"
+                },
+                {
+                 "key": "path",
+                 "label": "路径",
+                 "desc": "下载腿 XHTTP 请求路径",
+                 "type": "text"
+                },
+                {
+                 "key": "host",
+                 "label": "Host",
+                 "desc": "下载腿 XHTTP Host",
+                 "type": "text"
+                },
+                {
+                 "key": "headers",
+                 "label": "请求头",
+                 "desc": "下载腿附加请求头",
+                 "type": "map"
+                },
+                {
+                 "key": "tls",
+                 "label": "启用 TLS",
+                 "desc": "下载腿启用 TLS（默认不覆写）",
+                 "type": "bool3"
+                },
+                {
+                 "key": "skip-cert-verify",
+                 "label": "跳过证书验证",
+                 "desc": "下载腿跳过证书验证（默认不覆写）",
+                 "type": "bool3"
+                },
+                {
+                 "key": "sni",
+                 "label": "SNI",
+                 "desc": "下载腿 TLS SNI",
+                 "type": "text"
+                },
+                {
+                 "key": "servername",
+                 "label": "Server Name",
+                 "desc": "下载腿 TLS 服务器名称（与 sni 等效）",
+                 "type": "text"
+                },
+                {
+                 "key": "alpn",
+                 "label": "ALPN",
+                 "desc": "下载腿 ALPN 协议列表",
+                 "type": "list"
+                },
+                {
+                 "key": "client-fingerprint",
+                 "label": "客户端指纹",
+                 "desc": "下载腿 TLS ClientHello 指纹伪装（uTLS）",
+                 "type": "select",
+                 "options": [
+                  {
+                   "value": "chrome",
+                   "label": "chrome"
+                  },
+                  {
+                   "value": "firefox",
+                   "label": "firefox"
+                  },
+                  {
+                   "value": "safari",
+                   "label": "safari"
+                  },
+                  {
+                   "value": "ios",
+                   "label": "ios"
+                  },
+                  {
+                   "value": "android",
+                   "label": "android"
+                  },
+                  {
+                   "value": "edge",
+                   "label": "edge"
+                  },
+                  {
+                   "value": "360",
+                   "label": "360"
+                  },
+                  {
+                   "value": "qq",
+                   "label": "qq"
+                  },
+                  {
+                   "value": "random",
+                   "label": "random"
+                  },
+                  {
+                   "value": "randomized",
+                   "label": "randomized"
+                  }
+                 ]
+                },
+                {
+                 "key": "reality-opts",
+                 "label": "REALITY 选项",
+                 "desc": "下载腿 REALITY 传输参数",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "REALITY",
+                   "fields": [
+                    {
+                     "key": "public-key",
+                     "label": "公钥",
+                     "desc": "REALITY 公钥",
+                     "type": "text"
+                    },
+                    {
+                     "key": "short-id",
+                     "label": "Short ID",
+                     "desc": "REALITY shortId",
+                     "type": "text"
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "key": "reuse-settings",
+                 "label": "连接复用（XMUX）",
+                 "desc": "XHTTP XMUX 连接复用设置（缺省不跨流复用）",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "XMUX 复用",
+                   "fields": [
+                    {
+                     "key": "max-concurrency",
+                     "label": "最大并发流",
+                     "desc": "单连接最大并发流数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "max-connections",
+                     "label": "最大连接数",
+                     "desc": "复用池最大连接数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "c-max-reuse-times",
+                     "label": "连接最大复用次数",
+                     "desc": "单连接最大复用次数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-max-request-times",
+                     "label": "最大请求次数",
+                     "desc": "单连接最大请求次数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-max-reusable-secs",
+                     "label": "最大可复用秒数",
+                     "desc": "连接最大可复用时长（秒）（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-keep-alive-period",
+                     "label": "保活周期",
+                     "desc": "HTTP/2 保活 PING 周期（秒）（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "key": "xhttp-opts",
+                 "label": "嵌套 XHTTP 选项",
+                 "desc": "嵌套写法：path/host/headers 亦可写在这里（内核只读这三项）",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "XHTTP",
+                   "fields": [
+                    {
+                     "key": "path",
+                     "label": "路径",
+                     "desc": "下载腿 XHTTP 请求路径",
+                     "type": "text"
+                    },
+                    {
+                     "key": "host",
+                     "label": "Host",
+                     "desc": "下载腿 XHTTP Host",
+                     "type": "text"
+                    },
+                    {
+                     "key": "headers",
+                     "label": "请求头",
+                     "desc": "下载腿附加请求头",
+                     "type": "map"
+                    }
+                   ]
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
             }
            ]
           }
@@ -2905,6 +3940,12 @@
          "type": "text"
         },
         {
+         "key": "sni",
+         "label": "SNI",
+         "desc": "TLS 服务器名称（与 servername 等效，写一个即可，sni 优先）",
+         "type": "text"
+        },
+        {
          "key": "alpn",
          "label": "ALPN",
          "desc": "ALPN 协议列表，如 h2、http/1.1",
@@ -2913,7 +3954,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹（锁定证书）",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         },
         {
@@ -2972,7 +4013,7 @@
         {
          "key": "reality-opts",
          "label": "REALITY 选项",
-         "desc": "REALITY 传输参数",
+         "desc": "REALITY 传输参数（dance-rs 已实现，填 public-key 即走 REALITY）",
          "type": "object",
          "groups": [
           {
@@ -2993,7 +4034,7 @@
             {
              "key": "support-x25519mlkem768",
              "label": "ML-KEM 支持",
-             "desc": "支持 X25519MLKEM768 密钥交换",
+             "desc": "支持 X25519MLKEM768 密钥交换（填 false 真关闭 MLKEM 广告；缺省/true 保持开启）",
              "type": "bool3"
             }
            ]
@@ -3003,7 +4044,7 @@
         {
          "key": "ech-opts",
          "label": "ECH 选项",
-         "desc": "Encrypted Client Hello 参数",
+         "desc": "Encrypted Client Hello 参数（填 config 真启用；只开 enable 无 config 时警告一次、按无 ECH 连接，DNS HTTPS 查询未实现）",
          "type": "object",
          "groups": [
           {
@@ -3012,20 +4053,143 @@
             {
              "key": "enable",
              "label": "启用 ECH",
-             "desc": "启用 Encrypted Client Hello",
+             "desc": "启用 Encrypted Client Hello（须同时填 config 才真启用；无 config 只警告、按无 ECH 连接）",
              "type": "bool3"
             },
             {
              "key": "config",
              "label": "ECH 配置",
-             "desc": "ECHConfigList（base64）",
+             "desc": "ECHConfigList（base64，填了真启用 ECH）",
              "type": "text"
             },
             {
              "key": "query-server-name",
              "label": "查询域名",
-             "desc": "查询 ECH 配置的域名",
+             "desc": "查询 ECH 配置的域名（DNS HTTPS 查询未实现，仅此字段不启用 ECH）",
              "type": "text"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "key": "shadow-tls-opts",
+         "label": "ShadowTLS 包装",
+         "desc": "通用 ShadowTLS 包装层（与 ss plugin 二选一，同时填会报错）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "ShadowTLS 包装",
+           "fields": [
+            {
+             "key": "enable",
+             "label": "启用",
+             "desc": "是否启用包装（缺省启用，显式关闭则不包装）",
+             "type": "bool3"
+            },
+            {
+             "key": "password",
+             "label": "密码",
+             "desc": "ShadowTLS 密码（v2/v3 必填）",
+             "type": "text"
+            },
+            {
+             "key": "version",
+             "label": "版本",
+             "desc": "ShadowTLS 版本（缺省 v3）",
+             "type": "select",
+             "options": [
+              {
+               "value": "1",
+               "label": "v1"
+              },
+              {
+               "value": "2",
+               "label": "v2"
+              },
+              {
+               "value": "3",
+               "label": "v3"
+              }
+             ]
+            },
+            {
+             "key": "host",
+             "label": "伪装域名",
+             "desc": "握手伪装域名（缺省用节点 sni/servername/服务器地址）",
+             "type": "text"
+            },
+            {
+             "key": "sni",
+             "label": "SNI",
+             "desc": "握手 SNI（与 host 等效，写一个即可）",
+             "type": "text"
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "skip-cert-verify",
+             "label": "跳过证书验证",
+             "desc": "包装层跳过证书验证（默认不覆写）",
+             "type": "bool3"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "ShadowTLS 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "TLS ClientHello 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
             }
            ]
           }
@@ -3049,20 +4213,12 @@
             {
              "key": "protocol",
              "label": "协议",
-             "desc": "多路复用协议",
+             "desc": "多路复用协议（dance-rs 已实现 smux 与 yamux；h2mux 未实现，启用会报错）",
              "type": "select",
              "options": [
               {
                "value": "smux",
                "label": "smux"
-              },
-              {
-               "value": "yamux",
-               "label": "yamux"
-              },
-              {
-               "value": "h2mux",
-               "label": "h2mux"
               }
              ]
             },
@@ -3087,13 +4243,19 @@
             {
              "key": "padding",
              "label": "填充",
-             "desc": "启用填充",
+             "desc": "启用填充（dance-rs 未实现，开启只警告一次、不填充）",
+             "type": "bool3"
+            },
+            {
+             "key": "only-tcp",
+             "label": "仅 TCP",
+             "desc": "仅 TCP 走 smux（默认开启；关闭后 UDP 也走 smux）",
              "type": "bool3"
             },
             {
              "key": "brutal-opts",
              "label": "Brutal 选项",
-             "desc": "Brutal 拥塞控制参数",
+             "desc": "Brutal 拥塞控制参数（dance-rs 未实现 TCP Brutal，enabled 时警告一次、不生效）",
              "type": "object",
              "groups": [
               {
@@ -3166,7 +4328,7 @@
         {
          "key": "network",
          "label": "传输协议",
-         "desc": "传输层协议",
+         "desc": "传输层协议（http 为 TCP HTTP 伪装头，trojan 无 http-opts、伪装头用默认 GET/Host）",
          "type": "select",
          "options": [
           {
@@ -3178,8 +4340,20 @@
            "label": "WebSocket"
           },
           {
+           "value": "http",
+           "label": "http"
+          },
+          {
+           "value": "h2",
+           "label": "h2"
+          },
+          {
            "value": "grpc",
            "label": "gRPC"
+          },
+          {
+           "value": "httpupgrade",
+           "label": "httpupgrade"
           },
           {
            "value": "xhttp",
@@ -3237,6 +4411,37 @@
          ]
         },
         {
+         "key": "h2-opts",
+         "label": "HTTP/2 选项",
+         "desc": "HTTP/2 传输参数（network: h2）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "HTTP/2",
+           "fields": [
+            {
+             "key": "host",
+             "label": "Host 列表",
+             "desc": "HTTP/2 Host 列表",
+             "type": "list"
+            },
+            {
+             "key": "path",
+             "label": "路径",
+             "desc": "HTTP/2 请求路径",
+             "type": "text"
+            },
+            {
+             "key": "headers",
+             "label": "请求头",
+             "desc": "HTTP/2 附加请求头",
+             "type": "map"
+            }
+           ]
+          }
+         ]
+        },
+        {
          "key": "grpc-opts",
          "label": "gRPC 选项",
          "desc": "gRPC 传输参数",
@@ -3250,6 +4455,67 @@
              "label": "服务名",
              "desc": "gRPC service name",
              "type": "text"
+            },
+            {
+             "key": "grpc-user-agent",
+             "label": "User-Agent",
+             "desc": "gRPC User-Agent",
+             "type": "text"
+            },
+            {
+             "key": "ping-interval",
+             "label": "PING 间隔",
+             "desc": "HTTP/2 PING 间隔（秒，0/缺省不发）",
+             "type": "number"
+            },
+            {
+             "key": "max-connections",
+             "label": "最大连接数",
+             "desc": "gRPC 最大连接数",
+             "type": "number"
+            },
+            {
+             "key": "min-streams",
+             "label": "最小流数",
+             "desc": "每连接最小流数",
+             "type": "number"
+            },
+            {
+             "key": "max-streams",
+             "label": "最大流数",
+             "desc": "每连接最大流数",
+             "type": "number"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "key": "http-upgrade-opts",
+         "label": "HTTP Upgrade 选项",
+         "desc": "HTTP Upgrade 传输参数（network: httpupgrade）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "HTTP Upgrade",
+           "fields": [
+            {
+             "key": "host",
+             "label": "Host",
+             "desc": "HTTP Upgrade Host",
+             "type": "text"
+            },
+            {
+             "key": "path",
+             "label": "路径",
+             "desc": "HTTP Upgrade 请求路径，如 /upgrade",
+             "type": "text"
+            },
+            {
+             "key": "headers",
+             "label": "请求头",
+             "desc": "附加请求头",
+             "type": "map"
             }
            ]
           }
@@ -3258,7 +4524,7 @@
         {
          "key": "xhttp-opts",
          "label": "XHTTP 选项",
-         "desc": "XHTTP 传输参数（mihomo 支持，dance-rs 支持情况以实测为准）",
+         "desc": "XHTTP 传输参数（dance-rs 已实现：stream-one/stream-up/packet-up 等模式可用）",
          "type": "object",
          "groups": [
           {
@@ -3329,6 +4595,281 @@
              "label": "POST 最小间隔",
              "desc": "packet-up 两次 POST 最小间隔（毫秒）",
              "type": "number"
+            },
+            {
+             "key": "reuse-settings",
+             "label": "连接复用（XMUX）",
+             "desc": "XHTTP XMUX 连接复用设置（缺省不跨流复用）",
+             "type": "object",
+             "groups": [
+              {
+               "title": "XMUX 复用",
+               "fields": [
+                {
+                 "key": "max-concurrency",
+                 "label": "最大并发流",
+                 "desc": "单连接最大并发流数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "max-connections",
+                 "label": "最大连接数",
+                 "desc": "复用池最大连接数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "c-max-reuse-times",
+                 "label": "连接最大复用次数",
+                 "desc": "单连接最大复用次数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-max-request-times",
+                 "label": "最大请求次数",
+                 "desc": "单连接最大请求次数（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-max-reusable-secs",
+                 "label": "最大可复用秒数",
+                 "desc": "连接最大可复用时长（秒）（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                },
+                {
+                 "key": "h-keep-alive-period",
+                 "label": "保活周期",
+                 "desc": "HTTP/2 保活 PING 周期（秒）（数字或范围，如 4 或 4-8）",
+                 "type": "text"
+                }
+               ]
+              }
+             ]
+            },
+            {
+             "key": "download-settings",
+             "label": "下载腿设置",
+             "desc": "上下行分离：下载腿独立连接参数，未设置项继承上行",
+             "type": "object",
+             "groups": [
+              {
+               "title": "下载腿",
+               "fields": [
+                {
+                 "key": "server",
+                 "label": "服务器地址",
+                 "desc": "下载腿服务器域名或 IP（缺省同上行）",
+                 "type": "text"
+                },
+                {
+                 "key": "port",
+                 "label": "端口",
+                 "desc": "下载腿端口（缺省同上行）",
+                 "type": "number"
+                },
+                {
+                 "key": "path",
+                 "label": "路径",
+                 "desc": "下载腿 XHTTP 请求路径",
+                 "type": "text"
+                },
+                {
+                 "key": "host",
+                 "label": "Host",
+                 "desc": "下载腿 XHTTP Host",
+                 "type": "text"
+                },
+                {
+                 "key": "headers",
+                 "label": "请求头",
+                 "desc": "下载腿附加请求头",
+                 "type": "map"
+                },
+                {
+                 "key": "tls",
+                 "label": "启用 TLS",
+                 "desc": "下载腿启用 TLS（默认不覆写）",
+                 "type": "bool3"
+                },
+                {
+                 "key": "skip-cert-verify",
+                 "label": "跳过证书验证",
+                 "desc": "下载腿跳过证书验证（默认不覆写）",
+                 "type": "bool3"
+                },
+                {
+                 "key": "sni",
+                 "label": "SNI",
+                 "desc": "下载腿 TLS SNI",
+                 "type": "text"
+                },
+                {
+                 "key": "servername",
+                 "label": "Server Name",
+                 "desc": "下载腿 TLS 服务器名称（与 sni 等效）",
+                 "type": "text"
+                },
+                {
+                 "key": "alpn",
+                 "label": "ALPN",
+                 "desc": "下载腿 ALPN 协议列表",
+                 "type": "list"
+                },
+                {
+                 "key": "client-fingerprint",
+                 "label": "客户端指纹",
+                 "desc": "下载腿 TLS ClientHello 指纹伪装（uTLS）",
+                 "type": "select",
+                 "options": [
+                  {
+                   "value": "chrome",
+                   "label": "chrome"
+                  },
+                  {
+                   "value": "firefox",
+                   "label": "firefox"
+                  },
+                  {
+                   "value": "safari",
+                   "label": "safari"
+                  },
+                  {
+                   "value": "ios",
+                   "label": "ios"
+                  },
+                  {
+                   "value": "android",
+                   "label": "android"
+                  },
+                  {
+                   "value": "edge",
+                   "label": "edge"
+                  },
+                  {
+                   "value": "360",
+                   "label": "360"
+                  },
+                  {
+                   "value": "qq",
+                   "label": "qq"
+                  },
+                  {
+                   "value": "random",
+                   "label": "random"
+                  },
+                  {
+                   "value": "randomized",
+                   "label": "randomized"
+                  }
+                 ]
+                },
+                {
+                 "key": "reality-opts",
+                 "label": "REALITY 选项",
+                 "desc": "下载腿 REALITY 传输参数",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "REALITY",
+                   "fields": [
+                    {
+                     "key": "public-key",
+                     "label": "公钥",
+                     "desc": "REALITY 公钥",
+                     "type": "text"
+                    },
+                    {
+                     "key": "short-id",
+                     "label": "Short ID",
+                     "desc": "REALITY shortId",
+                     "type": "text"
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "key": "reuse-settings",
+                 "label": "连接复用（XMUX）",
+                 "desc": "XHTTP XMUX 连接复用设置（缺省不跨流复用）",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "XMUX 复用",
+                   "fields": [
+                    {
+                     "key": "max-concurrency",
+                     "label": "最大并发流",
+                     "desc": "单连接最大并发流数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "max-connections",
+                     "label": "最大连接数",
+                     "desc": "复用池最大连接数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "c-max-reuse-times",
+                     "label": "连接最大复用次数",
+                     "desc": "单连接最大复用次数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-max-request-times",
+                     "label": "最大请求次数",
+                     "desc": "单连接最大请求次数（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-max-reusable-secs",
+                     "label": "最大可复用秒数",
+                     "desc": "连接最大可复用时长（秒）（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    },
+                    {
+                     "key": "h-keep-alive-period",
+                     "label": "保活周期",
+                     "desc": "HTTP/2 保活 PING 周期（秒）（数字或范围，如 4 或 4-8）",
+                     "type": "text"
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "key": "xhttp-opts",
+                 "label": "嵌套 XHTTP 选项",
+                 "desc": "嵌套写法：path/host/headers 亦可写在这里（内核只读这三项）",
+                 "type": "object",
+                 "groups": [
+                  {
+                   "title": "XHTTP",
+                   "fields": [
+                    {
+                     "key": "path",
+                     "label": "路径",
+                     "desc": "下载腿 XHTTP 请求路径",
+                     "type": "text"
+                    },
+                    {
+                     "key": "host",
+                     "label": "Host",
+                     "desc": "下载腿 XHTTP Host",
+                     "type": "text"
+                    },
+                    {
+                     "key": "headers",
+                     "label": "请求头",
+                     "desc": "下载腿附加请求头",
+                     "type": "map"
+                    }
+                   ]
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
             }
            ]
           }
@@ -3346,6 +4887,12 @@
          "type": "text"
         },
         {
+         "key": "servername",
+         "label": "Server Name",
+         "desc": "TLS 服务器名称（与 sni 等效，写一个即可，sni 优先）",
+         "type": "text"
+        },
+        {
          "key": "alpn",
          "label": "ALPN",
          "desc": "ALPN 协议列表",
@@ -3354,7 +4901,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         },
         {
@@ -3408,7 +4955,7 @@
         {
          "key": "reality-opts",
          "label": "REALITY 选项",
-         "desc": "REALITY 传输参数",
+         "desc": "REALITY 传输参数（dance-rs 已实现，填 public-key 即走 REALITY）",
          "type": "object",
          "groups": [
           {
@@ -3429,7 +4976,7 @@
             {
              "key": "support-x25519mlkem768",
              "label": "ML-KEM 支持",
-             "desc": "支持 X25519MLKEM768 密钥交换",
+             "desc": "支持 X25519MLKEM768 密钥交换（填 false 真关闭 MLKEM 广告；缺省/true 保持开启）",
              "type": "bool3"
             }
            ]
@@ -3439,7 +4986,7 @@
         {
          "key": "ech-opts",
          "label": "ECH 选项",
-         "desc": "Encrypted Client Hello 参数",
+         "desc": "Encrypted Client Hello 参数（填 config 真启用；只开 enable 无 config 时警告一次、按无 ECH 连接，DNS HTTPS 查询未实现）",
          "type": "object",
          "groups": [
           {
@@ -3448,19 +4995,19 @@
             {
              "key": "enable",
              "label": "启用 ECH",
-             "desc": "启用 Encrypted Client Hello",
+             "desc": "启用 Encrypted Client Hello（须同时填 config 才真启用；无 config 只警告、按无 ECH 连接）",
              "type": "bool3"
             },
             {
              "key": "config",
              "label": "ECH 配置",
-             "desc": "ECHConfigList（base64）",
+             "desc": "ECHConfigList（base64，填了真启用 ECH）",
              "type": "text"
             },
             {
              "key": "query-server-name",
              "label": "查询域名",
-             "desc": "查询 ECH 配置的域名",
+             "desc": "查询 ECH 配置的域名（DNS HTTPS 查询未实现，仅此字段不启用 ECH）",
              "type": "text"
             }
            ]
@@ -3504,6 +5051,129 @@
          ]
         },
         {
+         "key": "shadow-tls-opts",
+         "label": "ShadowTLS 包装",
+         "desc": "通用 ShadowTLS 包装层（与 ss plugin 二选一，同时填会报错）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "ShadowTLS 包装",
+           "fields": [
+            {
+             "key": "enable",
+             "label": "启用",
+             "desc": "是否启用包装（缺省启用，显式关闭则不包装）",
+             "type": "bool3"
+            },
+            {
+             "key": "password",
+             "label": "密码",
+             "desc": "ShadowTLS 密码（v2/v3 必填）",
+             "type": "text"
+            },
+            {
+             "key": "version",
+             "label": "版本",
+             "desc": "ShadowTLS 版本（缺省 v3）",
+             "type": "select",
+             "options": [
+              {
+               "value": "1",
+               "label": "v1"
+              },
+              {
+               "value": "2",
+               "label": "v2"
+              },
+              {
+               "value": "3",
+               "label": "v3"
+              }
+             ]
+            },
+            {
+             "key": "host",
+             "label": "伪装域名",
+             "desc": "握手伪装域名（缺省用节点 sni/servername/服务器地址）",
+             "type": "text"
+            },
+            {
+             "key": "sni",
+             "label": "SNI",
+             "desc": "握手 SNI（与 host 等效，写一个即可）",
+             "type": "text"
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "skip-cert-verify",
+             "label": "跳过证书验证",
+             "desc": "包装层跳过证书验证（默认不覆写）",
+             "type": "bool3"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "ShadowTLS 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "TLS ClientHello 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
          "key": "smux",
          "label": "多路复用",
          "desc": "smux 多路复用参数",
@@ -3521,20 +5191,12 @@
             {
              "key": "protocol",
              "label": "协议",
-             "desc": "多路复用协议",
+             "desc": "多路复用协议（dance-rs 已实现 smux 与 yamux；h2mux 未实现，启用会报错）",
              "type": "select",
              "options": [
               {
                "value": "smux",
                "label": "smux"
-              },
-              {
-               "value": "yamux",
-               "label": "yamux"
-              },
-              {
-               "value": "h2mux",
-               "label": "h2mux"
               }
              ]
             },
@@ -3559,13 +5221,19 @@
             {
              "key": "padding",
              "label": "填充",
-             "desc": "启用填充",
+             "desc": "启用填充（dance-rs 未实现，开启只警告一次、不填充）",
+             "type": "bool3"
+            },
+            {
+             "key": "only-tcp",
+             "label": "仅 TCP",
+             "desc": "仅 TCP 走 smux（默认开启；关闭后 UDP 也走 smux）",
              "type": "bool3"
             },
             {
              "key": "brutal-opts",
              "label": "Brutal 选项",
-             "desc": "Brutal 拥塞控制参数",
+             "desc": "Brutal 拥塞控制参数（dance-rs 未实现 TCP Brutal，enabled 时警告一次、不生效）",
              "type": "object",
              "groups": [
               {
@@ -3657,7 +5325,7 @@
         {
          "key": "obfs",
          "label": "混淆",
-         "desc": "混淆类型",
+         "desc": "混淆类型（dance-rs 已实现 salamander 与 gecko；其余值连接报错）",
          "type": "select",
          "options": [
           {
@@ -3675,6 +5343,18 @@
          "label": "混淆密码",
          "desc": "混淆密码",
          "type": "text"
+        },
+        {
+         "key": "gecko-min-packet-size",
+         "label": "Gecko 最小包长",
+         "desc": "obfs=gecko 时分片最小包长，默认 512（要求 0<min<=max<=2048）",
+         "type": "number"
+        },
+        {
+         "key": "gecko-max-packet-size",
+         "label": "Gecko 最大包长",
+         "desc": "obfs=gecko 时分片最大包长，默认 1200（要求 0<min<=max<=2048）",
+         "type": "number"
         }
        ]
       },
@@ -3696,13 +5376,13 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs QUIC 类不做证书锁定/uTLS 指纹，填了只警告一次、忽略）",
          "type": "text"
         },
         {
          "key": "ech-opts",
          "label": "ECH 选项",
-         "desc": "Encrypted Client Hello 参数",
+         "desc": "Encrypted Client Hello 参数（dance-rs QUIC 类未接线 ECH，填了不生效）",
          "type": "object",
          "groups": [
           {
@@ -3711,19 +5391,19 @@
             {
              "key": "enable",
              "label": "启用 ECH",
-             "desc": "启用 Encrypted Client Hello",
+             "desc": "启用 Encrypted Client Hello（dance-rs QUIC 类未接线，开启不生效）",
              "type": "bool3"
             },
             {
              "key": "config",
              "label": "ECH 配置",
-             "desc": "ECHConfigList（base64）",
+             "desc": "ECHConfigList（base64；dance-rs QUIC 类未接线，填了不生效）",
              "type": "text"
             },
             {
              "key": "query-server-name",
              "label": "查询域名",
-             "desc": "查询 ECH 配置的域名",
+             "desc": "查询 ECH 配置的域名（dance-rs QUIC 类未接线，填了不生效）",
              "type": "text"
             }
            ]
@@ -3772,7 +5452,7 @@
         {
          "key": "protocol",
          "label": "协议",
-         "desc": "传输协议",
+         "desc": "传输协议（faketcp 未实现，填了节点报错）",
          "type": "select",
          "options": [
           {
@@ -3790,16 +5470,48 @@
          ]
         },
         {
+         "key": "obfs-protocol",
+         "label": "混淆协议",
+         "desc": "Stash 兼容字段，非空时覆盖 protocol（faketcp 未实现，填了节点报错）",
+         "type": "select",
+         "options": [
+          {
+           "value": "udp",
+           "label": "udp"
+          },
+          {
+           "value": "wechat-video",
+           "label": "wechat-video"
+          },
+          {
+           "value": "faketcp",
+           "label": "faketcp"
+          }
+         ]
+        },
+        {
          "key": "up",
          "label": "上行带宽",
          "desc": "上行带宽，如 50 Mbps",
          "type": "text"
         },
         {
+         "key": "up-speed",
+         "label": "上行带宽数值",
+         "desc": "上行带宽数值（Mbps，与 up 二选一）",
+         "type": "number"
+        },
+        {
          "key": "down",
          "label": "下行带宽",
          "desc": "下行带宽，如 100 Mbps",
          "type": "text"
+        },
+        {
+         "key": "down-speed",
+         "label": "下行带宽数值",
+         "desc": "下行带宽数值（Mbps，与 down 二选一）",
+         "type": "number"
         },
         {
          "key": "obfs",
@@ -3863,7 +5575,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 未实现证书锁定，填了不生效）",
          "type": "text"
         }
        ]
@@ -3903,6 +5615,12 @@
          "key": "password",
          "label": "密码",
          "desc": "TUIC 密码",
+         "type": "text"
+        },
+        {
+         "key": "token",
+         "label": "Token",
+         "desc": "TUIC v4 token 认证（与 uuid/password 二选一）",
          "type": "text"
         }
        ]
@@ -4008,13 +5726,13 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs QUIC 类不做证书锁定/uTLS 指纹，填了只警告一次、忽略）",
          "type": "text"
         },
         {
          "key": "ech-opts",
          "label": "ECH 选项",
-         "desc": "Encrypted Client Hello 参数",
+         "desc": "Encrypted Client Hello 参数（dance-rs QUIC 类未接线 ECH，填了不生效）",
          "type": "object",
          "groups": [
           {
@@ -4023,19 +5741,19 @@
             {
              "key": "enable",
              "label": "启用 ECH",
-             "desc": "启用 Encrypted Client Hello",
+             "desc": "启用 Encrypted Client Hello（dance-rs QUIC 类未接线，开启不生效）",
              "type": "bool3"
             },
             {
              "key": "config",
              "label": "ECH 配置",
-             "desc": "ECHConfigList（base64）",
+             "desc": "ECHConfigList（base64；dance-rs QUIC 类未接线，填了不生效）",
              "type": "text"
             },
             {
              "key": "query-server-name",
              "label": "查询域名",
-             "desc": "查询 ECH 配置的域名",
+             "desc": "查询 ECH 配置的域名（dance-rs QUIC 类未接线，填了不生效）",
              "type": "text"
             }
            ]
@@ -4087,6 +5805,12 @@
          "type": "text"
         },
         {
+         "key": "servername",
+         "label": "Server Name",
+         "desc": "TLS 服务器名称（与 sni 等效，写一个即可，sni 优先）",
+         "type": "text"
+        },
+        {
          "key": "alpn",
          "label": "ALPN",
          "desc": "ALPN 协议列表",
@@ -4095,7 +5819,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         },
         {
@@ -4149,7 +5873,7 @@
         {
          "key": "ech-opts",
          "label": "ECH 选项",
-         "desc": "Encrypted Client Hello 参数",
+         "desc": "Encrypted Client Hello 参数（填 config 真启用；只开 enable 无 config 时警告一次、按无 ECH 连接，DNS HTTPS 查询未实现）",
          "type": "object",
          "groups": [
           {
@@ -4158,19 +5882,19 @@
             {
              "key": "enable",
              "label": "启用 ECH",
-             "desc": "启用 Encrypted Client Hello",
+             "desc": "启用 Encrypted Client Hello（须同时填 config 才真启用；无 config 只警告、按无 ECH 连接）",
              "type": "bool3"
             },
             {
              "key": "config",
              "label": "ECH 配置",
-             "desc": "ECHConfigList（base64）",
+             "desc": "ECHConfigList（base64，填了真启用 ECH）",
              "type": "text"
             },
             {
              "key": "query-server-name",
              "label": "查询域名",
-             "desc": "查询 ECH 配置的域名",
+             "desc": "查询 ECH 配置的域名（DNS HTTPS 查询未实现，仅此字段不启用 ECH）",
              "type": "text"
             }
            ]
@@ -4199,6 +5923,141 @@
          "label": "最小空闲会话",
          "desc": "保持的最小空闲会话数",
          "type": "number"
+        },
+        {
+         "key": "disable-reuse",
+         "label": "禁用复用",
+         "desc": "禁用会话复用（每连接新建 session）",
+         "type": "bool3"
+        },
+        {
+         "key": "client-metadata",
+         "label": "客户端标识",
+         "desc": "cmdSettings 的 client 字段（客户端标识字符串）",
+         "type": "text"
+        },
+        {
+         "key": "shadow-tls-opts",
+         "label": "ShadowTLS 包装",
+         "desc": "通用 ShadowTLS 包装层（与 ss plugin 二选一，同时填会报错）",
+         "type": "object",
+         "groups": [
+          {
+           "title": "ShadowTLS 包装",
+           "fields": [
+            {
+             "key": "enable",
+             "label": "启用",
+             "desc": "是否启用包装（缺省启用，显式关闭则不包装）",
+             "type": "bool3"
+            },
+            {
+             "key": "password",
+             "label": "密码",
+             "desc": "ShadowTLS 密码（v2/v3 必填）",
+             "type": "text"
+            },
+            {
+             "key": "version",
+             "label": "版本",
+             "desc": "ShadowTLS 版本（缺省 v3）",
+             "type": "select",
+             "options": [
+              {
+               "value": "1",
+               "label": "v1"
+              },
+              {
+               "value": "2",
+               "label": "v2"
+              },
+              {
+               "value": "3",
+               "label": "v3"
+              }
+             ]
+            },
+            {
+             "key": "host",
+             "label": "伪装域名",
+             "desc": "握手伪装域名（缺省用节点 sni/servername/服务器地址）",
+             "type": "text"
+            },
+            {
+             "key": "sni",
+             "label": "SNI",
+             "desc": "握手 SNI（与 host 等效，写一个即可）",
+             "type": "text"
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "skip-cert-verify",
+             "label": "跳过证书验证",
+             "desc": "包装层跳过证书验证（默认不覆写）",
+             "type": "bool3"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "ShadowTLS 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "TLS ClientHello 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
+            }
+           ]
+          }
+         ]
         }
        ]
       }
@@ -4240,9 +6099,9 @@
          "type": "text"
         },
         {
-         "key": "pre-shared-key",
+         "key": "preshared-key",
          "label": "预共享密钥",
-         "desc": "预共享密钥（PSK）",
+         "desc": "预共享密钥（PSK；pre-shared-key 拼写亦可）",
          "type": "text"
         },
         {
@@ -4256,6 +6115,18 @@
       {
        "title": "隧道",
        "fields": [
+        {
+         "key": "ip",
+         "label": "隧道 IPv4",
+         "desc": "隧道内 IPv4 地址（必填，如 172.16.0.2/32；缺了节点会被跳过）",
+         "type": "text"
+        },
+        {
+         "key": "ipv6",
+         "label": "隧道 IPv6",
+         "desc": "隧道内 IPv6 地址，如 fd00::2/128",
+         "type": "text"
+        },
         {
          "key": "mtu",
          "label": "MTU",
@@ -4289,7 +6160,7 @@
         {
          "key": "peers",
          "label": "对端列表",
-         "desc": "多对端列表（每项含 server/port/public-key/allowed-ips 等）",
+         "desc": "多对端列表（每项含 server/port/public-key/allowed-ips 等）（每项含 server/port/ip/ipv6/public-key/preshared-key/allowed-ips 等；非空时取第一个 peer 覆盖顶层）",
          "type": "payload"
         },
         {
@@ -4412,7 +6283,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         }
        ]
@@ -4459,6 +6330,18 @@
          "label": "请求头",
          "desc": "附加请求头",
          "type": "map"
+        },
+        {
+         "key": "path",
+         "label": "路径",
+         "desc": "CONNECT 请求路径",
+         "type": "text"
+        },
+        {
+         "key": "del-host",
+         "label": "删除 Host 头",
+         "desc": "删除 CONNECT 的 Host 头（钉钉直连等场景；del_host 写法亦可）",
+         "type": "bool3"
         }
        ]
       },
@@ -4480,7 +6363,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         }
        ]
@@ -4500,7 +6383,7 @@
     "reject": {
      "label": "拒绝",
      "groups": [],
-     "desc": "拒绝连接（无专属字段）"
+     "desc": "dance-rs 未实现 reject 节点（选中报错；拒绝流量请规则目标写 REJECT，内置目标可用）"
     },
     "ssh": {
      "label": "SSH",
@@ -4643,6 +6526,10 @@
           {
            "value": "MULTIPLEXING_HIGH",
            "label": "MULTIPLEXING_HIGH"
+          },
+          {
+           "value": "MULTIPLEXING_DEFAULT",
+           "label": "MULTIPLEXING_DEFAULT"
           }
          ]
         },
@@ -4659,8 +6546,18 @@
           {
            "value": "HANDSHAKE_NO_WAIT",
            "label": "不等握手"
+          },
+          {
+           "value": "HANDSHAKE_DEFAULT",
+           "label": "HANDSHAKE_DEFAULT"
           }
          ]
+        },
+        {
+         "key": "traffic-pattern",
+         "label": "流量模式",
+         "desc": "base64 编码的 TrafficPattern protobuf",
+         "type": "text"
         }
        ]
       }
@@ -4724,6 +6621,60 @@
          ]
         },
         {
+         "key": "reuse",
+         "label": "连接复用",
+         "desc": "启用连接复用（reuse）",
+         "type": "bool3"
+        },
+        {
+         "key": "client-fingerprint",
+         "label": "客户端指纹",
+         "desc": "TLS ClientHello 指纹伪装（uTLS）",
+         "type": "select",
+         "options": [
+          {
+           "value": "chrome",
+           "label": "chrome"
+          },
+          {
+           "value": "firefox",
+           "label": "firefox"
+          },
+          {
+           "value": "safari",
+           "label": "safari"
+          },
+          {
+           "value": "ios",
+           "label": "ios"
+          },
+          {
+           "value": "android",
+           "label": "android"
+          },
+          {
+           "value": "edge",
+           "label": "edge"
+          },
+          {
+           "value": "360",
+           "label": "360"
+          },
+          {
+           "value": "qq",
+           "label": "qq"
+          },
+          {
+           "value": "random",
+           "label": "random"
+          },
+          {
+           "value": "randomized",
+           "label": "randomized"
+          }
+         ]
+        },
+        {
          "key": "obfs-opts",
          "label": "混淆选项",
          "desc": "Snell 混淆参数",
@@ -4735,7 +6686,7 @@
             {
              "key": "mode",
              "label": "混淆模式",
-             "desc": "混淆模式",
+             "desc": "混淆模式（http/tls 为 simple-obfs，shadow-tls 为 ShadowTLS 包装）",
              "type": "select",
              "options": [
               {
@@ -4745,6 +6696,10 @@
               {
                "value": "tls",
                "label": "tls"
+              },
+              {
+               "value": "shadow-tls",
+               "label": "shadow-tls"
               }
              ]
             },
@@ -4753,6 +6708,98 @@
              "label": "伪装 Host",
              "desc": "混淆伪装域名",
              "type": "text"
+            },
+            {
+             "key": "password",
+             "label": "密码",
+             "desc": "shadow-tls 模式密码",
+             "type": "text"
+            },
+            {
+             "key": "version",
+             "label": "版本",
+             "desc": "shadow-tls 版本（缺省 v2）",
+             "type": "select",
+             "options": [
+              {
+               "value": "1",
+               "label": "v1"
+              },
+              {
+               "value": "2",
+               "label": "v2"
+              },
+              {
+               "value": "3",
+               "label": "v3"
+              }
+             ]
+            },
+            {
+             "key": "alpn",
+             "label": "ALPN",
+             "desc": "shadow-tls ALPN 协议列表（缺省 h2、http/1.1）",
+             "type": "list"
+            },
+            {
+             "key": "skip-cert-verify",
+             "label": "跳过证书验证",
+             "desc": "shadow-tls 跳过证书验证",
+             "type": "bool3"
+            },
+            {
+             "key": "strict-mode",
+             "label": "严格模式",
+             "desc": "shadow-tls 严格模式",
+             "type": "bool3"
+            },
+            {
+             "key": "client-fingerprint",
+             "label": "客户端指纹",
+             "desc": "shadow-tls TLS 指纹伪装（uTLS）",
+             "type": "select",
+             "options": [
+              {
+               "value": "chrome",
+               "label": "chrome"
+              },
+              {
+               "value": "firefox",
+               "label": "firefox"
+              },
+              {
+               "value": "safari",
+               "label": "safari"
+              },
+              {
+               "value": "ios",
+               "label": "ios"
+              },
+              {
+               "value": "android",
+               "label": "android"
+              },
+              {
+               "value": "edge",
+               "label": "edge"
+              },
+              {
+               "value": "360",
+               "label": "360"
+              },
+              {
+               "value": "qq",
+               "label": "qq"
+              },
+              {
+               "value": "random",
+               "label": "random"
+              },
+              {
+               "value": "randomized",
+               "label": "randomized"
+              }
+             ]
             }
            ]
           }
@@ -4814,7 +6861,13 @@
         {
          "key": "host",
          "label": "伪装域名",
-         "desc": "伪装握手域名",
+         "desc": "伪装握手域名（与 sni 等效，写一个即可）",
+         "type": "text"
+        },
+        {
+         "key": "sni",
+         "label": "SNI",
+         "desc": "握手 SNI（与 host 等效，写一个即可）",
          "type": "text"
         },
         {
@@ -4826,7 +6879,7 @@
         {
          "key": "fingerprint",
          "label": "证书指纹",
-         "desc": "服务器证书 SHA256 指纹",
+         "desc": "服务器证书 SHA256 指纹（dance-rs 不做证书锁定；此字段按 client-fingerprint 别名处理，填 chrome/firefox 等 uTLS 名）",
          "type": "text"
         },
         {
@@ -4876,6 +6929,107 @@
            "label": "随机化"
           }
          ]
+        },
+        {
+         "key": "strict-mode",
+         "label": "严格模式",
+         "desc": "ShadowTLS 严格模式",
+         "type": "bool3"
+        },
+        {
+         "key": "cipher",
+         "label": "内层 SS 加密",
+         "desc": "内层 Shadowsocks 加密方式（填了内层按 SS 处理、须配 ss-password；不填裸流直达后端，适合 relay/dialer-proxy 前置跳）",
+         "type": "select",
+         "options": [
+          {
+           "value": "aes-128-gcm",
+           "label": "aes-128-gcm"
+          },
+          {
+           "value": "aes-256-gcm",
+           "label": "aes-256-gcm"
+          },
+          {
+           "value": "chacha20-ietf-poly1305",
+           "label": "chacha20-ietf-poly1305"
+          },
+          {
+           "value": "2022-blake3-aes-128-gcm",
+           "label": "2022-blake3-aes-128-gcm"
+          },
+          {
+           "value": "2022-blake3-aes-256-gcm",
+           "label": "2022-blake3-aes-256-gcm"
+          },
+          {
+           "value": "2022-blake3-chacha20-poly1305",
+           "label": "2022-blake3-chacha20-poly1305"
+          }
+         ]
+        },
+        {
+         "key": "ss-password",
+         "label": "内层 SS 密码",
+         "desc": "内层 Shadowsocks 密码（配 cipher 用）",
+         "type": "text"
+        }
+       ]
+      }
+     ]
+    },
+    "cns": {
+     "label": "CNS",
+     "groups": [
+      {
+       "title": "服务器",
+       "fields": [
+        {
+         "key": "server",
+         "label": "服务器地址",
+         "desc": "节点服务器域名或 IP",
+         "type": "text"
+        },
+        {
+         "key": "port",
+         "label": "端口",
+         "desc": "节点服务器端口",
+         "type": "number"
+        }
+       ]
+      },
+      {
+       "title": "认证与伪装",
+       "fields": [
+        {
+         "key": "key",
+         "label": "目标请求头名",
+         "desc": "承载加密目标的请求头名（缺省 Meng）",
+         "type": "text"
+        },
+        {
+         "key": "password",
+         "label": "密码",
+         "desc": "CNS 密码",
+         "type": "text"
+        },
+        {
+         "key": "flag",
+         "label": "UDP 标志",
+         "desc": "UDP 握手标志行（缺省 httpUDP）",
+         "type": "text"
+        },
+        {
+         "key": "headers",
+         "label": "伪装请求头",
+         "desc": "伪装请求头（Host 决定 CONNECT 目标行）",
+         "type": "map"
+        },
+        {
+         "key": "servername",
+         "label": "Server Name",
+         "desc": "伪装域名（SNI）",
+         "type": "text"
         }
        ]
       }
@@ -5034,7 +7188,7 @@
        ]
       }
      ],
-     "desc": "mihomo 支持，dance-rs 未实现"
+     "desc": "dance-rs 未实现 OpenVPN（选中报错；字段仅保留兼容导入 mihomo 配置）"
     },
     "tailscale": {
      "label": "Tailscale",
@@ -5087,7 +7241,7 @@
        ]
       }
      ],
-     "desc": "mihomo 支持，dance-rs 未实现"
+     "desc": "dance-rs 未实现 Tailscale（选中报错；字段仅保留兼容导入 mihomo 配置）"
     }
    }
   },
@@ -5257,6 +7411,12 @@
            "type": "text"
           },
           {
+           "key": "override-expr",
+           "label": "改写表达式",
+           "desc": "节点改写表达式列表（jq 风格子集，作用于每个节点，如 .udp = true；App 自定义 Host 也会往这里追加表达式）",
+           "type": "list"
+          },
+          {
            "key": "udp",
            "label": "UDP",
            "desc": "覆写 UDP（默认不覆写）",
@@ -5378,7 +7538,7 @@
       {
        "key": "type",
        "label": "类型",
-       "desc": "代理组类型",
+       "desc": "代理组类型（smart 为 dance-rs 智能选点）",
        "type": "select",
        "options": [
         {
@@ -5396,6 +7556,11 @@
         {
          "value": "load-balance",
          "label": "负载均衡"
+        },
+        {
+         "value": "smart",
+         "label": "智能选点",
+         "desc": "延迟+抖动+失败退避自动择优（用 url/interval 测速）"
         },
         {
          "value": "relay",
@@ -5709,7 +7874,7 @@
     {
      "value": "IP-SUFFIX",
      "label": "IP 后缀",
-     "desc": "匹配 IP 后缀（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配目标 IP 后缀，如 .8.8 或 CIDR",
      "needsValue": true
     },
     {
@@ -5721,7 +7886,7 @@
     {
      "value": "GEOSITE",
      "label": "GeoSite 分类",
-     "desc": "按 GeoSite 分类匹配",
+     "desc": "按 GeoSite 分类匹配（内置已扩：cn/ads/geolocation-!cn 及 google/youtube/microsoft/apple/telegram/netflix/meta/twitter/github/openai/amazon/cloudflare/steam/spotify/discord/reddit/wikipedia/category-social-media/category-ai/gfw 等；有 geosite.dat 时查全部分类）",
      "needsValue": true
     },
     {
@@ -5733,13 +7898,13 @@
     {
      "value": "SRC-GEOIP",
      "label": "源 GeoIP",
-     "desc": "按源 IP GeoIP 匹配（mihomo 支持，dance-rs 未实现）",
+     "desc": "按源 IP 国家匹配，!CN 表示取反",
      "needsValue": true
     },
     {
      "value": "SRC-IP-SUFFIX",
      "label": "源 IP 后缀",
-     "desc": "匹配源 IP 后缀（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配源 IP 后缀",
      "needsValue": true
     },
     {
@@ -5763,25 +7928,25 @@
     {
      "value": "PROCESS-NAME",
      "label": "进程名",
-     "desc": "匹配进程名",
+     "desc": "匹配进程名（部分活：Linux/root 按 /proc 查；Android 非 root 查不到其他 App，需 App 注入包名，未注入不命中；受 find-process-mode 门控）",
      "needsValue": true
     },
     {
      "value": "PROCESS-PATH",
      "label": "进程路径",
-     "desc": "匹配进程完整路径",
+     "desc": "匹配进程完整路径（部分活：Linux/root 按 /proc 查；Android 非 root 查不到其他 App，需 App 注入，未注入不命中；受 find-process-mode 门控）",
      "needsValue": true
     },
     {
      "value": "PROCESS-NAME-REGEX",
      "label": "进程名正则",
-     "desc": "进程名正则匹配",
+     "desc": "进程名正则匹配（部分活：Linux/root 按 /proc 查；Android 非 root 查不到其他 App，需 App 注入包名，未注入不命中；受 find-process-mode 门控）",
      "needsValue": true
     },
     {
      "value": "PROCESS-PATH-REGEX",
      "label": "进程路径正则",
-     "desc": "进程路径正则匹配",
+     "desc": "进程路径正则匹配（部分活：Linux/root 按 /proc 查；Android 非 root 查不到其他 App，需 App 注入，未注入不命中；受 find-process-mode 门控）",
      "needsValue": true
     },
     {
@@ -5811,7 +7976,7 @@
     {
      "value": "SUB-RULE",
      "label": "子规则",
-     "desc": "引用 sub-rules 子规则集（mihomo 支持，dance-rs 未实现）",
+     "desc": "引用 sub-rules 子规则集，如 SUB-RULE,((DOMAIN-SUFFIX,example.com)),子集名",
      "needsValue": true
     },
     {
@@ -5823,43 +7988,43 @@
     {
      "value": "UID",
      "label": "用户 UID",
-     "desc": "匹配应用 UID（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配应用 UID（部分活：Linux/root 按 /proc 查；Android 需 App 注入 UID，未注入不命中；受 find-process-mode 门控）",
      "needsValue": true
     },
     {
      "value": "IN-TYPE",
      "label": "入站类型",
-     "desc": "匹配入站类型（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配入站类型 http/socks/mixed/tun",
      "needsValue": true
     },
     {
      "value": "IN-USER",
      "label": "入站用户",
-     "desc": "匹配入站认证用户（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配入站认证用户",
      "needsValue": true
     },
     {
      "value": "IN-NAME",
      "label": "入站名称",
-     "desc": "匹配 listeners 名称（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配 listeners 名称",
      "needsValue": true
     },
     {
      "value": "DSCP",
      "label": "DSCP",
-     "desc": "匹配 DSCP 值（mihomo 支持，dance-rs 未实现）",
+     "desc": "匹配 DSCP 值（部分活：TUN 入站 TCP/UDP 与 TProxy UDP 带 DSCP，其余入站不带、不命中）",
      "needsValue": true
     },
     {
      "value": "IP-ASN",
      "label": "IP ASN",
-     "desc": "按 ASN 匹配（mihomo 支持，dance-rs 未实现）",
+     "desc": "按 ASN 匹配（有 ASN.mmdb 才活：工作目录 ASN.mmdb/GeoLite2-ASN.mmdb 或 geox-url.asn 下载；无库不命中）",
      "needsValue": true
     },
     {
      "value": "REMATCH-NAME",
      "label": "重匹配名称",
-     "desc": "按重匹配名称（mihomo 支持，dance-rs 未实现）",
+     "desc": "正则捕获组改写域名后从头重匹配",
      "needsValue": true
     },
     {
