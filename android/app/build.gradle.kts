@@ -41,7 +41,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 删死代码+混淆+资源收缩，APK 瘦身；JNI/gomobile/JS 桥保留规则见 proguard-rules.pro
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("release")
         }
     }
