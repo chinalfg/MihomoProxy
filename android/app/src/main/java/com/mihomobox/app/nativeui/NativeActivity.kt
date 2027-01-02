@@ -1423,8 +1423,10 @@ private fun HomePage(
                         }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GroupAvatar(g, iconStyle = viewIcon)
-                        if (viewIcon != "none") Spacer(Modifier.width(12.dp))
+                        // 策略组前面图标始终显示（菜单无图标只管展开节点），
+                        // 免得旧偏好 none 把组图标也藏了
+                        GroupAvatar(g, iconStyle = if (viewIcon == "none") "default" else viewIcon)
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(g.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
                             Text(g.now.ifBlank { "未选择" }, fontSize = 13.sp, color = TextSub, maxLines = 1)

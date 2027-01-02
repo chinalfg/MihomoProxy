@@ -262,6 +262,27 @@ func TakeoverMode() string {
 	return st.takeoverMode()
 }
 
+// VpnSettings returns the five VPN switches as JSON for the Android
+// host building the TUN (bypass_private/allow_bypass/dns_hijack/
+// system_proxy/allow_ipv6) plus mixed_port for the system HTTP proxy.
+func VpnSettings() string {
+	out := st.vpnSettings()
+	port := 7890
+	if raw, err := os.ReadFile(st.activePath); err == nil {
+		var doc map[string]any
+		if yaml.Unmarshal(raw, &doc) == nil {
+			if v := int64Or(doc["mixed-port"], 0); v > 0 {
+				port = int(v)
+			} else if v := int64Or(doc["port"], 0); v > 0 {
+				port = int(v)
+			}
+		}
+	}
+	out["mixed_port"] = port
+	raw, _ := json.Marshal(out)
+	return string(raw)
+}
+
 // isRunning must never block: the Android host polls it while coreMu may be
 // held for seconds during external-core startup, and blocking here used to
 // stall VPN start/stop until the UI request timed out.
@@ -549,6 +570,9 @@ type patchOptions struct {
 	// 内置 GeoIP/GeoSite 数据，配置要按它能离线启动的样子下发。
 	importedCore bool
 	geoipDat     bool   // 配置目录已有 geoip.dat（geodata-mode 可保留）
+	probeURL     string // 自定义测速地址，空=内置 1.1.1.1（组/health-check 缺 url 时补）
+	dnsHijack    *bool  // VPN 设置 DNS 劫持，nil=默认开（补 any:53）
+	allowIpv6    *bool  // VPN 设置允许 IPv6，nil=跟随配置/默认开
 }
 
 // patchConfig injects the takeover fields for the given mode ("tun",
@@ -1151,14 +1175,18 @@ func customHostProviderExprs(host string, syncSNI bool) []string {
 }
 
 // fillProbeAndProviderDirect 补齐运行时下发的测速/拉取缺省：
-//   - url-test/fallback/load-balance/smart 组缺 url 时按组名分派测速
-//     地址（国内特征组名用国内地址，其余用 gstatic）；provider
-//     health-check 缺 url 补 gstatic。不补则 Dance RS 缺省地址与
-//     App 测速口径不一致。配置显式写了 url 不动（有配置走配置）。
+//   - url-test/fallback/load-balance/smart 组与 provider health-check
+//     缺 url 时补测速地址（自定义优先，否则内置 1.1.1.1）：不补则
+//     Dance RS 缺省走 gstatic，与 App 测速口径不一致、国内还常测不通。
+//     配置显式写了 url 不动（有配置走配置）。
 //   - http proxy-provider 缺 proxy 时显式写 DIRECT：结构保存路径已
 //     这样规范化，原文粘贴/完整覆写进来的骨架绕过了保存路径；内核
 //     缺省本就是直连，显式写明与 App 口径一致、导入内核也一样。
-func fillProbeAndProviderDirect(doc map[string]any) {
+func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
+	probe := strings.TrimSpace(probeURL)
+	if probe == "" {
+		probe = defaultDelayProbeURL
+	}
 	if groups, ok := doc["proxy-groups"].([]any); ok {
 		for _, item := range groups {
 			group, ok := item.(map[string]any)
@@ -1171,10 +1199,7 @@ func fillProbeAndProviderDirect(doc map[string]any) {
 				continue
 			}
 			if url, _ := group["url"].(string); strings.TrimSpace(url) == "" {
-				group["url"] = defaultDelayProbeURL
-				if isDomesticProbeName(strings.TrimSpace(fmt.Sprint(group["name"]))) {
-					group["url"] = domesticDelayProbeURL
-				}
+				group["url"] = probe
 			}
 		}
 	}
@@ -1187,7 +1212,7 @@ func fillProbeAndProviderDirect(doc map[string]any) {
 		if health, ok := provider["health-check"].(map[string]any); ok {
 			if on, _ := health["enable"].(bool); on {
 				if url, _ := health["url"].(string); strings.TrimSpace(url) == "" {
-					health["url"] = defaultDelayProbeURL
+					health["url"] = probe
 				}
 			}
 		}
@@ -1233,12 +1258,20 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	if _, ok := doc["ipv6"]; !ok {
 		doc["ipv6"] = true
 	}
+	// TUN 模式下 DNS 必须走内核，否则系统发往 172.19.0.2 / fdfe:dcba:9876::2 的查询无人应答。
+	dns, _ := doc["dns"].(map[string]any)
+	if dns == nil {
+		dns = map[string]any{}
+	}
 	// DNS 跟随配置：nameserver/enhanced-mode/fake-ip-range 等原样下发，
 	// 只强制 TUN 必需的 enable=true（配置写 enable:false 也强制开，
 	// 界面经 dns_enable_forced 明示，不静默）与缺省 listen。
 	// 不再注入内置 enhanced-mode/fake-ip 网段盖住配置。
-	// 缺省补齐统一在下方 DNS 段做（此处不提前动 doc["dns"]，
-	// 避免 applyKernelSettings 基于半成品 DNS 做存档判定）。
+	dns["enable"] = true
+	if _, ok := dns["listen"]; !ok {
+		dns["listen"] = "127.0.0.1:1053"
+	}
+	doc["dns"] = dns
 	for k, v := range opts.overrides {
 		doc[k] = v
 	}
@@ -1255,7 +1288,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 	// 补 fake-ip（配置显式 redir-host/fake-ip:false 尊重不补），缺
 	// nameserver 补国内双上游，缺 fallback 补国外双上游。存档
 	// dns_enable:false 也不能关掉 TUN 必需的 DNS，最后强制开。
-	dns, _ := doc["dns"].(map[string]any)
+	dns, _ = doc["dns"].(map[string]any)
 	if dns == nil {
 		dns = map[string]any{}
 	}
@@ -1357,7 +1390,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 
 	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
 	applyCustomHostProviders(doc["proxy-providers"], opts.host, opts.syncSNI)
-	fillProbeAndProviderDirect(doc)
+	fillProbeAndProviderDirect(doc, opts.probeURL)
 	// 接管方式三选一，互斥下发，配置里原有的其它接管字段一律关掉，
 	// 否则选了 eBPF 还残留 tproxy/ebpf 旧值会双重接管。
 	tun, _ := doc["tun"].(map[string]any)
@@ -1426,8 +1459,18 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 		tun["auto-detect-interface"] = false
 		tun["strict-route"] = false
 		tun["inet4-address"] = []any{tunAddr4}
-		tun["inet6-address"] = []any{tunAddr6}
-		if _, ok := tun["dns-hijack"]; !ok {
+		if opts.allowIpv6 != nil && !*opts.allowIpv6 {
+			delete(tun, "inet6-address")
+			doc["ipv6"] = false
+		} else {
+			tun["inet6-address"] = []any{tunAddr6}
+			if opts.allowIpv6 != nil {
+				doc["ipv6"] = true
+			}
+		}
+		if opts.dnsHijack != nil && !*opts.dnsHijack {
+			delete(tun, "dns-hijack")
+		} else if _, ok := tun["dns-hijack"]; !ok {
 			tun["dns-hijack"] = []any{"any:53"}
 		}
 		if _, ok := tun["mtu"]; !ok {

@@ -5,7 +5,9 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.net.ProxyInfo;
 import android.net.VpnService;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 
 import java.util.concurrent.ExecutorService;
@@ -234,17 +236,68 @@ public class MihomoVpnService extends VpnService {
             return;
         }
         log("info", "正在建立 TUN 接口");
+        // VPN 设置五开关（Go 侧单一事实源，默认绕过私有/允许绕过/
+        // DNS 劫持/系统代理开、IPv6 关，与设置页截图一致）。
+        org.json.JSONObject vpn = new org.json.JSONObject();
+        try { vpn = new org.json.JSONObject(Mobilebox.vpnSettings()); } catch (Throwable ignored) { }
+        boolean bypassPrivate = vpn.optBoolean("bypass_private", true);
+        boolean allowBypass = vpn.optBoolean("allow_bypass", true);
+        boolean dnsHijack = vpn.optBoolean("dns_hijack", true);
+        boolean systemProxy = vpn.optBoolean("system_proxy", true);
+        boolean allowIpv6 = vpn.optBoolean("allow_ipv6", false);
+        int mixedPort = vpn.optInt("mixed_port", 7890);
         Builder builder = new Builder();
         builder.addAddress("172.19.0.1", 30);
-        builder.addRoute("0.0.0.0", 0);
-        builder.addDnsServer("172.19.0.2");
-        // IPv6 双栈：与 Go 侧 tunAddr6 = fdfe:dcba:9876::1/126 保持一致。
-        try {
-            builder.addAddress("fdfe:dcba:9876::1", 126);
-            builder.addRoute("::", 0);
-            builder.addDnsServer("fdfe:dcba:9876::2");
-        } catch (Throwable t) {
-            Log.w(MihomoBoxApp.TAG, "IPv6 TUN setup failed", t);
+        if (!(bypassPrivate && Build.VERSION.SDK_INT < 33)) {
+            builder.addRoute("0.0.0.0", 0);
+        }
+        if (bypassPrivate) {
+            // 局域网/私网不进隧道：API 33+ excludeRoute，旧系统
+            // 用私网补集路由等效排除。
+            String[][] priv = {{"10.0.0.0","8"},{"172.16.0.0","12"},{"192.168.0.0","16"},
+                    {"100.64.0.0","10"},{"169.254.0.0","16"}};
+            if (Build.VERSION.SDK_INT >= 33) {
+                for (String[] r : priv) {
+                    try { builder.excludeRoute(new android.net.IpPrefix(
+                            java.net.InetAddress.getByName(r[0]), Integer.parseInt(r[1]))); }
+                    catch (Throwable ignored) { }
+                }
+            } else {
+                // 私网补集（0.0.0.0/0 挖掉上面五段）
+                String[][] comp = {{"0.0.0.0","5"},{"8.0.0.0","7"},{"11.0.0.0","8"},{"12.0.0.0","6"},
+                    {"16.0.0.0","4"},{"32.0.0.0","3"},{"64.0.0.0","3"},{"96.0.0.0","6"},{"100.0.0.0","10"},
+                    {"100.128.0.0","9"},{"101.0.0.0","8"},{"102.0.0.0","7"},{"104.0.0.0","5"},{"112.0.0.0","5"},
+                    {"120.0.0.0","6"},{"124.0.0.0","7"},{"126.0.0.0","8"},{"128.0.0.0","3"},{"160.0.0.0","5"},
+                    {"168.0.0.0","8"},{"169.0.0.0","9"},{"169.128.0.0","10"},{"169.192.0.0","11"},
+                    {"169.224.0.0","12"},{"169.240.0.0","13"},{"169.248.0.0","14"},{"169.252.0.0","15"},
+                    {"169.255.0.0","16"},{"170.0.0.0","7"},{"172.0.0.0","12"},{"172.32.0.0","11"},
+                    {"172.64.0.0","10"},{"172.128.0.0","9"},{"173.0.0.0","8"},{"174.0.0.0","7"},
+                    {"176.0.0.0","4"},{"192.0.0.0","9"},{"192.128.0.0","11"},{"192.160.0.0","13"},
+                    {"192.169.0.0","16"},{"192.170.0.0","15"},{"192.172.0.0","14"},{"192.176.0.0","12"},
+                    {"192.192.0.0","10"},{"193.0.0.0","8"},{"194.0.0.0","7"},{"196.0.0.0","6"},
+                    {"200.0.0.0","5"},{"208.0.0.0","4"},{"224.0.0.0","3"}};
+                for (String[] r : comp) {
+                    builder.addRoute(r[0], Integer.parseInt(r[1]));
+                }
+            }
+        }
+        if (dnsHijack) builder.addDnsServer("172.19.0.2");
+        if (allowIpv6) {
+            // IPv6 双栈：与 Go 侧 tunAddr6 = fdfe:dcba:9876::1/126 一致。
+            try {
+                builder.addAddress("fdfe:dcba:9876::1", 126);
+                builder.addRoute("::", 0);
+                if (dnsHijack) builder.addDnsServer("fdfe:dcba:9876::2");
+            } catch (Throwable t) {
+                Log.w(MihomoBoxApp.TAG, "IPv6 TUN setup failed", t);
+            }
+        }
+        if (allowBypass && Build.VERSION.SDK_INT >= 29) {
+            try { builder.allowBypass(); } catch (Throwable ignored) { }
+        }
+        if (systemProxy && Build.VERSION.SDK_INT >= 29) {
+            try { builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", mixedPort)); }
+            catch (Throwable t) { Log.w(MihomoBoxApp.TAG, "setHttpProxy failed", t); }
         }
         builder.setMtu(9000);
         builder.setBlocking(false);

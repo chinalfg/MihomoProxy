@@ -625,3 +625,92 @@ func cleanStringList(v any) []any {
 	}
 	return out
 }
+
+// VPN 设置五开关（设置里单一行展开）：默认值与用户截图一致
+// 绕过私有网络/允许应用绕过/DNS 劫持/系统代理开，允许 IPv6 关。
+// 存 profileState["vpn_settings"]，Java 建 TUN 时经 Mobilebox.vpnSettings()
+// 读同一份，DNS 劫持/IPv6 同时下发内核配置（patchOptions）。
+var vpnSettingKeys = []string{"bypass_private", "allow_bypass", "dns_hijack", "system_proxy", "allow_ipv6"}
+
+func defaultVpnSettings() map[string]any {
+	return map[string]any{
+		"bypass_private": true, "allow_bypass": true, "dns_hijack": true,
+		"system_proxy": true, "allow_ipv6": false,
+	}
+}
+
+func (s *appState) vpnSettings() map[string]any {
+	out := defaultVpnSettings()
+	s.mu.Lock()
+	saved, _ := s.profileState["vpn_settings"].(map[string]any)
+	s.mu.Unlock()
+	for _, k := range vpnSettingKeys {
+		if v, ok := saved[k].(bool); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (s *appState) handleVpnSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, 200, s.vpnSettings())
+	case http.MethodPut:
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body == nil {
+			writeErr(w, 400, "请求格式错误")
+			return
+		}
+		cur := s.vpnSettings()
+		changed := false
+		for k, v := range body {
+			known := false
+			for _, key := range vpnSettingKeys {
+				if k == key {
+					known = true
+				}
+			}
+			if !known {
+				writeErr(w, 400, "未知字段「"+k+"」")
+				return
+			}
+			b, ok := v.(bool)
+			if !ok {
+				writeErr(w, 400, "「"+k+"」必须是布尔值")
+				return
+			}
+			if cur[k] != b {
+				changed = true
+			}
+			cur[k] = b
+		}
+		s.mu.Lock()
+		if s.profileState == nil {
+			s.profileState = map[string]any{}
+		}
+		s.profileState["vpn_settings"] = cur
+		s.saveState()
+		s.mu.Unlock()
+		restarted := false
+		restartErr := ""
+		if changed {
+			var rerr error
+			restarted, rerr = s.triggerRestartAndWait(45 * time.Second)
+			if rerr != nil {
+				restartErr = rerr.Error()
+			}
+		}
+		s.appendLog("info", "[app] vpn settings updated")
+		cur["restarted"] = restarted
+		cur["restart_error"] = restartErr
+		writeJSON(w, 200, cur)
+	default:
+		writeErr(w, 405, "Method Not Allowed")
+	}
+}
+
+func boolPtr(v any) *bool {
+	b, _ := v.(bool)
+	return &b
+}

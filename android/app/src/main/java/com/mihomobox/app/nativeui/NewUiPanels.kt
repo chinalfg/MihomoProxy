@@ -6,6 +6,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,6 +15,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -59,12 +64,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /**
  * 新 UI 面板层：首页磁贴 / 底部图标全部在本层展开完成，
@@ -80,7 +87,7 @@ private fun panelMeta(panel: String): PanelMeta = when (panel) {
     "host" -> PanelMeta("覆写混淆", "自定义 Host 与 SNI 同步")
     "files" -> PanelMeta("文件管理", "内置配置")
     "logs" -> PanelMeta("日志", "内核运行日志")
-    "conns" -> PanelMeta("活跃连接", "当前会话")
+    "conns" -> PanelMeta("连接", "")
     "profiles", "profiles-form" -> PanelMeta("编辑配置", "配置列表 · 表单 · YAML")
     "profiles-add" -> PanelMeta("导入订阅", "文件 · 链接 · 剪贴板 · 空白配置")
     "proxies" -> PanelMeta("代理", "策略组与节点")
@@ -96,8 +103,12 @@ fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPan
     // 关闭后保留 displayed 让退出动画播完，不瞬间消失。
     var displayed by remember { mutableStateOf(panel) }
     var visible by remember { mutableStateOf(false) }
+    // 下滑关闭：拖动时面板跟手下移，松手超过阈值关闭，不够弹回。
+    val dragOffset = remember { Animatable(0f) }
+    val dragScope = rememberCoroutineScope()
     LaunchedEffect(panel) {
         if (panel != null) {
+            dragOffset.snapTo(0f)
             displayed = panel
             visible = true
         } else {
@@ -124,11 +135,32 @@ fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPan
             exit = slideOutVertically(tween(240)) { it },
         ) {
         val wrapContent = current in setOf("traffic", "host", "files")
+        // 整个面板可下滑关闭：内容区可滚动时滚动优先，
+        // 把手/标题/空白处下滑跟手，松手过阈值关闭、否则弹回。
+        val dragDown = Modifier.pointerInput(current) {
+            val threshold = 72.dp.toPx()
+            detectVerticalDragGestures(
+                onDragEnd = {
+                    if (dragOffset.value > threshold) onClose()
+                    else dragScope.launch { dragOffset.animateTo(0f, tween(180)) }
+                },
+                onDragCancel = {
+                    dragScope.launch { dragOffset.animateTo(0f, tween(180)) }
+                },
+            ) { change, dragAmount ->
+                change.consume()
+                dragScope.launch {
+                    dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                }
+            }
+        }
         Column(
             (if (wrapContent) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().fillMaxHeight(0.93f))
+                .offset { IntOffset(0, dragOffset.value.roundToInt()) }
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(LiveTheme.palette.bg)
                 .clickable(enabled = false) {}
+                .then(dragDown)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             Box(
@@ -753,13 +785,19 @@ fun NewConnsContent() {
     val scope = rememberCoroutineScope()
     var conns by remember { mutableStateOf<List<JSONObject>?>(null) }
     var total by remember { mutableStateOf(0) }
+    var upTotal by remember { mutableStateOf(0.0) }
+    var downTotal by remember { mutableStateOf(0.0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
 
     suspend fun load() {
         try {
             val data = Api.request("GET", "/api/connections", timeoutMs = 8_000)
             total = data.optInt("total", 0)
+            upTotal = data.optDouble("uploadTotal", 0.0)
+            downTotal = data.optDouble("downloadTotal", 0.0)
             val arr = data.optJSONArray("connections")
             val list = mutableListOf<JSONObject>()
             if (arr != null) for (i in 0 until arr.length()) {
@@ -779,60 +817,142 @@ fun NewConnsContent() {
             delay(5000)
         }
     }
+    fun closeAll() {
+        if (busy || conns.isNullOrEmpty()) return
+        busy = true
+        scope.launch {
+            try {
+                Api.request("DELETE", "/api/mihomo/connections")
+                Toast.makeText(context, "已关闭全部连接", Toast.LENGTH_SHORT).show()
+                load()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { busy = false }
+        }
+    }
+
+    val q = query.trim().lowercase()
+    val shown = (conns ?: emptyList()).filter { c ->
+        if (q.isEmpty()) true else {
+            val meta = c.optJSONObject("metadata") ?: JSONObject()
+            listOf(
+                meta.optString("host", ""), meta.optString("destinationIP", ""),
+                meta.optString("process", ""), c.optString("rule", ""),
+                c.optString("rulePayload", ""),
+            ).any { it.lowercase().contains(q) }
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("共 $total 个连接", fontSize = 14.sp, color = TextSub, modifier = Modifier.weight(1f))
-            Chip("刷新", false) { scope.launch { load() } }
-            Spacer(Modifier.width(8.dp))
-            Chip("全部关闭", false) {
-                if (!busy && !conns.isNullOrEmpty()) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            Api.request("DELETE", "/api/mihomo/connections")
-                            Toast.makeText(context, "已关闭全部连接", Toast.LENGTH_SHORT).show()
-                            load()
-                        } catch (e: Exception) { showErrorToast(context, e) }
-                        finally { busy = false }
+        // 顶部：搜索 / 全部关闭（纯文字，无图标）
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Text(
+                "搜索", fontSize = 15.sp, color = TextMain,
+                modifier = Modifier.clickable {
+                    showSearch = !showSearch
+                    if (!showSearch) query = ""
+                }.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+            Text(
+                "全部关闭", fontSize = 15.sp, color = TextMain,
+                modifier = Modifier.clickable { closeAll() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+        if (showSearch) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                placeholder = { Text("搜索域名 / 进程 / 规则") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+        }
+        // 汇总卡：活跃连接 / 上行总量 / 下行总量
+        PanelCard {
+            Row(Modifier.fillMaxWidth()) {
+                listOf(
+                    "活跃连接" to "$total",
+                    "上行总量" to fmtBytes(upTotal),
+                    "下行总量" to fmtBytes(downTotal),
+                ).forEachIndexed { i, (label, value) ->
+                    Column(
+                        Modifier.weight(1f),
+                        horizontalAlignment = when (i) {
+                            0 -> Alignment.Start
+                            1 -> Alignment.CenterHorizontally
+                            else -> Alignment.End
+                        },
+                    ) {
+                        Text(label, fontSize = 13.sp, color = TextSub)
+                        Text(
+                            value, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            color = TextMain, maxLines = 1,
+                        )
                     }
                 }
             }
         }
-        PanelCard {
-            val list = conns
-            when {
-                list == null -> LoadingRow()
-                error != null && list.isEmpty() ->
-                    Text(error!!, color = Color(0xFFE5484D), fontSize = 13.5.sp)
-                list.isEmpty() -> Text("暂无活跃连接", color = TextSub)
-                else -> list.take(100).forEachIndexed { idx, c ->
-                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
-                    val meta = c.optJSONObject("metadata") ?: JSONObject()
-                    val host = meta.optString("host", "")
-                        .ifBlank { meta.optString("destinationIP", "") }.ifBlank { "—" }
-                    val port = meta.optString("destinationPort", "")
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
+        Text("连接列表", fontSize = 14.sp, color = Color(0xFF7A8699))
+        when {
+            conns == null -> LoadingRow()
+            error != null && shown.isEmpty() ->
+                Text(error!!, color = Color(0xFFE5484D), fontSize = 13.5.sp)
+            shown.isEmpty() -> Text(
+                if (q.isEmpty()) "暂无活跃连接" else "没有匹配的连接", color = TextSub,
+            )
+            else -> shown.take(100).forEach { c ->
+                val meta = c.optJSONObject("metadata") ?: JSONObject()
+                val hostOnly = meta.optString("host", "")
+                val ip = meta.optString("destinationIP", "")
+                val port = meta.optString("destinationPort", "")
+                val host = when {
+                    hostOnly.isNotBlank() -> hostOnly
+                    ip.isNotBlank() && port.isNotBlank() -> "$ip:$port"
+                    ip.isNotBlank() -> ip
+                    else -> "—"
+                }
+                val chains = c.optJSONArray("chains")
+                val chain = if (chains == null) "" else
+                    (0 until chains.length()).map { chains.optString(it) }
+                        .filter { it.isNotBlank() }.reversed().joinToString(" → ")
+                val rule = c.optString("rule", "")
+                val payload = c.optString("rulePayload", "")
+                val ruleText = when {
+                    rule.isBlank() -> ""
+                    payload.isBlank() -> rule
+                    else -> "$rule($payload)"
+                }
+                val process = meta.optString("process", "")
+                    .ifBlank { meta.optString("processPath", "") }
+                PanelCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFEEF0F2))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
                             Text(
-                                if (port.isNotBlank()) "$host:$port" else host,
-                                fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
-                                color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${meta.optString("network", "tcp")} · ↓${fmtBytes(c.optDouble("download", 0.0))} ↑${fmtBytes(c.optDouble("upload", 0.0))}",
-                                fontSize = 11.5.sp, color = TextSub,
+                                meta.optString("network", "tcp").uppercase(),
+                                fontSize = 11.sp, color = TextSub,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            "关闭", color = Color(0xFFE5484D), fontSize = 12.5.sp,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                            host, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            color = TextMain, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "×", fontSize = 18.sp, color = TextSub,
+                            modifier = Modifier.clip(CircleShape).clickable {
                                 val id = c.optString("id", "")
                                 if (id.isNotBlank() && !busy) {
                                     busy = true
@@ -847,7 +967,28 @@ fun NewConnsContent() {
                                         finally { busy = false }
                                     }
                                 }
-                            }.padding(6.dp),
+                            }.padding(horizontal = 6.dp),
+                        )
+                    }
+                    if (chain.isNotBlank()) Text(
+                        chain, fontSize = 13.sp, color = Color(0xFF2F7DE1),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (ruleText.isNotBlank()) Text(
+                        ruleText, fontSize = 12.5.sp, color = TextSub,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "↑ ${fmtBytes(c.optDouble("upload", 0.0))}   " +
+                                "↓ ${fmtBytes(c.optDouble("download", 0.0))}",
+                            fontSize = 12.5.sp, color = TextSub,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (process.isNotBlank()) Text(
+                            process, fontSize = 12.5.sp, color = TextSub,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1407,6 +1548,7 @@ fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
                 "sniffer"->KernelSettingsPage(state,{open=null},"sniffer",true)
                 "perapp"->PerAppProxyPage(state,{open=null},true)
                 "options"->OptionsBody()
+                "vpn"->NewVpnSettingsContent()
                 "cores"->NewCoresContent(true)
                 "general"->GeneralBody(true)
                 "theme"->ThemePage({open=null},true)
@@ -1426,7 +1568,8 @@ fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
             row("dns","DNS 设置","Fake-IP、上游 DNS、域名策略");div()
             row("sniffer","域名嗅探","TLS / HTTP / QUIC 域名");div()
             row("perapp","分应用代理","全部 / 仅选中走 / 选中不走");div()
-            row("options","选项","跳过证书验证、阻止 QUIC、HTTP/2")
+            row("options","选项","跳过证书验证、阻止 QUIC、HTTP/2");div()
+            row("vpn","VPN 设置","绕过私有网络、DNS 劫持、系统代理、IPv6")
         }
         Text("常规",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
         PanelCard{
@@ -1435,6 +1578,58 @@ fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
             row("about","关于","版本与免责声明")
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+
+// VPN 设置五开关（设置里单一行展开，样式按截图：标题+副行+蓝色开关）
+@Composable
+fun NewVpnSettingsContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var values by remember { mutableStateOf<Map<String, Boolean>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try {
+            val d = Api.request("GET", "/api/vpn-settings")
+            values = listOf("bypass_private", "allow_bypass", "dns_hijack", "system_proxy", "allow_ipv6")
+                .associateWith { d.optBoolean(it) }
+        } catch (e: Exception) { showErrorToast(context, e) }
+    }
+    fun toggle(key: String, v: Boolean) {
+        val cur = values ?: return
+        values = cur + (key to v)
+        busy = true
+        scope.launch {
+            try {
+                Api.request("PUT", "/api/vpn-settings", JSONObject().put(key, v), 60_000)
+                Toast.makeText(context, "已保存，重启生效", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                values = cur
+                showErrorToast(context, e)
+            } finally { busy = false }
+        }
+    }
+    @Composable fun sw(key: String, title: String, sub: String) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Text(sub, fontSize = 12.sp, color = TextSub)
+            }
+            Switch(
+                checked = values?.get(key) ?: false, enabled = values != null && !busy,
+                onCheckedChange = { toggle(key, it) },
+                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF2F7CF6)),
+            )
+        }
+    }
+    if (values == null) LoadingRow() else Column {
+        Text("VPN 隧道", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+        sw("bypass_private", "绕过私有网络", "排除局域网地址，不通过 VPN 路由")
+        sw("allow_bypass", "允许应用绕过", "允许应用请求绕过 VPN 连接")
+        sw("dns_hijack", "DNS 劫持", "接管所有 DNS 请求")
+        sw("system_proxy", "系统代理", "配置系统级 HTTP 代理")
+        sw("allow_ipv6", "允许 IPv6", "通过代理路由 IPv6 流量")
     }
 }
 

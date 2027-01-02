@@ -90,6 +90,8 @@ func (s *appState) route(w http.ResponseWriter, r *http.Request) {
 		s.handleFileContent(w, r)
 	case path == "/api/tun-stack" && (method == http.MethodGet || method == http.MethodPut):
 		s.handleTunStack(w, r)
+	case path == "/api/vpn-settings" && (method == http.MethodGet || method == http.MethodPut):
+		s.handleVpnSettings(w, r)
 	case path == "/api/cores" && method == http.MethodGet:
 		s.handleCores(w, r)
 	case path == "/api/cores/import" && method == http.MethodPost:

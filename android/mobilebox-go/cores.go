@@ -1110,6 +1110,9 @@ func (s *appState) prepareExternalStart(bin string, raw []byte, runPath string, 
 		syncSNI:      s.hostSyncSNI(),
 		kernel:       s.kernelSettings(),
 		tunStack:     s.tunStackType(),
+		dnsHijack:    boolPtr(s.vpnSettings()["dns_hijack"]),
+		allowIpv6:    boolPtr(s.vpnSettings()["allow_ipv6"]),
+		probeURL:     s.customDelayProbeURL(),
 		bypassUID:    os.Getuid(),
 		ebpfCgroup: func() string {
 			if root != nil {
