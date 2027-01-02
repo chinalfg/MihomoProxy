@@ -1,0 +1,1500 @@
+package com.mihomobox.app.nativeui
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/**
+ * 新 UI 面板层：首页磁贴 / 底部图标全部在本层展开完成，
+ * 不再跳转旧子页（traffic/files/host/logs/conns/profiles/settings）。
+ * 面板覆盖在新首页之上，关闭回首页原位；内容为新样式重写，
+ * 数据仍走原后端接口。
+ */
+
+private data class PanelMeta(val title: String, val sub: String, val color: Color, val glyph: String)
+
+private fun panelMeta(panel: String): PanelMeta = when (panel) {
+    "traffic" -> PanelMeta("流量监控", "联通 / 电信用量", Color(0xFF10B981), "◎")
+    "host" -> PanelMeta("覆写混淆", "自定义 Host 与 SNI 同步", Color(0xFFF59E0B), "⚡")
+    "files" -> PanelMeta("文件管理", "App 数据目录", Color(0xFF0D9488), "▤")
+    "logs" -> PanelMeta("日志", "内核运行日志", Color(0xFF7C5CFC), "☰")
+    "conns" -> PanelMeta("活跃连接", "当前会话", Color(0xFF0EA5E9), "◎")
+    "profiles", "profiles-add" -> PanelMeta("订阅", "配置列表与添加", Color(0xFF0F766E), "▦")
+    "proxies" -> PanelMeta("代理", "策略组与节点", Color(0xFF10B981), "→")
+    "settings" -> PanelMeta("设置", "内核与常用功能", Color(0xFF64748B), "⚙")
+    "cores" -> PanelMeta("内核管理", "切换 / 删除内核", Color(0xFF475569), "▣")
+    else -> PanelMeta(panel, "", Teal, "•")
+}
+
+@Composable
+fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPanel: (String) -> Unit) {
+    // 底部上滑弹出：panel 非空时从底部滑入，关闭时下滑退出；
+    // 关闭后保留 displayed 让退出动画播完，不瞬间消失。
+    var displayed by remember { mutableStateOf(panel) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(panel) {
+        if (panel != null) {
+            displayed = panel
+            visible = true
+        } else {
+            visible = false
+        }
+    }
+    val current = displayed ?: return
+    val meta = panelMeta(current)
+    BackHandler(enabled = visible) { onClose() }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(200)),
+    ) {
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f))
+                .clickable { onClose() }
+        )
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(tween(300)) { it },
+            exit = slideOutVertically(tween(240)) { it },
+        ) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.93f)
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(LiveTheme.palette.bg)
+                .clickable(enabled = false) {}
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).width(44.dp).height(5.dp)
+                    .clip(RoundedCornerShape(50)).background(BorderColor)
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(50.dp).clip(RoundedCornerShape(15.dp)).background(meta.color),
+                    contentAlignment = Alignment.Center,
+                ) { Text(meta.glyph, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(meta.title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                    if (meta.sub.isNotBlank()) Text(meta.sub, fontSize = 12.5.sp, color = TextSub)
+                }
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(CardColor)
+                        .border(1.dp, BorderColor, CircleShape).clickable { onClose() },
+                    contentAlignment = Alignment.Center,
+                ) { Text("×", fontSize = 20.sp, color = TextMain) }
+            }
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.weight(1f)) {
+                when (current) {
+                    "traffic" -> NewTrafficContent()
+                    "host" -> NewHostContent(state)
+                    "files" -> NewFilesContent()
+                    "logs" -> NewLogsContent()
+                    "conns" -> NewConnsContent()
+                    "profiles" -> NewProfilesContent(initialAdd = false)
+                    "profiles-add" -> NewProfilesContent(initialAdd = true)
+                    "proxies" -> NewProxiesContent(state)
+                    "settings" -> NewSettingsContent(state, onOpenPanel)
+                    "cores" -> NewCoresContent()
+                    else -> Text("未知面板", color = TextSub)
+                }
+            }
+        }
+        }
+    }
+    }
+}
+
+/** 新 UI tab 页外壳：大标题 + 内容，与首页同视觉。 */
+@Composable
+fun NewTabShell(title: String, sub: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(title, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = TextMain)
+        Text(sub, fontSize = 12.5.sp, color = TextSub)
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.weight(1f)) { content() }
+    }
+}
+
+@Composable
+private fun PanelCard(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardColor)
+            .border(1.dp, GlassBorder, RoundedCornerShape(20.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
+}
+
+@Composable
+private fun LoadingRow(text: String = "正在读取…") {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(color = Teal, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(text, color = TextSub, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(if (selected) Teal else CardColor)
+            .border(1.dp, if (selected) Teal else BorderColor, RoundedCornerShape(50))
+            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color.White else TextSub,
+        )
+    }
+}
+
+@Composable
+private fun PrimaryBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick, enabled = enabled,
+        colors = ButtonDefaults.buttonColors(containerColor = Teal),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().height(46.dp),
+    ) { Text(text, fontWeight = FontWeight.SemiBold) }
+}
+
+private fun fmtMb(v: Double): String = when {
+    v >= 1024 -> String.format(java.util.Locale.US, "%.2f GB", v / 1024)
+    v > 0 -> String.format(java.util.Locale.US, "%.0f MB", v)
+    else -> "0 MB"
+}
+
+// ---------------------------------------------------------------- 流量监控
+
+@Composable
+fun NewTrafficContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var carrier by remember { mutableStateOf("unicom") }
+    var data by remember { mutableStateOf<JSONObject?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var phone by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+
+    suspend fun load() {
+        data = try {
+            Api.request("GET", if (carrier == "unicom") "/api/unicom" else "/api/telecom")
+        } catch (e: Exception) {
+            JSONObject().put("configured", false).put("error", friendlyError(e))
+        }
+    }
+    LaunchedEffect(carrier) { data = null; load() }
+
+    fun run(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { block() } catch (e: Exception) { showErrorToast(context, e) }
+            finally { busy = false }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("联通", carrier == "unicom") { carrier = "unicom" }
+            Chip("电信", carrier == "telecom") { carrier = "telecom" }
+            Spacer(Modifier.weight(1f))
+            Chip(if (busy) "查询中…" else "查询", false) {
+                run {
+                    data = Api.request(
+                        "POST",
+                        if (carrier == "unicom") "/api/unicom/query" else "/api/telecom/query",
+                        JSONObject(), 60_000,
+                    )
+                    Toast.makeText(context, "查询完成", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val d = data
+        PanelCard {
+            if (d == null) LoadingRow() else {
+                val cur = d.optJSONObject("current")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (d.optBoolean("configured")) "已登录" else "未登录",
+                            fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain,
+                        )
+                        val pkg = d.optString("package", "")
+                        val ph = d.optString("phone", "")
+                        Text(
+                            listOf(pkg, ph).filter { it.isNotBlank() }.joinToString(" · ")
+                                .ifBlank { "登录后显示套餐用量" },
+                            fontSize = 12.5.sp, color = TextSub,
+                        )
+                    }
+                    if (cur != null && cur.optDouble("general_total", 0.0) > 0) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                fmtMb(cur.optDouble("general_total", 0.0) - cur.optDouble("general_used", 0.0)),
+                                fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TealDark,
+                            )
+                            Text("通用剩余", fontSize = 11.sp, color = TextSub)
+                        }
+                    }
+                }
+                if (cur != null) {
+                    Text(
+                        "通用 已用 ${fmtMb(cur.optDouble("general_used", 0.0))} / 总量 ${fmtMb(cur.optDouble("general_total", 0.0))}",
+                        fontSize = 13.sp, color = TextMain,
+                    )
+                    if (cur.optDouble("free_total", 0.0) > 0 || cur.optBoolean("free_unlimited")) {
+                        Text(
+                            if (cur.optBoolean("free_unlimited")) "定向免流 不限量"
+                            else "定向 已用 ${fmtMb(cur.optDouble("free_used", 0.0))} / 总量 ${fmtMb(cur.optDouble("free_total", 0.0))}",
+                            fontSize = 13.sp, color = TextMain,
+                        )
+                    }
+                }
+                val err = d.optString("error", "")
+                if (err.isNotBlank()) Text(err, fontSize = 12.5.sp, color = Color(0xFFE5484D))
+            }
+        }
+        PanelCard {
+            Text("登录", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+            OutlinedTextField(
+                value = phone, onValueChange = { phone = it.filter { c -> c.isDigit() }.take(11) },
+                label = { Text("手机号") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password, onValueChange = { password = it },
+                label = { Text("服务密码") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            PrimaryBtn(if (busy) "处理中…" else "服务密码登录", enabled = !busy) {
+                run {
+                    val res = if (carrier == "unicom") {
+                        Api.request(
+                            "POST", "/api/unicom/login/password",
+                            JSONObject().put("mobile", phone.trim()).put("password", password), 60_000,
+                        )
+                    } else {
+                        Api.request(
+                            "PUT", "/api/telecom",
+                            JSONObject().put("phone", phone.trim()).put("password", password.trim()),
+                        )
+                    }
+                    password = ""
+                    if (res.optBoolean("need_verification")) {
+                        Toast.makeText(
+                            context, "运营商要求图形验证，请先在官方 App 完成验证再试",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        data = res
+                        Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
+                        load()
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = code, onValueChange = { code = it.filter { c -> c.isDigit() }.take(6) },
+                    label = { Text("短信验证码") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(enabled = !busy, onClick = {
+                    run {
+                        val res = Api.request(
+                            "POST",
+                            if (carrier == "unicom") "/api/unicom/login/sms/send" else "/api/telecom/sms/send",
+                            JSONObject().put(
+                                if (carrier == "unicom") "mobile" else "phone", phone.trim()
+                            ),
+                            60_000,
+                        )
+                        if (res.optBoolean("need_verification")) {
+                            Toast.makeText(
+                                context, "运营商要求图形验证，请先在官方 App 完成验证再试",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            Toast.makeText(context, "验证码已发送", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("发验证码") }
+            }
+            OutlinedButton(
+                enabled = !busy, modifier = Modifier.fillMaxWidth().height(44.dp),
+                onClick = {
+                    run {
+                        val res = Api.request(
+                            "POST",
+                            if (carrier == "unicom") "/api/unicom/login/sms" else "/api/telecom/sms/login",
+                            JSONObject()
+                                .put(if (carrier == "unicom") "mobile" else "phone", phone.trim())
+                                .put("code", code.trim()),
+                            60_000,
+                        )
+                        code = ""
+                        if (res.optBoolean("need_verification")) {
+                            Toast.makeText(
+                                context, "运营商要求图形验证，请先在官方 App 完成验证再试",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            data = res
+                            Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
+                            load()
+                        }
+                    }
+                },
+            ) { Text("短信登录") }
+            Text(
+                "凭据只提交本机后端直连运营商官方接口，不保存密码输入。",
+                fontSize = 11.5.sp, color = TextSub,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 覆写混淆
+
+@Composable
+fun NewHostContent(state: AppState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var savedHost by remember { mutableStateOf("") }
+    var savedEnabled by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    var sync by remember { mutableStateOf(true) }
+
+    fun apply(d: JSONObject) {
+        savedHost = d.optString("host", "")
+        savedEnabled = d.optBoolean("enabled", false)
+        input = savedHost
+        sync = d.optBoolean("sync_sni", true)
+        loaded = true
+    }
+    LaunchedEffect(Unit) {
+        try { apply(Api.request("GET", "/api/host-override")) }
+        catch (e: Exception) { loaded = true; showErrorToast(context, e) }
+    }
+    fun submit(payload: JSONObject, msg: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val res = Api.request("PUT", "/api/host-override", payload, 60_000)
+                if (res.has("host")) apply(res)
+                else apply(Api.request("GET", "/api/host-override"))
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { busy = false }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PanelCard {
+            if (!loaded) LoadingRow() else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (savedEnabled && savedHost.isNotBlank()) "已启用" else "普通模式",
+                            fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain,
+                        )
+                        Text(
+                            savedHost.ifBlank { "未设置" }, fontSize = 13.sp, color = TextSub,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (savedHost.isNotBlank()) {
+                        Switch(
+                            checked = savedEnabled && savedHost.isNotBlank(), enabled = !busy,
+                            onCheckedChange = { checked ->
+                                submit(
+                                    JSONObject().put("host", savedHost)
+                                        .put("enabled", checked).put("sync_sni", sync),
+                                    if (checked) "已启用并重启内核" else "已取消 Host 并重启内核",
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(
+                    "内核 ${if (state.running) "运行中" else "已停止"} · 保存后写入订阅原文并重启",
+                    fontSize = 12.sp, color = TextSub,
+                )
+            }
+        }
+        PanelCard {
+            OutlinedTextField(
+                value = input, onValueChange = { input = it.trim() },
+                label = { Text("自定义 Host") }, singleLine = true,
+                placeholder = { Text("例如 example.com") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("同步 TLS SNI", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Text("同时改写 SNI / authority", fontSize = 12.sp, color = TextSub)
+                }
+                Switch(checked = sync, onCheckedChange = { sync = it })
+            }
+            PrimaryBtn(if (busy) "保存中…" else "保存并启用", enabled = !busy && input.isNotBlank()) {
+                submit(
+                    JSONObject().put("host", input).put("enabled", true).put("sync_sni", sync),
+                    "已保存并重启内核",
+                )
+            }
+            if (savedHost.isNotBlank()) {
+                OutlinedButton(
+                    enabled = !busy, modifier = Modifier.fillMaxWidth().height(44.dp),
+                    onClick = {
+                        submit(
+                            JSONObject().put("host", "").put("enabled", false).put("sync_sni", sync),
+                            "已取消 Host，恢复订阅原文",
+                        )
+                    },
+                ) { Text("取消 Host", color = Color(0xFFE5484D)) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 文件管理
+
+private data class NewFileEntry(
+    val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long,
+)
+
+@Composable
+fun NewFilesContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var path by remember { mutableStateOf("") }
+    var parent by remember { mutableStateOf("") }
+    var hasParent by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf<List<NewFileEntry>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var viewing by remember { mutableStateOf<NewFileEntry?>(null) }
+    var viewText by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<NewFileEntry?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    suspend fun load(p: String) {
+        try {
+            val data = Api.request("GET", "/api/files?path=" + Api.enc(p))
+            path = data.optString("path", "")
+            parent = data.optString("parent", "")
+            hasParent = data.optBoolean("hasParent", false)
+            val arr = data.optJSONArray("items")
+            val list = mutableListOf<NewFileEntry>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    NewFileEntry(
+                        o.optString("name"), o.optString("path"),
+                        o.optBoolean("dir"), o.optLong("size"), o.optLong("mtime"),
+                    )
+                )
+            }
+            items = list; error = null
+        } catch (e: Exception) {
+            error = friendlyError(e)
+            if (items == null) items = emptyList()
+        }
+    }
+    LaunchedEffect(Unit) { load("") }
+
+    deleting?.let { f ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) deleting = null },
+            title = { Text(if (f.dir) "删除文件夹" else "删除文件") },
+            text = { Text("确定删除「${f.name}」？删了恢复不了。") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            Api.request("DELETE", "/api/files?path=" + Api.enc(f.path))
+                            Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
+                            deleting = null; load(path)
+                        } catch (e: Exception) { showErrorToast(context, e) }
+                        finally { busy = false }
+                    }
+                }) { Text("删除", color = Color(0xFFE5484D)) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { deleting = null }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+    viewing?.let { f ->
+        AlertDialog(
+            onDismissRequest = { viewing = null },
+            title = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Box(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                    val t = viewText
+                    if (t == null) LoadingRow()
+                    else Text(
+                        t.ifBlank { "（空文件）" }, fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace, color = TextMain,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewing = null }) { Text("关闭", color = TealDark) }
+            },
+        )
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (hasParent) {
+                Chip("‹ 上级", false) { scope.launch { load(parent) } }
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                if (path.isBlank()) "App 数据目录" else path,
+                fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Chip("刷新", false) { scope.launch { load(path) } }
+        }
+        PanelCard {
+            val list = items
+            when {
+                list == null -> LoadingRow()
+                error != null && list.isEmpty() ->
+                    Text(error!!, color = Color(0xFFE5484D), fontSize = 13.5.sp)
+                list.isEmpty() -> Text("空目录", color = TextSub)
+                else -> list.forEachIndexed { idx, f ->
+                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                if (f.dir) scope.launch { load(f.path) }
+                                else {
+                                    viewing = f; viewText = null
+                                    scope.launch {
+                                        viewText = try {
+                                            val data = Api.request(
+                                                "GET", "/api/files/content?path=" + Api.enc(f.path)
+                                            )
+                                            when {
+                                                data.optBoolean("binary") -> "（二进制文件，不显示内容）"
+                                                data.optBoolean("truncated") ->
+                                                    data.optString("content") + "\n\n…（只显示前 256 KB）"
+                                                else -> data.optString("content")
+                                            }
+                                        } catch (e: Exception) { friendlyError(e) }
+                                    }
+                                }
+                            }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (f.dir) Color(0xFF0D9488) else Color(0xFF64748B)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (f.dir) "▤" else "▦", color = Color.White,
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                f.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(fmtBytes(f.size.toDouble()), fontSize = 11.5.sp, color = TextSub)
+                        }
+                        if (f.dir) Text("›", color = TextSub, fontSize = 18.sp)
+                        else Text(
+                            "删除", color = Color(0xFFE5484D), fontSize = 12.5.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                .clickable { deleting = f }.padding(6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Text("点文件查看内容，点删除需确认。", fontSize = 11.5.sp, color = TextSub)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 日志
+
+@Composable
+fun NewLogsContent() {
+    val scope = rememberCoroutineScope()
+    var logs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lastId by remember { mutableStateOf(0L) }
+    var loaded by remember { mutableStateOf(false) }
+    var paused by remember { mutableStateOf(false) }
+    var level by remember { mutableStateOf("all") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    suspend fun load(append: Boolean) {
+        try {
+            val data = Api.request("GET", "/api/logs?after=" + if (append) lastId else 0L)
+            val arr = data.optJSONArray("logs")
+            val lines = mutableListOf<String>()
+            var maxId = lastId
+            if (arr != null) for (i in 0 until arr.length()) {
+                val l = arr.optJSONObject(i) ?: continue
+                val id = l.optLong("id", 0L)
+                if (id > maxId) maxId = id
+                val lv = l.optString("level", "info").lowercase()
+                if (level == "all" || lv == level || (level == "warning" && lv == "warn")) {
+                    lines.add("${l.optString("time", "")} [$lv] ${l.optString("msg", "")}")
+                }
+            }
+            logs = if (append) (logs + lines).takeLast(500) else lines.takeLast(500)
+            lastId = maxId; loaded = true; error = null
+        } catch (e: Exception) {
+            loaded = true; error = friendlyError(e)
+        }
+    }
+    LaunchedEffect(level) { logs = emptyList(); lastId = 0L; load(false) }
+    LaunchedEffect(paused) {
+        while (!paused) {
+            delay(4000)
+            load(true)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("all" to "全部", "info" to "信息", "warning" to "警告", "error" to "错误")
+                .forEach { (v, label) -> Chip(label, level == v) { level = v } }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip(if (paused) "继续" else "暂停", paused) { paused = !paused }
+            Chip("刷新", false) { scope.launch { load(true) } }
+            Chip("清空", false) { logs = emptyList() }
+        }
+        PanelCard {
+            when {
+                !loaded -> LoadingRow()
+                error != null && logs.isEmpty() ->
+                    Text(error!!, color = Color(0xFFE5484D), fontSize = 13.5.sp)
+                logs.isEmpty() -> Text("暂无日志", color = TextSub)
+                else -> logs.takeLast(300).forEach { line ->
+                    Text(
+                        line, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace,
+                        color = if (line.contains("[error]")) Color(0xFFE5484D) else TextMain,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 活跃连接
+
+@Composable
+fun NewConnsContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var conns by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var total by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    suspend fun load() {
+        try {
+            val data = Api.request("GET", "/api/connections", timeoutMs = 8_000)
+            total = data.optInt("total", 0)
+            val arr = data.optJSONArray("connections")
+            val list = mutableListOf<JSONObject>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { list.add(it) }
+            }
+            conns = list.sortedByDescending { it.optDouble("download", 0.0) }
+            if (total < conns!!.size) total = conns!!.size
+            error = null
+        } catch (e: Exception) {
+            error = friendlyError(e)
+            if (conns == null) conns = emptyList()
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            load()
+            delay(5000)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("共 $total 个连接", fontSize = 14.sp, color = TextSub, modifier = Modifier.weight(1f))
+            Chip("刷新", false) { scope.launch { load() } }
+            Spacer(Modifier.width(8.dp))
+            Chip("全部关闭", false) {
+                if (!busy && !conns.isNullOrEmpty()) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            Api.request("DELETE", "/api/mihomo/connections")
+                            Toast.makeText(context, "已关闭全部连接", Toast.LENGTH_SHORT).show()
+                            load()
+                        } catch (e: Exception) { showErrorToast(context, e) }
+                        finally { busy = false }
+                    }
+                }
+            }
+        }
+        PanelCard {
+            val list = conns
+            when {
+                list == null -> LoadingRow()
+                error != null && list.isEmpty() ->
+                    Text(error!!, color = Color(0xFFE5484D), fontSize = 13.5.sp)
+                list.isEmpty() -> Text("暂无活跃连接", color = TextSub)
+                else -> list.take(100).forEachIndexed { idx, c ->
+                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                    val meta = c.optJSONObject("metadata") ?: JSONObject()
+                    val host = meta.optString("host", "")
+                        .ifBlank { meta.optString("destinationIP", "") }.ifBlank { "—" }
+                    val port = meta.optString("destinationPort", "")
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (port.isNotBlank()) "$host:$port" else host,
+                                fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${meta.optString("network", "tcp")} · ↓${fmtBytes(c.optDouble("download", 0.0))} ↑${fmtBytes(c.optDouble("upload", 0.0))}",
+                                fontSize = 11.5.sp, color = TextSub,
+                            )
+                        }
+                        Text(
+                            "关闭", color = Color(0xFFE5484D), fontSize = 12.5.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                val id = c.optString("id", "")
+                                if (id.isNotBlank() && !busy) {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            Api.request(
+                                                "DELETE",
+                                                "/api/mihomo/connections/" + Api.enc(id),
+                                            )
+                                            load()
+                                        } catch (e: Exception) { showErrorToast(context, e) }
+                                        finally { busy = false }
+                                    }
+                                }
+                            }.padding(6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 订阅
+
+private data class NewProfile(val name: String, val active: Boolean, val updatedAt: String)
+
+@Composable
+fun NewProfilesContent(initialAdd: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var profiles by remember { mutableStateOf<List<NewProfile>?>(null) }
+    var busyName by remember { mutableStateOf<String?>(null) }
+    var showAdd by remember { mutableStateOf(initialAdd) }
+    var addName by remember { mutableStateOf("") }
+    var addUrl by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<NewProfile?>(null) }
+    var editing by remember { mutableStateOf<NewProfile?>(null) }
+    var yaml by remember { mutableStateOf("") }
+    var yamlBusy by remember { mutableStateOf(false) }
+
+    suspend fun load() {
+        try {
+            val data = Api.request("GET", "/api/profiles")
+            val arr = data.optJSONArray("profiles")
+            val list = mutableListOf<NewProfile>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                list.add(
+                    NewProfile(
+                        p.optString("name"), p.optBoolean("active"),
+                        p.optString("updated_at", ""),
+                    )
+                )
+            }
+            profiles = list
+        } catch (e: Exception) {
+            profiles = emptyList(); showErrorToast(context, e)
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    fun act(name: String, block: suspend () -> String) {
+        if (busyName != null) return
+        busyName = name
+        scope.launch {
+            try {
+                val msg = block()
+                if (msg.isNotBlank()) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                load()
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { busyName = null }
+        }
+    }
+
+    deleting?.let { p ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除订阅") },
+            text = { Text("确定删除配置「${p.name}」吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    act(p.name) {
+                        Api.request("DELETE", "/api/profiles/" + Api.enc(p.name))
+                        "已删除"
+                    }
+                }) { Text("删除", color = Color(0xFFE5484D)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("取消", color = TextSub) }
+            },
+        )
+    }
+    editing?.let { p ->
+        AlertDialog(
+            onDismissRequest = { if (!yamlBusy) editing = null },
+            title = { Text("编辑 ${p.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                OutlinedTextField(
+                    value = yaml, onValueChange = { yaml = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 460.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = !yamlBusy, onClick = {
+                    yamlBusy = true
+                    scope.launch {
+                        try {
+                            val out = Api.request(
+                                "PUT", "/api/profiles/" + Api.enc(p.name) + "/raw",
+                                JSONObject().put("content", yaml), 60_000,
+                            )
+                            Toast.makeText(
+                                context,
+                                if (out.optBoolean("restarted")) "已保存并重启内核" else "已保存",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            editing = null; load()
+                        } catch (e: Exception) { showErrorToast(context, e) }
+                        finally { yamlBusy = false }
+                    }
+                }) { Text(if (yamlBusy) "保存中…" else "保存并应用", color = TealDark) }
+            },
+            dismissButton = {
+                TextButton(enabled = !yamlBusy, onClick = { editing = null }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+        )
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("＋ 添加订阅", showAdd) { showAdd = !showAdd }
+            Chip("全部更新", false) {
+                act("__all__") {
+                    Api.request("POST", "/api/profiles/refresh-all", JSONObject(), 60_000)
+                    "已全部更新"
+                }
+            }
+            Chip("刷新", false) { scope.launch { load() } }
+        }
+        if (showAdd) {
+            PanelCard {
+                Text("添加订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                OutlinedTextField(
+                    value = addName, onValueChange = { addName = it },
+                    label = { Text("名称（可空）") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = addUrl, onValueChange = { addUrl = it },
+                    label = { Text("订阅链接 / 节点链接") }, singleLine = false,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                )
+                PrimaryBtn(
+                    if (busyName == "__add__") "添加中…" else "添加",
+                    enabled = busyName == null && addUrl.isNotBlank(),
+                ) {
+                    act("__add__") {
+                        val text = addUrl.trim()
+                        val payload = JSONObject()
+                        if (text.startsWith("http://") || text.startsWith("https://")) {
+                            payload.put(
+                                "name",
+                                addName.trim().ifBlank {
+                                    text.substringBefore("?").substringAfterLast("/")
+                                        .substringBeforeLast(".").ifBlank { "订阅" }
+                                },
+                            )
+                            payload.put("url", text)
+                        } else {
+                            if (addName.isNotBlank()) payload.put("name", addName.trim())
+                            payload.put("content", text)
+                        }
+                        Api.request("POST", "/api/profiles/import", payload, 60_000)
+                        addName = ""; addUrl = ""; showAdd = false
+                        "已添加"
+                    }
+                }
+            }
+        }
+        PanelCard {
+            val list = profiles
+            when {
+                list == null -> LoadingRow()
+                list.isEmpty() -> Text("暂无订阅，点上方添加", color = TextSub)
+                else -> list.forEachIndexed { idx, p ->
+                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
+                                    .background(if (p.active) Color(0xFF10B981) else Color(0xFF94A3B8)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    p.name.take(1).ifBlank { "订" }, color = Color.White,
+                                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    p.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                                    color = TextMain, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    (if (p.active) "使用中" else "未启用") +
+                                        if (p.updatedAt.isNotBlank()) " · ${p.updatedAt}" else "",
+                                    fontSize = 11.5.sp, color = TextSub, maxLines = 1,
+                                )
+                            }
+                            if (busyName == p.name) {
+                                CircularProgressIndicator(
+                                    color = Teal, modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!p.active) Chip("启用", false) {
+                                act(p.name) {
+                                    Api.request(
+                                        "POST",
+                                        "/api/profiles/" + Api.enc(p.name) + "/activate",
+                                        JSONObject(), 60_000,
+                                    )
+                                    "已启用"
+                                }
+                            }
+                            Chip("更新", false) {
+                                act(p.name) {
+                                    Api.request(
+                                        "POST",
+                                        "/api/profiles/" + Api.enc(p.name) + "/refresh",
+                                        JSONObject(), 60_000,
+                                    )
+                                    "已更新"
+                                }
+                            }
+                            Chip("编辑 YAML", false) {
+                                editing = p; yaml = ""; yamlBusy = true
+                                scope.launch {
+                                    try {
+                                        val data = Api.request(
+                                            "GET",
+                                            "/api/profiles/" + Api.enc(p.name) + "/raw",
+                                        )
+                                        yaml = data.optString("content", "")
+                                    } catch (e: Exception) {
+                                        showErrorToast(context, e); editing = null
+                                    } finally { yamlBusy = false }
+                                }
+                            }
+                            Chip("删除", false) { deleting = p }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 代理
+
+@Composable
+fun NewProxiesContent(state: AppState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var switching by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    val groups = NativePageState.proxyGroupsCache ?: emptyList()
+    val delays = NativePageState.proxyDelays
+
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch {
+            try {
+                val data = Api.request("GET", "/api/proxy-groups", timeoutMs = 8_000)
+                val (list, delayMap) = parseProxyGroups(data, data.optString("mode", state.mode))
+                if (list.isNotEmpty()) {
+                    NativePageState.proxyGroupsCache = list
+                    NativePageState.proxyGroupsAt = System.currentTimeMillis()
+                    NativePageState.proxyGroupsGen = Api.generation()
+                    NativePageState.proxyDelays = NativePageState.proxyDelays + delayMap
+                }
+            } catch (e: Exception) { showErrorToast(context, e) }
+            finally { refreshing = false }
+        }
+    }
+    LaunchedEffect(Unit) { if (groups.isEmpty()) refresh() }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                label = { Text("搜索节点") }, singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Chip(if (refreshing) "刷新中…" else "刷新", false) { refresh() }
+        }
+        if (groups.isEmpty()) {
+            PanelCard {
+                Text(
+                    if (state.running) "节点加载中…" else "内核未运行，启动后显示策略组",
+                    color = TextSub,
+                )
+            }
+        }
+        groups.forEach { g ->
+            val nodes = if (query.isBlank()) g.all
+            else g.all.filter { it.contains(query, ignoreCase = true) }
+            if (query.isNotBlank() && nodes.isEmpty() &&
+                !g.name.contains(query, ignoreCase = true)
+            ) return@forEach
+            val open = expanded.contains(g.name) || query.isNotBlank()
+            PanelCard {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        expanded = if (open && query.isBlank()) expanded - g.name
+                        else expanded + g.name
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
+                            .background(if (g.now == "DIRECT") Color(0xFF8A8F8D) else Color(0xFF0F766E)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (g.now == "DIRECT") "→" else g.name.take(2),
+                            color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            g.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextMain, maxLines = 1,
+                        )
+                        Text(
+                            "${g.now.ifBlank { "未选择" }} · ${g.all.size} 个节点",
+                            fontSize = 12.sp, color = TextSub, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(if (open) "▴" else "▾", color = TextSub, fontSize = 16.sp)
+                }
+                if (open) {
+                    nodes.forEach { node ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (node == g.now) SoftColor else Color.Transparent)
+                                .clickable {
+                                    if (node != g.now && switching == null) {
+                                        switching = node
+                                        scope.launch {
+                                            try {
+                                                Api.request(
+                                                    "PUT",
+                                                    "/api/mihomo/proxies/" + Api.enc(g.name),
+                                                    JSONObject().put("name", node),
+                                                )
+                                                state.egressTick++; state.nodeName = node
+                                                NativePageState.proxyGroupsCache =
+                                                    (NativePageState.proxyGroupsCache ?: emptyList())
+                                                        .map {
+                                                            if (it.name == g.name) it.copy(now = node)
+                                                            else it
+                                                        }
+                                                Toast.makeText(
+                                                    context, "已切换到 $node", Toast.LENGTH_SHORT
+                                                ).show()
+                                            } catch (e: Exception) {
+                                                showErrorToast(context, e)
+                                            } finally { switching = null }
+                                        }
+                                    }
+                                }.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                node, Modifier.weight(1f), fontSize = 14.sp, color = TextMain,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (node == g.now) FontWeight.Bold
+                                else FontWeight.Normal,
+                            )
+                            delays[node]?.let { d ->
+                                Text(
+                                    when {
+                                        d > 0 -> "$d ms"
+                                        d == -1 -> "测速中"
+                                        else -> "超时"
+                                    },
+                                    fontSize = 12.sp, color = TextSub,
+                                )
+                            }
+                            if (node == g.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (nodes.isEmpty()) Text("无匹配节点", color = TextSub, fontSize = 13.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------- 设置 / 内核
+
+@Composable
+fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PanelCard {
+            Text(
+                if (state.running) "已连接" else "已停止",
+                fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain,
+            )
+            Text(
+                "${state.coreName} ${state.version} · ${modeLabel(state.mode)}模式 · 当前 ${state.nodeName}",
+                fontSize = 12.5.sp, color = TextSub, maxLines = 2,
+            )
+        }
+        PanelCard {
+            listOf(
+                Triple("cores", "内核管理", "切换 / 删除内核"),
+                Triple("traffic", "流量监控", "联通 / 电信用量"),
+                Triple("host", "覆写混淆", "自定义 Host 与 SNI"),
+                Triple("files", "文件管理", "App 数据目录"),
+                Triple("logs", "日志", "内核运行日志"),
+                Triple("conns", "活跃连接", "当前会话"),
+                Triple("profiles", "订阅", "配置列表与添加"),
+                Triple("proxies", "代理", "策略组与节点"),
+            ).forEachIndexed { idx, (panel, title, sub) ->
+                if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenPanel(panel) }.padding(vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                            .background(panelMeta(panel).color),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            panelMeta(panel).glyph, color = Color.White,
+                            fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextMain,
+                        )
+                        Text(sub, fontSize = 11.5.sp, color = TextSub)
+                    }
+                    Text("›", color = TextSub, fontSize = 18.sp)
+                }
+            }
+        }
+        Text(
+            "规则模式 / 接管方式 / TUN 栈在首页右下彩色圆里切换。",
+            fontSize = 11.5.sp, color = TextSub,
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+private data class NewCore(
+    val id: String, val name: String, val version: String,
+    val size: Long, val preset: Boolean,
+)
+
+@Composable
+fun NewCoresContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cores by remember { mutableStateOf<List<NewCore>?>(null) }
+    var current by remember { mutableStateOf("") }
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<NewCore?>(null) }
+
+    suspend fun load() {
+        try {
+            val data = Api.request("GET", "/api/cores")
+            current = data.optString("current", "")
+            val arr = data.optJSONArray("cores")
+            val list = mutableListOf<NewCore>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                list.add(
+                    NewCore(
+                        c.optString("id"), c.optString("name", "未命名内核"),
+                        c.optString("version", ""), c.optLong("size", 0),
+                        c.optBoolean("preset"),
+                    )
+                )
+            }
+            cores = list
+        } catch (e: Exception) {
+            cores = emptyList(); showErrorToast(context, e)
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    deleting?.let { c ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除内核") },
+            text = { Text("确定删除「${c.name}」吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null; busyId = c.id
+                    scope.launch {
+                        try {
+                            Api.request(
+                                "DELETE", "/api/cores/" + Api.enc(c.id), null, 60_000,
+                            )
+                            Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
+                            load()
+                        } catch (e: Exception) { showErrorToast(context, e) }
+                        finally { busyId = null }
+                    }
+                }) { Text("删除", color = Color(0xFFE5484D)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("取消", color = TextSub) }
+            },
+        )
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PanelCard {
+            val list = cores
+            when {
+                list == null -> LoadingRow()
+                list.isEmpty() -> Text("没有可用内核", color = TextSub)
+                else -> list.forEachIndexed { idx, c ->
+                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
+                                .background(if (c.id == current) Color(0xFF10B981) else Color(0xFF64748B)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("▣", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                c.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                listOf(
+                                    c.version, fmtBytes(c.size.toDouble()),
+                                    if (c.preset) "内置" else "导入",
+                                    if (c.id == current) "当前" else "",
+                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                                fontSize = 11.5.sp, color = TextSub,
+                            )
+                        }
+                        if (busyId == c.id) {
+                            CircularProgressIndicator(color = Teal, modifier = Modifier.size(18.dp))
+                        } else if (c.id != current) {
+                            Chip("切换", false) {
+                                busyId = c.id
+                                scope.launch {
+                                    try {
+                                        val res = Api.request(
+                                            "PUT", "/api/cores/current",
+                                            JSONObject().put("id", c.id), 60_000,
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            if (res.optBoolean("restarting")) "已切换，内核重启中"
+                                            else "已切换",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        load()
+                                    } catch (e: Exception) { showErrorToast(context, e) }
+                                    finally { busyId = null }
+                                }
+                            }
+                            if (!c.preset) {
+                                Spacer(Modifier.width(6.dp))
+                                Chip("删除", false) { deleting = c }
+                            }
+                        } else {
+                            Text("✓", color = Teal, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        }
+                    }
+                }
+            }
+        }
+        Text("导入内核文件暂未迁入新面板。", fontSize = 11.5.sp, color = TextSub)
+        Spacer(Modifier.height(8.dp))
+    }
+}
