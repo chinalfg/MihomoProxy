@@ -120,7 +120,7 @@ val TileColor: Color
 /** 旧版界面 ICONS 同款线性图标（home/proxy/config/gear/globe/bolt/rules），
  *  路径照抄 旧版界面 的 24 网格 SVG，Canvas 描边 1.8、圆头圆角，
  *  不再用文字符号/实心 material 图标。 */
-enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES, CHIP }
+enum class LineIconKind { HOME, PROXY, CONFIG, GEAR, GLOBE, BOLT, RULES, CHIP, FILES }
 
 @Composable
 fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
@@ -196,6 +196,18 @@ fun LineIcon(kind: LineIconKind, color: Color, modifier: Modifier = Modifier) {
                 }
                 listOf(10f, 14f).forEach { x -> line(x, 3f, x, 7f); line(x, 17f, x, 21f) }
                 listOf(10f, 14f).forEach { y -> line(3f, y, 7f, y); line(17f, y, 21f, y) }
+            }
+            LineIconKind.FILES -> {
+                // 文档图标：带折角与两行文本线的纸张
+                path {
+                    move(7f, 3f); to(14f, 3f); to(18f, 7f); to(18f, 21f)
+                    to(7f, 21f); close()
+                }
+                path {
+                    move(14f, 3f); to(14f, 7f); to(18f, 7f)
+                }
+                line(9.5f, 12f, 15.5f, 12f)
+                line(9.5f, 16f, 15.5f, 16f)
             }
         }
     }
@@ -721,6 +733,7 @@ fun AppShell(openPage: String? = null) {
                 when {
                     sub == "traffic" -> TrafficPage(back)
                     sub == "cores" -> CoreManagerPage(back)
+                    sub == "files" -> FilesManagerPage(back)
                     sub == "resources" -> ResourcesPage(resProfile, resExtend, back)
                     // 未知深链页不写状态（组合期写状态会触发重组循环），
                     // 由下方 LaunchedEffect 清掉回主 tab。
@@ -737,6 +750,7 @@ fun AppShell(openPage: String? = null) {
                         when (label) {
                             "流量监控" -> subPage = "traffic"
                             "内核管理" -> subPage = "cores"
+                            "文件管理" -> subPage = "files"
                             "自定义 Host" -> sheetPage = "host"
                             "活跃连接" -> sheetPage = "conns"
                             "日志" -> sheetPage = "logs"
@@ -752,7 +766,7 @@ fun AppShell(openPage: String? = null) {
                         subPage = "resources"
                     },
                 )
-                Tab.SETTINGS -> SettingsPage(state)
+                Tab.SETTINGS -> SettingsPage(state, onOpenCores = { subPage = "cores" })
             }
         }
     }
@@ -1678,7 +1692,7 @@ private fun HomePage(
                     if (dark) Color(0xFFB6A4FF) else Color(0xFF6D4EE8),
                 ),
                 Triple(
-                    "内核管理", LineIconKind.CHIP,
+                    "文件管理", LineIconKind.FILES,
                     if (dark) Color(0xFF7FD1C0) else Color(0xFF12836F),
                 ),
             ).forEach { (label, kind, iconColor) ->

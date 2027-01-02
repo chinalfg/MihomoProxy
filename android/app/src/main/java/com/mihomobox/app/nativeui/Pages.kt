@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -955,6 +956,11 @@ internal fun LineIcon(kind: String, tint: Color, size: Dp = 18.dp) {
             "copy" -> { rrect(9f, 9f, 11f, 11f, 2.5f); poly(5f to 15f, 5f to 6f, 16f to 6f) }
             "diag" -> poly(3f to 12f, 7f to 12f, 9.5f to 6f, 13.5f to 18f, 16f to 12f, 21f to 12f)
             "upload" -> { line(12f, 16f, 12f, 4f); poly(7.5f to 8.5f, 12f to 4f, 16.5f to 8.5f); poly(4f to 16f, 4f to 19f, 20f to 19f, 20f to 16f) }
+            "file" -> {
+                poly(6.5f to 3f, 14f to 3f, 18f to 7f, 18f to 21f, 6.5f to 21f, close = true)
+                poly(14f to 3f, 14f to 7f, 18f to 7f)
+                line(9f, 12f, 15.5f, 12f); line(9f, 16f, 15.5f, 16f)
+            }
             else -> circle(12f, 12f, 8f)
         }
     }
@@ -3117,6 +3123,7 @@ fun CoreManagerPage(
 @Composable
 fun SettingsPage(
     state: AppState,
+    onOpenCores: () -> Unit = {},
 ) {
     // 手风琴单开（同 旧版界面 toolsTab）：点行展开、再点收起、开新行关旧行。
     var openSection by remember { mutableStateOf<String?>(null) }
@@ -3225,6 +3232,31 @@ fun SettingsPage(
         }
         item {
             WhiteCard(contentPadding = 6.dp) {
+                // 内核管理：从首页快捷入口移入设置（快捷入口该位置改为文件管理），
+                // 点行整页跳转，不做手风琴展开。
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenCores() }
+                        .padding(horizontal = 8.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
+                            .background(SoftColor.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) { LineIcon("chip", TextSub, 18.dp) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("内核管理", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                        Text(
+                            "预置 Dance RS / 导入内核 / 切换重启", fontSize = 11.5.sp, color = TextSub,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    LineIcon("chev", TextSub, 16.dp)
+                }
+                accDivider()
                 accRow("general", "gear", "启动与后台", "自启动、自动运行、按需运行")
                 accBody("general") {
                     Box(Modifier.padding(horizontal = 6.dp)) { GeneralBody(embedded = true) }
@@ -3283,3 +3315,211 @@ private fun queryFileName(context: android.content.Context, uri: Uri): String? {
     }
 }
 
+
+// ---------------------------------------------------------------- 文件管理
+// 首页快捷入口原「内核管理」位置（内核管理已移入设置页）。
+// 列出随包内置的 assets/configs/ 配置文件：点卡片预览、一键导入为订阅
+// 配置（POST /api/profiles/import，与从文件导入同一接口）、系统分享。
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+fun FilesManagerPage(
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var files by remember { mutableStateOf<List<Pair<String, Int>>?>(null) }
+    var importing by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    suspend fun loadFiles() {
+        try {
+            val names = withContext(Dispatchers.IO) {
+                context.assets.list("configs")?.toList() ?: emptyList()
+            }
+            val items = names.sorted().map { name ->
+                val size = withContext(Dispatchers.IO) {
+                    try {
+                        context.assets.open("configs/$name").use { it.available() }
+                    } catch (e: Exception) {
+                        0
+                    }
+                }
+                name to size
+            }
+            files = items
+        } catch (e: Exception) {
+            showErrorToast(context, e)
+            if (files == null) files = emptyList()
+        }
+    }
+
+    LaunchedEffect(Unit) { loadFiles() }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape)
+                        .background(SoftColor.copy(alpha = 0.55f))
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) { Text("‹", fontSize = 20.sp, color = TextMain, maxLines = 1) }
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("文件管理", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                    Text("内置配置 / 一键导入 / 分享", fontSize = 12.sp, color = TextSub)
+                }
+            }
+        }
+        item {
+            WhiteCard(contentPadding = 6.dp) {
+                Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    Text(
+                        "内置配置（随 App 打包，可导入为订阅配置）",
+                        fontSize = 12.sp, color = TextSub,
+                    )
+                }
+            }
+        }
+        val list = files
+        when {
+            list == null -> item {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) { CircularProgressIndicator(Modifier.size(22.dp)) }
+            }
+            list.isEmpty() -> item {
+                Text(
+                    "暂无内置配置文件", fontSize = 13.sp, color = TextSub,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            else -> items(list) { (name, size) ->
+                WhiteCard(contentPadding = 0.dp) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (preview == null) {
+                                        scope.launch {
+                                            try {
+                                                val text = withContext(Dispatchers.IO) {
+                                                    context.assets.open("configs/$name")
+                                                        .use { it.readBytes().toString(Charsets.UTF_8) }
+                                                }
+                                                preview = name to text
+                                            } catch (e: Exception) {
+                                                showErrorToast(context, e)
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
+                                .background(SoftColor.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center,
+                        ) { LineIcon("file", TextSub, 18.dp) }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                                color = TextMain, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "YAML 配置 · " + fmtBytes(size.toLong()),
+                                fontSize = 11.5.sp, color = TextSub,
+                            )
+                        }
+                        TextButton(
+                            enabled = importing == null,
+                            onClick = {
+                                importing = name
+                                // AppScope：切页不取消导入，与内核导入一致
+                                AppScope.launch {
+                                    try {
+                                        val text = withContext(Dispatchers.IO) {
+                                            context.assets.open("configs/$name")
+                                                .use { it.readBytes().toString(Charsets.UTF_8) }
+                                        }
+                                        val display = name.substringBeforeLast('.').trim()
+                                            .ifBlank { "内置配置" }
+                                        Api.request(
+                                            "POST", "/api/profiles/import",
+                                            JSONObject().put("name", display).put("content", text),
+                                            60_000,
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "已导入「$display」，可在订阅页查看",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } catch (e: Exception) {
+                                        showErrorToast(context, e)
+                                    } finally {
+                                        importing = null
+                                    }
+                                }
+                            },
+                        ) {
+                            if (importing == name) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("导入", color = TealDark)
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                try {
+                                    val text = withContext(Dispatchers.IO) {
+                                        context.assets.open("configs/$name")
+                                            .use { it.readBytes().toString(Charsets.UTF_8) }
+                                    }
+                                    val send = Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                        putExtra(Intent.EXTRA_SUBJECT, name)
+                                        type = "text/plain"
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(send, "分享 $name"),
+                                    )
+                                } catch (e: Exception) {
+                                    showErrorToast(context, e)
+                                }
+                            }
+                        }) {
+                            LineIcon("copy", TextSub, 18.dp)
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+
+    preview?.let { (name, text) ->
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text(name) },
+            text = {
+                Text(
+                    text, fontSize = 11.sp, color = TextSub,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { preview = null }) { Text("关闭", color = TealDark) }
+            },
+        )
+    }
+}
