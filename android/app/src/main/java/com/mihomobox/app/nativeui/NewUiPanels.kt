@@ -762,8 +762,11 @@ fun NewLogsContent() {
         }
     }
     LaunchedEffect(level) { logs = emptyList(); lastId = 0L; load(false) }
-    LaunchedEffect(paused) {
-        while (!paused) {
+    // 前台守卫：开着面板切后台停轮询，回前台续（内核转发不受影响）
+    val foreground = rememberAppForeground()
+    LaunchedEffect(paused, foreground) {
+        if (paused || !foreground) return@LaunchedEffect
+        while (true) {
             delay(4000)
             load(true)
         }
@@ -834,7 +837,10 @@ fun NewConnsContent() {
             if (conns == null) conns = emptyList()
         }
     }
-    LaunchedEffect(Unit) {
+    // 前台守卫：开着面板切后台停轮询，回前台立即拉一次续上
+    val foreground = rememberAppForeground()
+    LaunchedEffect(foreground) {
+        if (!foreground) return@LaunchedEffect
         while (true) {
             load()
             delay(5000)
@@ -1809,7 +1815,11 @@ fun NewLiveContent(state: AppState) {
     var latency by remember { mutableStateOf<JSONObject?>(null) }
     var latencyBusy by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    // 前台守卫：开着面板切后台停采样，回前台续；prev 随 effect 重置，
+    // 后台间隔不算进速率，不跳尖峰
+    val foreground = rememberAppForeground()
+    LaunchedEffect(foreground) {
+        if (!foreground) return@LaunchedEffect
         var prevDown: Double? = null
         var prevUp: Double? = null
         var prevAt = 0L
