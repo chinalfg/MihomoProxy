@@ -763,9 +763,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         if (busy == null) parseParams(state.overview)?.let { params = it }
     }
     var delayTimeout by remember { mutableStateOf(5000) }
-    // 延迟测试地址（旧版界面 同款）：空=内置 http://1.1.1.1/generate_204
-    var delayProbeUrl by remember { mutableStateOf("") }
-    var showDelayUrlDialog by remember { mutableStateOf(false) }
     var portDialog by remember { mutableStateOf<Pair<String, String>?>(null) } // key to 标题
     var showLogLevel by remember { mutableStateOf(false) }
     var showDelayDialog by remember { mutableStateOf(false) }
@@ -853,15 +850,9 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
         // 不 force：三段手风琴各开一次不重复拉 ui-prefs（5 秒节流）
         ThemeStore.syncFromBackend()
         delayTimeout = ThemeStore.delayTimeoutMs()
-        // 按段只拉本段需要的：params 拉测速地址，dns/sniffer 拉
-        // kernel-settings，避免每段都四请求齐发。
-        if (initialTab == "params") {
-            try {
-                delayProbeUrl = Api.request("GET", "/api/delay-probe").optString("url", "")
-            } catch (e: Exception) {
-                // 读不到按自动显示，保存时后端会校验
-            }
-        } else {
+        // 按段只拉本段需要的：dns/sniffer 拉 kernel-settings，
+        // 避免每段都四请求齐发。
+        if (initialTab != "params") {
             loadKernelSettings()
         }
     }
@@ -1048,14 +1039,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                         ValueRow(p, "日志等级", ps.logLevel, busy == null) { showLogLevel = true }
                         ValueRow(p, "延迟测试超时", "$delayTimeout ms", busy == null) {
                             showDelayDialog = true
-                        }
-                        ValueRow(
-                            p, "延迟测试地址",
-                            delayProbeUrl.ifBlank { "内置" },
-                            busy == null,
-                            desc = if (delayProbeUrl.isBlank()) "1.1.1.1 · 不分国内外" else null,
-                        ) {
-                            showDelayUrlDialog = true
                         }
                     }
                 }
@@ -1273,33 +1256,6 @@ fun KernelSettingsPage(state: AppState, onBack: () -> Unit, initialTab: String =
                 ThemeStore.setDelayTimeoutMs(v)
                 delayTimeout = v
                 toast(context, "延迟测试超时已设为 $v ms")
-            }
-        }
-    }
-    if (showDelayUrlDialog) {
-        InputDialog(
-            p,
-            title = "延迟测试地址",
-            label = "留空用内置 http://1.1.1.1/generate_204",
-            initial = delayProbeUrl,
-            onDismiss = { showDelayUrlDialog = false },
-        ) { input ->
-            showDelayUrlDialog = false
-            val v = input.trim()
-            scope.launch {
-                try {
-                    val out = Api.request(
-                        "PUT", "/api/delay-probe", JSONObject().put("url", v),
-                    )
-                    delayProbeUrl = out.optString("url", v)
-                    toast(
-                        context,
-                        if (delayProbeUrl.isBlank()) "已恢复内置测速地址 1.1.1.1"
-                        else "测速地址已设为 $delayProbeUrl",
-                    )
-                } catch (e: Exception) {
-                    toast(context, friendlyError(e), long = true)
-                }
             }
         }
     }

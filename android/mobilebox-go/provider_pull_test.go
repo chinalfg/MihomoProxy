@@ -13,7 +13,7 @@ func TestProviderPullDefaults(t *testing.T) {
 			"local": map[string]any{"type": "file", "path": "./local.yaml"},
 		},
 	}
-	fillProbeAndProviderDirect(doc, "")
+	fillProbeAndProviderDirect(doc)
 	providers := doc["proxy-providers"].(map[string]any)
 	sub := providers["sub"].(map[string]any)
 	if sub["proxy"] != "DIRECT" {

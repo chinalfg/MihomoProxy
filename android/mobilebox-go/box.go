@@ -549,7 +549,6 @@ type patchOptions struct {
 	// 内置 GeoIP/GeoSite 数据，配置要按它能离线启动的样子下发。
 	importedCore bool
 	geoipDat     bool   // 配置目录已有 geoip.dat（geodata-mode 可保留）
-	probeURL     string // 自定义测速地址，空=内置 1.1.1.1（组/health-check 缺 url 时补）
 }
 
 // patchConfig injects the takeover fields for the given mode ("tun",
@@ -1152,18 +1151,14 @@ func customHostProviderExprs(host string, syncSNI bool) []string {
 }
 
 // fillProbeAndProviderDirect 补齐运行时下发的测速/拉取缺省：
-//   - url-test/fallback/load-balance/smart 组与 provider health-check
-//     缺 url 时补测速地址（自定义优先，否则内置 1.1.1.1）：不补则
-//     Dance RS 缺省走 gstatic，与 App 测速口径不一致、国内还常测不通。
-//     配置显式写了 url 不动（有配置走配置）。
+//   - url-test/fallback/load-balance/smart 组缺 url 时按组名分派测速
+//     地址（国内特征组名用国内地址，其余用 gstatic）；provider
+//     health-check 缺 url 补 gstatic。不补则 Dance RS 缺省地址与
+//     App 测速口径不一致。配置显式写了 url 不动（有配置走配置）。
 //   - http proxy-provider 缺 proxy 时显式写 DIRECT：结构保存路径已
 //     这样规范化，原文粘贴/完整覆写进来的骨架绕过了保存路径；内核
 //     缺省本就是直连，显式写明与 App 口径一致、导入内核也一样。
-func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
-	probe := strings.TrimSpace(probeURL)
-	if probe == "" {
-		probe = defaultDelayProbeURL
-	}
+func fillProbeAndProviderDirect(doc map[string]any) {
 	if groups, ok := doc["proxy-groups"].([]any); ok {
 		for _, item := range groups {
 			group, ok := item.(map[string]any)
@@ -1176,7 +1171,10 @@ func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
 				continue
 			}
 			if url, _ := group["url"].(string); strings.TrimSpace(url) == "" {
-				group["url"] = probe
+				group["url"] = defaultDelayProbeURL
+				if isDomesticProbeName(strings.TrimSpace(fmt.Sprint(group["name"]))) {
+					group["url"] = domesticDelayProbeURL
+				}
 			}
 		}
 	}
@@ -1189,7 +1187,7 @@ func fillProbeAndProviderDirect(doc map[string]any, probeURL string) {
 		if health, ok := provider["health-check"].(map[string]any); ok {
 			if on, _ := health["enable"].(bool); on {
 				if url, _ := health["url"].(string); strings.TrimSpace(url) == "" {
-					health["url"] = probe
+					health["url"] = defaultDelayProbeURL
 				}
 			}
 		}
@@ -1359,7 +1357,7 @@ func patchConfigWith(raw []byte, fd int, mode string, opts patchOptions) ([]byte
 
 	applyCustomHost(doc["proxies"], opts.host, opts.syncSNI)
 	applyCustomHostProviders(doc["proxy-providers"], opts.host, opts.syncSNI)
-	fillProbeAndProviderDirect(doc, opts.probeURL)
+	fillProbeAndProviderDirect(doc)
 	// 接管方式三选一，互斥下发，配置里原有的其它接管字段一律关掉，
 	// 否则选了 eBPF 还残留 tproxy/ebpf 旧值会双重接管。
 	tun, _ := doc["tun"].(map[string]any)

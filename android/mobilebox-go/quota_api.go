@@ -529,9 +529,9 @@ func (s *appState) handleMihomoProxy(w http.ResponseWriter, r *http.Request) {
 	suffix := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	target := fmt.Sprintf("http://%s:%d/%s", ctlHost, ctlPort, suffix)
 	rawQuery := r.URL.RawQuery
-	// 测速地址改写：转发 /proxies/<name>/delay 时统一改用内置
-	// http://1.1.1.1/generate_204（不分国内外），自定义地址优先。
-	// delay_probe.go 写好后一直没接进转发层，测速全超时就是这个。
+	// 测速地址改写：转发 /proxies/<name>/delay 与 /group/<name>/delay
+	// 时按节点名/组名分派内置测速地址（国外 gstatic，国内特征走 miui），
+	// 见 delay_probe.go。
 	if r.Method == http.MethodGet {
 		rawQuery = s.rewriteDelayProbe(suffix, rawQuery)
 	}

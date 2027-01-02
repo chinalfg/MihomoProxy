@@ -10,14 +10,18 @@ import (
 )
 
 func TestRewriteDelayProbe(t *testing.T) {
-	if defaultDelayProbeURL != "http://1.1.1.1/generate_204" {
+	if defaultDelayProbeURL != "https://www.gstatic.com/generate_204" {
 		t.Fatalf("defaultDelayProbeURL = %q", defaultDelayProbeURL)
+	}
+	if domesticDelayProbeURL != "http://connect.rom.miui.com/generate_204" {
+		t.Fatalf("domesticDelayProbeURL = %q", domesticDelayProbeURL)
 	}
 	s := &appState{profileState: map[string]any{}}
 	orig := "https://example.com/old-probe"
 	q := url.Values{"timeout": {"5000"}, "url": {orig}}.Encode()
 	cnNode := url.PathEscape("百度直连/保定联通①")
 	cnsNode := url.PathEscape("CNS订阅/节点A")
+	cn2Node := url.PathEscape("香港 CN2 GIA")
 	foreignNode := url.PathEscape("香港/节点A")
 
 	cases := []struct {
@@ -28,45 +32,57 @@ func TestRewriteDelayProbe(t *testing.T) {
 	}{
 		// 转发层实际传入的是去掉 /api/mihomo/ 的 suffix（无前导斜杠）
 		{
-			name:     "转发 suffix：国内节点统一改 1.1.1.1",
+			name:     "转发 suffix：国内节点（直连/联通）走国内地址",
 			path:     "proxies/" + cnNode + "/delay",
 			query:    q,
-			expected: defaultDelayProbeURL,
+			expected: domesticDelayProbeURL,
 		},
 		{
-			name:     "转发 suffix：CNS 节点统一改 1.1.1.1",
+			name:     "转发 suffix：CNS 节点按国外测（关键词不收单独 cn）",
 			path:     "proxies/" + cnsNode + "/delay",
 			query:    q,
 			expected: defaultDelayProbeURL,
 		},
 		{
-			name:     "转发 suffix：国外节点也统一改 1.1.1.1",
+			name:     "转发 suffix：香港 CN2 是国外出口，不走国内地址",
+			path:     "proxies/" + cn2Node + "/delay",
+			query:    q,
+			expected: defaultDelayProbeURL,
+		},
+		{
+			name:     "转发 suffix：国外节点走 gstatic",
 			path:     "proxies/" + foreignNode + "/delay",
 			query:    q,
 			expected: defaultDelayProbeURL,
 		},
 		// 兼容完整请求路径与带前导斜杠路径
 		{
-			name:     "完整路径：国内节点统一改 1.1.1.1",
+			name:     "完整路径：国内节点走国内地址",
 			path:     "/api/mihomo/proxies/" + cnNode + "/delay",
 			query:    q,
-			expected: defaultDelayProbeURL,
+			expected: domesticDelayProbeURL,
 		},
 		{
-			name:     "带斜杠路径：国内节点统一改 1.1.1.1",
+			name:     "带斜杠路径：国内节点走国内地址",
 			path:     "/proxies/" + cnNode + "/delay",
 			query:    q,
-			expected: defaultDelayProbeURL,
+			expected: domesticDelayProbeURL,
 		},
-		// 整组批量测速：group/<name>/delay 同样改写
+		// 整组批量测速：group/<name>/delay 同样改写，按组名分派
 		{
-			name:     "转发 suffix：整组批量统一改 1.1.1.1",
+			name:     "转发 suffix：整组批量（普通组）走 gstatic",
 			path:     "group/" + url.PathEscape("🚀 节点选择") + "/delay",
 			query:    q,
 			expected: defaultDelayProbeURL,
 		},
 		{
-			name:     "完整路径：整组批量统一改 1.1.1.1",
+			name:     "转发 suffix：免流组整组批量走国内地址",
+			path:     "group/" + url.PathEscape("免流") + "/delay",
+			query:    q,
+			expected: domesticDelayProbeURL,
+		},
+		{
+			name:     "完整路径：整组批量（国外组）走 gstatic",
 			path:     "/api/mihomo/group/" + foreignNode + "/delay",
 			query:    q,
 			expected: defaultDelayProbeURL,
@@ -93,19 +109,6 @@ func TestRewriteDelayProbe(t *testing.T) {
 			}
 		})
 	}
-
-	s.profileState["delay_probe_url"] = "https://example.com/check"
-	got := s.rewriteDelayProbe("proxies/"+foreignNode+"/delay", q)
-	v, _ := url.ParseQuery(got)
-	if v.Get("url") != "https://example.com/check" {
-		t.Fatalf("custom url = %q", v.Get("url"))
-	}
-	// 整组批量路径同样优先自定义地址
-	gotG := s.rewriteDelayProbe("group/"+foreignNode+"/delay", q)
-	vG, _ := url.ParseQuery(gotG)
-	if vG.Get("url") != "https://example.com/check" {
-		t.Fatalf("group custom url = %q", vG.Get("url"))
-	}
 }
 
 // 保证转发层 handlerMihomoProxy 的调用形式能命中改写
@@ -115,13 +118,13 @@ func TestRewriteDelayProbeMatchesForwardedSuffix(t *testing.T) {
 	suffix := strings.TrimPrefix(escaped, "/api/mihomo/")
 	q := url.Values{"timeout": {"5000"}, "url": {"https://example.com/old-probe"}}.Encode()
 	v, _ := url.ParseQuery(s.rewriteDelayProbe(suffix, q))
-	if v.Get("url") != defaultDelayProbeURL {
-		t.Fatalf("forwarded suffix url = %q, want %q", v.Get("url"), defaultDelayProbeURL)
+	if v.Get("url") != domesticDelayProbeURL {
+		t.Fatalf("forwarded suffix url = %q, want %q", v.Get("url"), domesticDelayProbeURL)
 	}
 }
 
 // 转发层必须真的调用 rewriteDelayProbe：函数写好没接线时，
-// 改写函数写好没接线时测速地址不生效（2026-12-31 实测坏）。
+// 测速地址不生效（2026-12-31 实测坏）。
 func TestHandleMihomoProxyRewritesDelayProbe(t *testing.T) {
 	var gotQuery string
 	ln, err := net.Listen("tcp", "127.0.0.1:19090")
@@ -141,7 +144,7 @@ func TestHandleMihomoProxyRewritesDelayProbe(t *testing.T) {
 	q := url.Values{"timeout": {"5000"}, "url": {"https://example.com/old-probe"}}.Encode()
 
 	for _, tc := range []struct{ node, want string }{
-		{"钉钉直连/节点A", defaultDelayProbeURL},
+		{"钉钉直连/节点A", domesticDelayProbeURL},
 		{"香港/节点A", defaultDelayProbeURL},
 	} {
 		gotQuery = ""

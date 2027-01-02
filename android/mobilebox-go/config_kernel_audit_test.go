@@ -96,13 +96,25 @@ func TestAuditSkeletonComposePatchProbeAndDirect(t *testing.T) {
 	if sniff := doc["sniffer"].(map[string]any); sniff["override-destination"] != true {
 		t.Fatalf("sniffer override not filled: %v", sniff)
 	}
-	// 自定义测速地址优先于内置。
-	doc = auditPatch(t, auditSkeleton, "tun", patchOptions{tunStack: "mips", probeURL: "http://example.com/204"})
+	// 组缺 url 按组名分派：普通组 gstatic，国内特征组名走国内地址。
+	doc = auditPatch(t, auditSkeleton, "tun", patchOptions{tunStack: "mips"})
 	for _, item := range doc["proxy-groups"].([]any) {
 		g := item.(map[string]any)
-		if g["name"] == "自动" && g["url"] != "http://example.com/204" {
-			t.Fatalf("custom probe url not used: %v", g["url"])
+		if g["name"] == "自动" && g["url"] != defaultDelayProbeURL {
+			t.Fatalf("default probe url not used: %v", g["url"])
 		}
+	}
+	doc = map[string]any{"proxy-groups": []any{
+		map[string]any{"name": "免流直连", "type": "url-test", "proxies": []any{"a"}},
+		map[string]any{"name": "🚀 自动", "type": "url-test", "proxies": []any{"a"}},
+	}}
+	fillProbeAndProviderDirect(doc)
+	gs := doc["proxy-groups"].([]any)
+	if got := gs[0].(map[string]any)["url"]; got != domesticDelayProbeURL {
+		t.Fatalf("domestic group url = %v", got)
+	}
+	if got := gs[1].(map[string]any)["url"]; got != defaultDelayProbeURL {
+		t.Fatalf("foreign group url = %v", got)
 	}
 }
 
@@ -187,7 +199,7 @@ func TestAuditSnifferAllProtocolsOffReallyOff(t *testing.T) {
 	if sniff["enable"] != true || len(ports) != 1 || ports["TLS"] == nil {
 		t.Fatalf("tls-only sniffer wrong: %v", sniff)
 	}
-	if !strings.Contains(defaultDelayProbeURL, "1.1.1.1") {
+	if !strings.Contains(defaultDelayProbeURL, "gstatic") {
 		t.Fatalf("default probe url drifted: %s", defaultDelayProbeURL)
 	}
 }
