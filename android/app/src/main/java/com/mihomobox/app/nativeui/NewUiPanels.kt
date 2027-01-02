@@ -275,6 +275,12 @@ fun NewTrafficContent() {
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    // 联通官方图形验证：后端 need_verification 时弹官方页，验证后带
+    // verification_id + result_token 自动重发原请求，最多 2 轮。
+    var ucVerify by remember { mutableStateOf<JSONObject?>(null) }
+    var ucVerifyAction by remember { mutableStateOf("password") }
+    var ucVerifyMobile by remember { mutableStateOf("") }
+    var ucVerifyRounds by remember { mutableStateOf(0) }
 
     suspend fun load() {
         data = try {
@@ -291,6 +297,38 @@ fun NewTrafficContent() {
         scope.launch {
             try { block() } catch (e: Exception) { showErrorToast(context, e) }
             finally { busy = false }
+        }
+    }
+
+    suspend fun doUnicom(action: String, secret: String?, verifyId: String?, resultToken: String?, rounds: Int) {
+        val mobile = phone.trim()
+        val body = JSONObject().put("mobile", mobile)
+        if (verifyId != null) {
+            body.put("verification_id", verifyId).put("result_token", resultToken ?: "")
+        } else if (action == "sms") body.put("code", secret ?: "")
+        else if (action == "password") body.put("password", secret ?: "")
+        val path = when (action) {
+            "send" -> "/api/unicom/login/sms/send"
+            "sms" -> "/api/unicom/login/sms"
+            else -> "/api/unicom/login/password"
+        }
+        val res = Api.request("POST", path, body, 60_000)
+        if (res.optBoolean("need_verification")) {
+            if (rounds >= 2) {
+                Toast.makeText(context, "联通仍要求身份验证，请先在「中国联通」App 完成验证再试", Toast.LENGTH_LONG).show()
+                return
+            }
+            ucVerifyAction = action; ucVerifyMobile = mobile; ucVerifyRounds = rounds + 1
+            ucVerify = res.optJSONObject("verification")
+            Toast.makeText(context, "请完成联通官方图形验证", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (action == "send") {
+            Toast.makeText(context, res.optString("message", "验证码已发送"), Toast.LENGTH_LONG).show()
+        } else {
+            password = ""; code = ""; data = res
+            Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
+            load()
         }
     }
 
@@ -375,25 +413,14 @@ fun NewTrafficContent() {
             )
             PrimaryBtn(if (busy) "处理中…" else "服务密码登录", enabled = !busy) {
                 run {
-                    val res = if (carrier == "unicom") {
-                        Api.request(
-                            "POST", "/api/unicom/login/password",
-                            JSONObject().put("mobile", phone.trim()).put("password", password), 60_000,
-                        )
+                    if (carrier == "unicom") {
+                        doUnicom("password", password, null, null, 0)
                     } else {
-                        Api.request(
+                        val res = Api.request(
                             "PUT", "/api/telecom",
                             JSONObject().put("phone", phone.trim()).put("password", password.trim()),
                         )
-                    }
-                    password = ""
-                    if (res.optBoolean("need_verification")) {
-                        Toast.makeText(
-                            context, "运营商要求图形验证，请先在官方 App 完成验证再试",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    } else {
-                        data = res
+                        password = ""; data = res
                         Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
                         load()
                     }
@@ -411,20 +438,10 @@ fun NewTrafficContent() {
                 )
                 OutlinedButton(enabled = !busy, onClick = {
                     run {
-                        val res = Api.request(
-                            "POST",
-                            if (carrier == "unicom") "/api/unicom/login/sms/send" else "/api/telecom/sms/send",
-                            JSONObject().put(
-                                if (carrier == "unicom") "mobile" else "phone", phone.trim()
-                            ),
-                            60_000,
-                        )
-                        if (res.optBoolean("need_verification")) {
-                            Toast.makeText(
-                                context, "运营商要求图形验证，请先在官方 App 完成验证再试",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        } else {
+                        if (carrier == "unicom") doUnicom("send", null, null, null, 0)
+                        else {
+                            Api.request("POST", "/api/telecom/sms/send",
+                                JSONObject().put("phone", phone.trim()), 60_000)
                             Toast.makeText(context, "验证码已发送", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -434,22 +451,11 @@ fun NewTrafficContent() {
                 enabled = !busy, modifier = Modifier.fillMaxWidth().height(44.dp),
                 onClick = {
                     run {
-                        val res = Api.request(
-                            "POST",
-                            if (carrier == "unicom") "/api/unicom/login/sms" else "/api/telecom/sms/login",
-                            JSONObject()
-                                .put(if (carrier == "unicom") "mobile" else "phone", phone.trim())
-                                .put("code", code.trim()),
-                            60_000,
-                        )
-                        code = ""
-                        if (res.optBoolean("need_verification")) {
-                            Toast.makeText(
-                                context, "运营商要求图形验证，请先在官方 App 完成验证再试",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        } else {
-                            data = res
+                        if (carrier == "unicom") doUnicom("sms", code.trim(), null, null, 0)
+                        else {
+                            val res = Api.request("POST", "/api/telecom/sms/login",
+                                JSONObject().put("phone", phone.trim()).put("code", code.trim()), 60_000)
+                            code = ""; data = res
                             Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
                             load()
                         }
@@ -457,11 +463,28 @@ fun NewTrafficContent() {
                 },
             ) { Text("短信登录") }
             Text(
-                "凭据只提交本机后端直连运营商官方接口，不保存密码输入。",
+                "凭据只提交本机后端直连运营商官方接口，不保存密码输入。联通要求图形验证时会弹出官方验证页，完成后自动继续。",
                 fontSize = 11.5.sp, color = TextSub,
             )
         }
         Spacer(Modifier.height(8.dp))
+    }
+    ucVerify?.let { verify ->
+        UnicomVerifyDialog(
+            verification = verify,
+            onCancel = {
+                ucVerify = null
+                Toast.makeText(context, "已取消联通身份验证", Toast.LENGTH_SHORT).show()
+            },
+            onResult = { resultToken ->
+                val verifyId = verify.optString("id")
+                val action = ucVerifyAction
+                val rounds = ucVerifyRounds
+                phone = ucVerifyMobile
+                ucVerify = null
+                run { doUnicom(action, null, verifyId, resultToken, rounds) }
+            },
+        )
     }
 }
 

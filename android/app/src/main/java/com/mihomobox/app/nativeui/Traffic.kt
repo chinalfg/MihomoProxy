@@ -1512,7 +1512,7 @@ private fun jsonText(d: JSONObject?, name: String, zeroAsBlank: Boolean = true):
  * 只加载官方域名+路径，消息只认官方来源。
  */
 @Composable
-private fun UnicomVerifyDialog(
+internal fun UnicomVerifyDialog(
     verification: JSONObject,
     onCancel: () -> Unit,
     onResult: (String) -> Unit,
