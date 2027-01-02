@@ -221,7 +221,7 @@ private fun DelayDots(all: List<String>, now: String, delays: Map<String, Int>) 
 }
 
 /** 旧版 sortProxyRows：延迟升/降（未测/超时排后）、名称、默认。 */
-private fun sortNodes(nodes: List<String>, sort: String, delays: Map<String, Int>): List<String> {
+internal fun sortNodes(nodes: List<String>, sort: String, delays: Map<String, Int>): List<String> {
     fun rank(n: String): Int {
         val lat = delays[n]
         return when {
@@ -274,7 +274,7 @@ private fun NodeIcon(name: String, iconStyle: String, sizeDp: Int, selected: Boo
 
 /** 单个节点格：风格 card 卡片 / list 列表 / simple 简洁；尺寸 sm/md/lg。 */
 @Composable
-private fun NodeCell(
+internal fun NodeCell(
     node: String, isNow: Boolean, delay: Int?, testing: Boolean,
     style: String, size: String, iconStyle: String,
     onClick: () -> Unit, onTest: () -> Unit,

@@ -73,21 +73,21 @@ import org.json.JSONObject
  * 数据仍走原后端接口。
  */
 
-private data class PanelMeta(val title: String, val sub: String, val color: Color, val glyph: String)
+private data class PanelMeta(val title: String, val sub: String)
 
 private fun panelMeta(panel: String): PanelMeta = when (panel) {
-    "traffic" -> PanelMeta("流量监控", "联通 / 电信用量", Color(0xFF10B981), "◎")
-    "host" -> PanelMeta("覆写混淆", "自定义 Host 与 SNI 同步", Color(0xFFF59E0B), "⚡")
-    "files" -> PanelMeta("文件管理", "内置配置", Color(0xFF0D9488), "▤")
-    "logs" -> PanelMeta("日志", "内核运行日志", Color(0xFF7C5CFC), "☰")
-    "conns" -> PanelMeta("活跃连接", "当前会话", Color(0xFF0EA5E9), "◎")
-    "profiles", "profiles-form" -> PanelMeta("编辑配置", "配置列表 · 表单 · YAML", Color(0xFF0F766E), "▦")
-    "profiles-add" -> PanelMeta("导入订阅", "文件 · 链接 · 剪贴板 · 空白配置", Color(0xFF0F766E), "▦")
-    "proxies" -> PanelMeta("代理", "策略组与节点", Color(0xFF10B981), "→")
-    "live" -> PanelMeta("实时流量", "速率 / 出口 / 延迟", Color(0xFF10B981), "▥")
-    "settings" -> PanelMeta("设置", "网络与常规", Color(0xFF64748B), "⚙")
-    "cores" -> PanelMeta("内核管理", "切换 / 删除内核", Color(0xFF475569), "▣")
-    else -> PanelMeta(panel, "", Teal, "•")
+    "traffic" -> PanelMeta("流量监控", "联通 / 电信用量")
+    "host" -> PanelMeta("覆写混淆", "自定义 Host 与 SNI 同步")
+    "files" -> PanelMeta("文件管理", "内置配置")
+    "logs" -> PanelMeta("日志", "内核运行日志")
+    "conns" -> PanelMeta("活跃连接", "当前会话")
+    "profiles", "profiles-form" -> PanelMeta("编辑配置", "配置列表 · 表单 · YAML")
+    "profiles-add" -> PanelMeta("导入订阅", "文件 · 链接 · 剪贴板 · 空白配置")
+    "proxies" -> PanelMeta("代理", "策略组与节点")
+    "live" -> PanelMeta("实时流量", "速率 / 出口 / 延迟")
+    "settings" -> PanelMeta("设置", "网络与常规")
+    "cores" -> PanelMeta("内核管理", "切换 / 删除内核")
+    else -> PanelMeta(panel, "")
 }
 
 @Composable
@@ -123,8 +123,9 @@ fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPan
             enter = slideInVertically(tween(300)) { it },
             exit = slideOutVertically(tween(240)) { it },
         ) {
+        val wrapContent = current in setOf("traffic", "host", "files")
         Column(
-            Modifier.fillMaxWidth().fillMaxHeight(0.93f)
+            (if (wrapContent) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().fillMaxHeight(0.93f))
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(LiveTheme.palette.bg)
                 .clickable(enabled = false) {}
@@ -136,11 +137,6 @@ fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPan
             )
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(50.dp).clip(RoundedCornerShape(15.dp)).background(meta.color),
-                    contentAlignment = Alignment.Center,
-                ) { Text(meta.glyph, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
-                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(meta.title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
                     if (meta.sub.isNotBlank()) Text(meta.sub, fontSize = 12.5.sp, color = TextSub)
@@ -152,7 +148,7 @@ fun NewPanelHost(panel: String?, state: AppState, onClose: () -> Unit, onOpenPan
                 ) { Text("×", fontSize = 20.sp, color = TextMain) }
             }
             Spacer(Modifier.height(12.dp))
-            Box(Modifier.weight(1f)) {
+            Box(if (wrapContent) Modifier else Modifier.weight(1f)) {
                 when (current) {
                     "traffic" -> NewTrafficContent()
                     "host" -> NewHostContent(state)
@@ -267,7 +263,7 @@ fun NewTrafficContent() {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -476,7 +472,7 @@ fun NewHostContent(state: AppState) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         PanelCard {
@@ -596,7 +592,7 @@ fun NewFilesContent() {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("内置配置", fontSize = 13.sp, color = TextSub)
@@ -613,14 +609,6 @@ fun NewFilesContent() {
                         }.padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0D9488)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("▤", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             c.display, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
@@ -1143,17 +1131,6 @@ fun NewProfilesContent(initialAdd: Boolean, autoForm: Boolean = false) {
                     if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(BorderColor))
                     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
-                                    .background(if (p.active) Color(0xFF10B981) else Color(0xFF94A3B8)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    p.name.take(1).ifBlank { "订" }, color = Color.White,
-                                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     p.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
@@ -1417,11 +1394,10 @@ fun NewProxiesContent(state: AppState) {
 @Composable
 fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
     var open by remember { mutableStateOf<String?>(null) }
-    @Composable fun row(id:String,glyph:String,color:Color,title:String,sub:String){
+    @Composable fun row(id:String,title:String,sub:String){
         val isOpen=open==id
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable{open=if(isOpen)null else id}.padding(vertical=11.dp),verticalAlignment=Alignment.CenterVertically){
-            Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(color),contentAlignment=Alignment.Center){Text(glyph,color=Color.White,fontSize=17.sp,fontWeight=FontWeight.Bold)}
-            Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)){Text(title,fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=TextMain);Text(sub,fontSize=11.5.sp,color=TextSub)}
+            Column(Modifier.weight(1f)){Text(title,fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=TextMain);Text(sub,fontSize=11.5.sp,color=TextSub)}
             Text(if(isOpen)"⌄" else "›",color=TextSub,fontSize=18.sp)
         }
         if(isOpen) Box(Modifier.padding(top=2.dp,bottom=12.dp)){
@@ -1442,21 +1418,21 @@ fun NewSettingsContent(state: AppState, onOpenPanel: (String) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Text("内核",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
         PanelCard{
-            row("cores","▣",Color(0xFF475569),"内核管理","切换 / 删除内核")
+            row("cores","内核管理","切换 / 删除内核")
         }
         Text("网络",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
         PanelCard{
-            row("params","⚙",Color(0xFF64748B),"运行参数","端口、局域网、IPv6、日志");div()
-            row("dns","◎",Color(0xFF0EA5E9),"DNS 设置","Fake-IP、上游 DNS、域名策略");div()
-            row("sniffer","☰",Color(0xFF7C5CFC),"域名嗅探","TLS / HTTP / QUIC 域名");div()
-            row("perapp","▦",Color(0xFF0F766E),"分应用代理","全部 / 仅选中走 / 选中不走");div()
-            row("options","⚡",Color(0xFFF59E0B),"选项","跳过证书验证、阻止 QUIC、HTTP/2")
+            row("params","运行参数","端口、局域网、IPv6、日志");div()
+            row("dns","DNS 设置","Fake-IP、上游 DNS、域名策略");div()
+            row("sniffer","域名嗅探","TLS / HTTP / QUIC 域名");div()
+            row("perapp","分应用代理","全部 / 仅选中走 / 选中不走");div()
+            row("options","选项","跳过证书验证、阻止 QUIC、HTTP/2")
         }
         Text("常规",fontSize=12.5.sp,fontWeight=FontWeight.SemiBold,color=TextSub)
         PanelCard{
-            row("general","▣",Color(0xFF475569),"启动与后台","自启动、自动运行、按需运行");div()
-            row("theme","●",Color(0xFF334155),"主题","背景图、透明度、深浅色");div()
-            row("about","i",Color(0xFF10B981),"关于","版本与免责声明")
+            row("general","启动与后台","自启动、自动运行、按需运行");div()
+            row("theme","主题","背景图、透明度、深浅色");div()
+            row("about","关于","版本与免责声明")
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -1542,14 +1518,6 @@ fun NewCoresContent(embedded: Boolean = false) {
                         Modifier.fillMaxWidth().padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
-                                .background(if (c.id == current) Color(0xFF10B981) else Color(0xFF64748B)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("▣", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 c.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,

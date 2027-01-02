@@ -47,6 +47,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -1016,7 +1022,8 @@ private fun loadGroupIcon(url: String): androidx.compose.ui.graphics.ImageBitmap
 }
 
 @Composable
-internal fun GroupAvatar(g: ProxyGroup, sizeDp: Int = 48) {
+internal fun GroupAvatar(g: ProxyGroup, sizeDp: Int = 48, iconStyle: String = "default") {
+    if (iconStyle == "none") return
     var bitmap by remember(g.icon) { mutableStateOf(groupIconCache[g.icon]) }
     LaunchedEffect(g.icon) {
         val url = g.icon.trim()
@@ -1031,7 +1038,7 @@ internal fun GroupAvatar(g: ProxyGroup, sizeDp: Int = 48) {
         }
     }
     Box(
-        Modifier.size(sizeDp.dp).clip(RoundedCornerShape(13.dp))
+        Modifier.size(sizeDp.dp).clip(when (iconStyle) { "circle" -> RoundedCornerShape(999.dp); "square" -> RoundedCornerShape(2.dp); else -> RoundedCornerShape(13.dp) })
             .background(
                 when {
                     bitmap != null -> Color(0xFFF2F4F3)
@@ -1170,6 +1177,18 @@ private fun HomePage(
     var expandedGroup by remember { mutableStateOf<String?>(null) }
     var switching by remember { mutableStateOf<String?>(null) }
     var testingAll by remember { mutableStateOf(false) }
+    // 策略组竖三点菜单：原版代理页全部选项（风格/排序/布局/尺寸/图标/隐藏超时），复用旧偏好
+    var viewStyle by remember { mutableStateOf(ThemeStore.proxyView("style", "card")) }
+    var sortMode by remember { mutableStateOf(ThemeStore.proxySort()) }
+    var nodeCols by remember {
+        mutableStateOf(ThemeStore.proxyView("layout", "1").toIntOrNull()?.coerceIn(1, 3) ?: 1)
+    }
+    var viewSize by remember { mutableStateOf(ThemeStore.proxyView("size", "md")) }
+    var viewIcon by remember { mutableStateOf(ThemeStore.proxyView("icon", "default")) }
+    var hideTimeout by remember { mutableStateOf(ThemeStore.proxyHideTimeout()) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuPage by remember { mutableStateOf<String?>(null) }
+    var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var delayTick by remember { mutableStateOf(0) }
     // overview 每2秒轮询触发重组，这里直读预热缓存，组/选中随之刷新
     val groups = NativePageState.proxyGroupsCache ?: emptyList()
@@ -1288,22 +1307,107 @@ private fun HomePage(
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "策略组", fontSize = 14.sp, color = TextSub,
+                    "策略组", fontSize = 14.sp, color = Color.Black,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                 )
+                // 测速：纯文字，无图标无底色
                 Text(
-                    if (testingAll) "测速中…" else "⚡测速",
-                    fontSize = 12.sp, color = TealDark, fontWeight = FontWeight.SemiBold,
+                    if (testingAll) "测速中…" else "测速",
+                    fontSize = 12.sp, color = Color.Black, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                        .background(SoftColor)
                         .clickable(enabled = !testingAll) { testAll() }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
+                Spacer(Modifier.width(8.dp))
+                // 竖着三个点（测速后面）：原版代理页选项菜单（风格/排序/布局/尺寸/图标样式/隐藏超时代理）
+                Box {
+                    Text(
+                        "⋮",
+                        fontSize = 20.sp, color = Color.Black, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable { menuPage = null; menuOpen = true }
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
+                    )
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false; menuPage = null },
+                    ) {
+                        val pages = listOf(
+                            Triple("style", "≡  风格", listOf("card" to "卡片", "list" to "列表", "simple" to "简洁")),
+                            Triple("sort", "↕  排序", listOf(
+                                "default" to "默认", "lat-asc" to "延迟从低到高",
+                                "lat-desc" to "延迟从高到低", "name" to "按名称",
+                            )),
+                            Triple("layout", "▦  布局", listOf("1" to "单列", "2" to "双列", "3" to "三列")),
+                            Triple("size", "Tt  尺寸", listOf("sm" to "小", "md" to "中", "lg" to "大")),
+                            Triple("icon", "◧  图标样式", listOf(
+                                "default" to "圆角", "circle" to "圆形",
+                                "square" to "方形", "none" to "无图标",
+                            )),
+                        )
+                        fun current(key: String): String = when (key) {
+                            "style" -> viewStyle; "sort" -> sortMode
+                            "layout" -> nodeCols.toString(); "size" -> viewSize; else -> viewIcon
+                        }
+                        fun apply(key: String, value: String) {
+                            when (key) {
+                                "style" -> { viewStyle = value; ThemeStore.setProxyView("style", value) }
+                                "sort" -> { sortMode = value; ThemeStore.setProxySort(value) }
+                                "layout" -> { nodeCols = value.toInt(); ThemeStore.setProxyView("layout", value) }
+                                "size" -> { viewSize = value; ThemeStore.setProxyView("size", value) }
+                                "icon" -> { viewIcon = value; ThemeStore.setProxyView("icon", value) }
+                            }
+                        }
+                        val page = pages.firstOrNull { it.first == menuPage }
+                        if (page == null) {
+                            pages.forEach { (key, label, _) ->
+                                DropdownMenuItem(
+                                    text = { Text(label, color = Color.Black) },
+                                    trailingIcon = { Text("›", color = Color.Black) },
+                                    onClick = { menuPage = key },
+                                )
+                            }
+                            HorizontalDivider(color = BorderColor)
+                            DropdownMenuItem(
+                                text = { Text("⊘  隐藏超时代理", color = Color.Black) },
+                                trailingIcon = {
+                                    if (hideTimeout) Icon(
+                                        Icons.Filled.Check, contentDescription = "已开启",
+                                        tint = Color.Black, modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    hideTimeout = !hideTimeout
+                                    ThemeStore.setProxyHideTimeout(hideTimeout)
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("‹  返回", color = Color.Black) },
+                                onClick = { menuPage = null },
+                            )
+                            HorizontalDivider(color = BorderColor)
+                            page.third.forEach { (value, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label, color = Color.Black) },
+                                    trailingIcon = {
+                                        if (current(page.first) == value) Icon(
+                                            Icons.Filled.Check, contentDescription = "当前",
+                                            tint = Color.Black, modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        apply(page.first, value)
+                                        menuOpen = false; menuPage = null
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardColor)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(20.dp)).padding(horizontal = 14.dp),
-            ) {
+            // 策略组不套外白框：行直接落在页面底色上
+            Column(Modifier.fillMaxWidth()) {
                 if (groups.isEmpty()) {
                     Text(
                         if (state.running) "节点加载中…" else "内核未运行，启动后显示策略组",
@@ -1319,8 +1423,8 @@ private fun HomePage(
                         }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GroupAvatar(g)
-                        Spacer(Modifier.width(12.dp))
+                        GroupAvatar(g, iconStyle = viewIcon)
+                        if (viewIcon != "none") Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(g.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
                             Text(g.now.ifBlank { "未选择" }, fontSize = 13.sp, color = TextSub, maxLines = 1)
@@ -1335,31 +1439,50 @@ private fun HomePage(
                         Text(if (expandedGroup == g.name) "▴" else "▾", color = TextSub, fontSize = 16.sp)
                     }
                     if (expandedGroup == g.name) {
-                        g.all.take(60).forEach { node ->
+                        // 展开节点：原版选项全生效（排序/隐藏超时/风格/尺寸/图标/布局）
+                        val shownNodes = sortNodes(
+                            if (hideTimeout) g.all.filter { it == g.now || delays[it] != 0 } else g.all,
+                            sortMode, delays,
+                        )
+                        if (shownNodes.isEmpty()) {
+                            Text("没有匹配的节点", color = TextSub, fontSize = 13.sp,
+                                modifier = Modifier.padding(vertical = 8.dp))
+                        }
+                        shownNodes.take(60).chunked(nodeCols).forEach { rowNodes ->
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .background(if (node == g.now) SoftColor else Color.Transparent)
-                                    .clickable { selectNode(g, node) }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    node, Modifier.weight(1f), fontSize = 14.sp,
-                                    color = TextMain, maxLines = 1,
-                                    fontWeight = if (node == g.now) FontWeight.Bold else FontWeight.Normal,
-                                )
-                                delays[node]?.let { d ->
-                                    Text(
-                                        when { d > 0 -> "$d ms"; d == -1 -> "测速中"; else -> "超时" },
-                                        fontSize = 12.sp, color = TextSub,
-                                    )
+                                rowNodes.forEach { node ->
+                                    Box(Modifier.weight(1f)) {
+                                        NodeCell(
+                                            node = node, isNow = node == g.now,
+                                            delay = delays[node],
+                                            testing = node in testingNodes,
+                                            style = viewStyle, size = viewSize,
+                                            iconStyle = viewIcon,
+                                            onClick = { selectNode(g, node) },
+                                            onTest = {
+                                                if (node !in testingNodes) {
+                                                    testingNodes = testingNodes + node
+                                                    AppScope.launch {
+                                                        try { speedTestNode(node) }
+                                                        finally {
+                                                            testingNodes = testingNodes - node
+                                                            delayTick++
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
-                                if (node == g.now) Text("  ✓", color = Teal, fontWeight = FontWeight.Bold)
+                                repeat(nodeCols - rowNodes.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
-                        if (g.all.size > 60) {
+                        if (shownNodes.size > 60) {
                             Text(
-                                "查看全部节点（共 ${g.all.size} 个）›",
+                                "查看全部节点（共 ${shownNodes.size} 个）›",
                                 color = TealDark, fontSize = 13.sp,
                                 modifier = Modifier.clickable { onOpenProxies() }.padding(10.dp),
                             )
