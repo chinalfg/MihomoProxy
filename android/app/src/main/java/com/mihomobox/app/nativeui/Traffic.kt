@@ -62,7 +62,7 @@ internal fun UnicomVerifyDialog(
             }
             Spacer(Modifier.height(8.dp))
             if (!valid) {
-                Note("联通返回的验证地址不合法，请先在「中国联通」App 完成验证再试。")
+                Text("联通返回的验证地址不合法，请先在「中国联通」App 完成验证再试。", fontSize = 13.sp, color = Color(0xFF8A6D3B))
             } else {
                 AndroidView(
                     modifier = Modifier
